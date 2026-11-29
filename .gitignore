@@ -33,3 +33,4 @@ CMakeUserPresets.json
 __pycache__/
 *.pyc
 .venv/
+/assets/src/out/

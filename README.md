@@ -1,40 +1,117 @@
-# Silent Hill 4: The Room — Remaster (work in progress)
+<p align="center">
+  <img src="assets/sh4_remaster_logo.png" alt="Silent Hill 4: The Room — Remaster" width="700" />
+</p>
 
-Native Windows x64 + DirectX 12 static recompilation and remaster for the PC version of
-**Silent Hill 4: The Room** (2004 / GOG).
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows_10_&_11_(x64)-1a1a1a?style=for-the-badge" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Graphics-DirectX_12-9e1f14?style=for-the-badge" alt="DirectX 12" />
+  <img src="https://img.shields.io/badge/Status-In_Development-e0673d?style=for-the-badge" alt="In Development" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-3a3a3a?style=for-the-badge" alt="GPL-3.0" />
+</p>
 
-> **Status: early development — not playable yet.**
-> The SH4 executable is fully lifted to C (9,848 functions, 0 failures). Next milestone: boot to the title screen.
+<p align="center">
+  <strong>Native Windows x64 + DirectX 12 static recompilation and remaster for the PC version of Silent Hill 4: The Room.</strong><br />
+  Made by <strong>Draco</strong> (<a href="https://github.com/Drgwan"><code>Drgwan</code></a>)
+</p>
 
-## Planned features
-- Up to 4K, widescreen, unlocked frame rate (with SH4's 30 Hz game logic properly decoupled)
-- DLSS / DLAA / Frame Generation / Reflex, AMD FSR + FSR Frame Generation, anti-aliasing
-- Optional over-the-shoulder camera
-- Reworked lighting and post-processing on a modern DirectX 12 renderer
-- Optional modern UI with a Classic (original 2004) mode toggle
-- Native Xbox / PlayStation / KB+M support with live button prompts
-- Fixes for the old PC port bugs (missing hauntings, controller triggers, stretched menus, crashes)
-- 100% original game intact — runs from **your own** copy; `data\` and save files are never modified
+---
 
-**No Konami files or game assets are included in this repository.** You must own the game.
+**Silent Hill 4: The Room — Remaster** brings the original 2004 PC version of Silent Hill 4 over to native Windows x64 and DirectX 12 with high/uncapped FPS, modern upscaling, an over-the-shoulder camera toggle, reworked HD UI and fixes for the old PC port.
 
-See [PORTING.md](PORTING.md) for the roadmap and progress.
+> [!IMPORTANT]
+> **This project is in active development and is not playable yet.** There is no release to download right now. Star / watch the repo to get notified when the first build is out. See [Progress](#progress) below.
 
-## Building
-1. Install Visual Studio 2022 (Desktop C++ + Windows SDK), Git, Python 3.10+.
-2. `python -m venv .venv && .venv\Scripts\pip install cmake ninja capstone pefile`
-3. `bash scripts/fetch_deps.sh` — fetches SDL3, Dear ImGui, D3D12MA, FidelityFX, Streamline, xdelta, xboxrecomp.
-4. Copy your `SILENT HILL 4.exe` into `game\` (gitignored).
-5. `.venv\Scripts\python scripts\recomp\run_recomp.py` — lifts the exe to C in `src\recomp\gen\`.
-6. `scripts\build.cmd`
+> **Heads up!** There are **zero** copyrighted Konami files or game assets in this repository. The mod runs from your own PC copy of Silent Hill 4 and patches it locally. Your `data\` folder and save files are never touched or deleted.
+
+<p align="center">
+  <img src="assets/announcement_page1.png" alt="Silent Hill 4: The Room — Remaster Overview" width="820" />
+</p>
+
+## Download
+
+**Not available yet.** When the first build is ready, grab **`SH4R_Setup.exe`** from the **Releases** tab on the right side of this page. The SHA-256 of every release will be listed here so you can verify it.
+
+| File | Size | SHA-256 |
+| :--- | :--- | :--- |
+| `SH4R_Setup.exe` | — | *coming with the first release* |
+
+## What You Need
+
+1. **64-bit Windows 10 or Windows 11**
+2. **A DirectX 12 Supporting GPU**
+   * NVIDIA RTX GPU if you want DLSS, DLAA, Reflex, or DLSS Frame Gen (optional)
+   * AMD FSR and FSR Frame Gen will be bundled in too
+3. **Microsoft Visual C++ 2015–2022 Redistributable (x64)** — [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe)
+4. **Your own PC copy of Silent Hill 4: The Room** with `SILENT HILL 4.exe` and the `data\` folder
+   * Developed against the **GOG** release. The 2004 retail disc version is planned.
+
+## How to Install *(once released)*
+
+1. Download **`SH4R_Setup.exe`** from **Releases** and (optionally) check its SHA-256.
+2. Double-click it. Because this is an unsigned community project, Windows may show *"Windows protected your PC"* — click **More info → Run anyway**.
+3. Pick your **Silent Hill 4** folder. The installer checks that `SILENT HILL 4.exe` and `data\` are there.
+4. Hit **INSTALL**, then **LAUNCH GAME** (or use the Desktop shortcut). Your original exe is backed up and can be restored with the uninstaller.
+
+## What's Inside
+
+<p align="center">
+  <img src="assets/announcement_page2.png" alt="Silent Hill 4: The Room — Remaster Features" width="820" />
+</p>
+
+* **Native x64 + DirectX 12 Engine:** high/uncapped FPS, widescreen and up to 4K, HD UI and splash screens.
+* **Upscaling & Frame Gen:** NVIDIA DLSS, DLAA, Reflex and DLSS Frame Generation, AMD FSR and FSR Frame Generation, plus anti-aliasing options.
+* **Camera Modes:** **Classic Camera** by default, with an optional **Over-the-Shoulder (OTS) Camera** you can toggle in Options.
+* **UI Modes:** switch between a **Modern UI** and the **Classic Original UI** anytime.
+* **Controllers:** plug-and-play Xbox, PlayStation and KB/M with live button prompts (fixes the dead triggers / right stick of the original PC port).
+* **PC Port Fixes:** restored hauntings, proper widescreen menus, 30 FPS+ cutscenes, crash fixes.
+* **Config File:** settings save automatically to an `.ini` inside your game folder.
+
+## Progress
+
+| Phase | Status |
+| :--- | :--- |
+| Recompilation pipeline for SH4 (x86 → C) | ✅ 9,848 / 9,848 functions lifted, 0 failures |
+| Boot to title screen on the DirectX 12 renderer | 🔧 In progress |
+| Frame-rate decoupling (unlocked FPS without the old 60 FPS patch bugs) | ⏳ Planned |
+| Controller support + button prompts | ⏳ Planned |
+| 4K / widescreen, AA / DLAA, DLSS / FSR / Frame Gen | ⏳ Planned |
+| Over-the-shoulder camera | ⏳ Planned |
+| Modern UI / Classic toggle, installer | ⏳ Planned |
+| SH4 port bug fixes | ⏳ Planned |
+
+Detailed technical roadmap: [PORTING.md](PORTING.md).
+
+## Building from Source
+
+1. Install **Visual Studio 2022** (Desktop development with C++ + Windows 10/11 SDK), **Git**, and **Python 3.10+**.
+2. Create the tool environment:
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\pip install cmake ninja capstone pefile
+   ```
+3. Fetch third-party dependencies (SDL3, Dear ImGui, D3D12MA, FidelityFX, Streamline, xdelta, xboxrecomp):
+   ```bash
+   bash scripts/fetch_deps.sh
+   ```
+4. Copy your own `SILENT HILL 4.exe` into `game\` (gitignored — never committed).
+5. Lift the executable to C (writes `src\recomp\gen\`, gitignored):
+   ```powershell
+   .venv\Scripts\python scripts\recomp\run_recomp.py
+   ```
+6. Build:
+   ```powershell
+   scripts\build.cmd
+   ```
 
 ## Credits
-This project is a fork of **[Silent Hill 3: Definitive Edition](https://github.com/kuriimusoftcake/Silent-Hill-3-Definitive-Edition)**
-by **heather.masonn** (detachedstar / nyeowie). Its game-agnostic engine — the D3D8→D3D12 renderer, upscaler
-integration, SDL3 input/audio layers, Win32 runtime and installer — is the foundation of this project.
-Static recompilation uses **xboxrecomp** (MIT, sp00nz). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Silent Hill is a trademark of Konami Digital Entertainment. This is an unofficial fan project.
+* This project is a fork of **[Silent Hill 3: Definitive Edition](https://github.com/kuriimusoftcake/Silent-Hill-3-Definitive-Edition)** by **heather.masonn** (`detachedstar` / `nyeowie`). Its game-agnostic engine — the D3D8 → D3D12 renderer, upscaler integration, SDL3 input/audio layers, Win32 runtime and installer — is the foundation of this project. Huge thanks.
+* Static recompilation by **xboxrecomp** (MIT, sp00nz).
+* Third-party libraries: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+* README artwork is original (generated by [`assets/src/make_art.py`](assets/src/make_art.py)).
+
+*Silent Hill is a trademark of Konami Digital Entertainment. This is an unofficial, non-commercial fan project and is not affiliated with or endorsed by Konami.*
 
 ## License
+
 GPL-3.0, inherited from the upstream project. See [LICENSE](LICENSE).
