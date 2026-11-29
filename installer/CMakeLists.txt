@@ -13,7 +13,7 @@ get_filename_component(SH3_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(SH3DE_PAYLOAD_ZIP "" CACHE FILEPATH "Path to payload.zip embedded as RCDATA")
 
 set(SH3DE_ICON_DEFINE "")
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/sh3de.ico")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/sh4r.ico")
     set(SH3DE_ICON_DEFINE "#define HAVE_APP_ICON 1")
 endif()
 

@@ -2,11 +2,11 @@
 #include "payload_rc_path.h"
 
 #ifdef HAVE_APP_ICON
-IDI_APP_ICON ICON "assets/sh3de.ico"
+IDI_APP_ICON ICON "assets/sh4r.ico"
 #endif
 
 IDR_BG_JPG   RCDATA "assets/installer_bg.jpg"
-IDR_LOGO_PNG RCDATA "assets/sh3_definitive_logo.png"
+IDR_LOGO_PNG RCDATA "assets/sh4r_logo.png"
 
 #ifndef SH3DE_UNINSTALLER_ONLY
 #ifdef PAYLOAD_ZIP_FILE

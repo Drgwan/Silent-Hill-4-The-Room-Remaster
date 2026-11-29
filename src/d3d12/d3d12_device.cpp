@@ -2066,7 +2066,7 @@ static void load_rgba_png_asset(const wchar_t *filename, const char *label,
 }
 
 static void load_pause_logo_texture(void) {
-    load_rgba_png_asset(L"sh3_definitive_logo.png", "SH3 Definitive Edition logo",
+    load_rgba_png_asset(L"sh4r_logo.png", "SH4 Remaster logo",
                         &g_dx.pause_logo_tex, &g_dx.pause_logo_alloc,
                         &g_dx.pause_logo_srv_cpu, &g_dx.pause_logo_srv_gpu,
                         &g_dx.pause_logo_w, &g_dx.pause_logo_h);
@@ -2083,7 +2083,7 @@ static void load_pause_logo_texture(void) {
                         &g_dx.save_bg_srv_cpu, &g_dx.save_bg_srv_gpu,
                         &g_dx.save_bg_w, &g_dx.save_bg_h,
                         postproc_blur_save_bg);
-    load_rgba_png_asset(L"remake_save_h.png", "Save/Load Halo Heather portrait",
+    load_rgba_png_asset(L"save_overlay.png", "Save/Load ritual-circle overlay",
                         &g_dx.save_portrait_tex, &g_dx.save_portrait_alloc,
                         &g_dx.save_portrait_srv_cpu, &g_dx.save_portrait_srv_gpu,
                         &g_dx.save_portrait_w, &g_dx.save_portrait_h,
@@ -2104,7 +2104,7 @@ static void load_pause_logo_texture(void) {
                         &g_dx.boot_kcet_tex, &g_dx.boot_kcet_alloc,
                         &g_dx.boot_kcet_srv_cpu, &g_dx.boot_kcet_srv_gpu,
                         &g_dx.boot_kcet_w, &g_dx.boot_kcet_h);
-    load_rgba_png_asset(L"sh3_definitive_splash_4k.png", "4K SH3 Definitive splash",
+    load_rgba_png_asset(L"sh4r_splash_4k.png", "4K SH4 Remaster splash",
                         &g_dx.boot_definitive_tex, &g_dx.boot_definitive_alloc,
                         &g_dx.boot_definitive_srv_cpu, &g_dx.boot_definitive_srv_gpu,
                         &g_dx.boot_definitive_w, &g_dx.boot_definitive_h);

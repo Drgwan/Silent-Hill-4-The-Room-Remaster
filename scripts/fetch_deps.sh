@@ -19,4 +19,8 @@ echo "ok streamline"
 mkdir -p tools/deps/miniz
 [ -f tools/deps/miniz/miniz.h ] || curl -sL -o tools/deps/miniz/miniz.h https://raw.githubusercontent.com/richgel999/miniz/v114/miniz.c
 echo "ok miniz"
+# Local fixes to xboxrecomp (idempotent).
+for p in scripts/patches/xboxrecomp-*.patch; do
+  git -C tools/sh3-nx apply --check "../../$p" 2>/dev/null && git -C tools/sh3-nx apply "../../$p" && echo "applied $p" || echo "skip $p (already applied?)"
+done
 echo DONE

@@ -729,10 +729,10 @@ static bool perform_uninstall(const std::wstring &raw_dir, std::string &out_summ
             L"assets\\kcet_4k.png",
             L"assets\\konami_4k.png",
             L"assets\\options_bg.png",
-            L"assets\\remake_save_h.png",
+            L"assets\\save_overlay.png",
             L"assets\\save_bg.jpg",
-            L"assets\\sh3_definitive_logo.png",
-            L"assets\\sh3_definitive_splash_4k.png",
+            L"assets\\sh4r_logo.png",
+            L"assets\\sh4r_splash_4k.png",
             L"assets\\title_bg.png",
             L"assets\\warning_bg.png",
         };

@@ -1,6 +1,6 @@
 #include <winver.h>
 
-101 ICON "../../installer/assets/sh3de.ico"
+101 ICON "../../installer/assets/sh4r.ico"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 1,0,0,1

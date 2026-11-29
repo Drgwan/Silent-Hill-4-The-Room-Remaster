@@ -1,0 +1,35 @@
+diff --git a/third_party/xboxrecomp/tools/recomp/lifter.py b/third_party/xboxrecomp/tools/recomp/lifter.py
+index 4e148b3..f96dd7b 100644
+--- a/third_party/xboxrecomp/tools/recomp/lifter.py
++++ b/third_party/xboxrecomp/tools/recomp/lifter.py
+@@ -170,6 +170,10 @@ def _fmt_set_reg(name, value_expr):
+     return f"{name} = {value_expr};"
+ 
+ 
++# 16-bit general registers (operand of a 66-prefixed push/pop).
++_REG16_NAMES = frozenset(("ax", "bx", "cx", "dx", "si", "di", "bp"))
++
++
+ def _fmt_imm(val):
+     """Format an immediate value as a C hex literal."""
+     if val == 0:
+@@ -1915,6 +1919,9 @@ class Lifter:
+         if len(ops) < 1:
+             return ["/* push: no operand */"]
+         val = _fmt_operand_read(ops[0])
++        # 16-bit push (66-prefixed `push r16`): moves esp by 2, stores a word.
++        if ops[0].type == "reg" and ops[0].reg in _REG16_NAMES:
++            return [f"esp -= 2u; MEM16(esp) = (uint16_t)({val}); /* push {ops[0].reg} */"]
+         return [f"PUSH32(esp, {val});"]
+ 
+     def _lift_pop(self, insn, ops):
+@@ -1925,6 +1932,9 @@ class Lifter:
+             # Segment register pop → discard from stack
+             if r in ("fs", "gs", "cs", "ds", "es", "ss"):
+                 return [f"{{ uint32_t _tmp; POP32(esp, _tmp); }} /* pop {r} - segment register */"]
++            # 16-bit pop (66-prefixed `pop r16`): loads a word, moves esp by 2.
++            if r in _REG16_NAMES:
++                return [_fmt_operand_write(ops[0], "MEM16(esp)") + " esp += 2u; /* pop " + r + " */"]
+             # Sample esp at each pop in a traced function. An epilogue that ends
+             # `mov esp, ebp` restores esp unconditionally, so any drift inside
+             # the function is erased before a return-time trace can see it --
