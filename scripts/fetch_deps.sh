@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Fetch third-party build dependencies into tools/ (gitignored).
+set -e
+cd "$(dirname "$0")/.."
+mkdir -p tools/deps
+clone() { [ -d "$2/.git" ] || git clone -q --depth 1 ${3:+--branch $3} "$1" "$2"; echo "ok $2"; }
+clone https://github.com/libsdl-org/SDL.git tools/deps/SDL
+clone https://github.com/ocornut/imgui.git tools/deps/imgui
+clone https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator.git tools/deps/D3D12MA v3.3.0
+clone https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git tools/deps/FidelityFX-SDK v2.4.0
+clone https://github.com/jmacd/xdelta.git tools/deps/xdelta3
+clone https://github.com/cutarev/sh3-nx.git tools/sh3-nx
+if [ ! -d tools/deps/streamline/include ]; then
+  curl -sL -o tools/streamline.zip https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip
+  mkdir -p tools/deps/streamline && (cd tools/deps/streamline && unzip -q ../../streamline.zip)
+  rm -f tools/streamline.zip
+fi
+echo "ok streamline"
+mkdir -p tools/deps/miniz
+[ -f tools/deps/miniz/miniz.h ] || curl -sL -o tools/deps/miniz/miniz.h https://raw.githubusercontent.com/richgel999/miniz/v115_r4/miniz.c
+echo "ok miniz"
+echo DONE

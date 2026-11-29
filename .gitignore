@@ -32,3 +32,4 @@ sh3de.ini
 CMakeUserPresets.json
 __pycache__/
 *.pyc
+.venv/
