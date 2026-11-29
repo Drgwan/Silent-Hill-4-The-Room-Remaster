@@ -17,6 +17,6 @@ if [ ! -d tools/deps/streamline/include ]; then
 fi
 echo "ok streamline"
 mkdir -p tools/deps/miniz
-[ -f tools/deps/miniz/miniz.h ] || curl -sL -o tools/deps/miniz/miniz.h https://raw.githubusercontent.com/richgel999/miniz/v115_r4/miniz.c
+[ -f tools/deps/miniz/miniz.h ] || curl -sL -o tools/deps/miniz/miniz.h https://raw.githubusercontent.com/richgel999/miniz/v114/miniz.c
 echo "ok miniz"
 echo DONE
