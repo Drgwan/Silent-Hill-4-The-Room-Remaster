@@ -122,7 +122,7 @@ HOLE = """
 </svg>"""
 
 
-def page(n, tag, title, sub, items, art, seed, freq, tiles):
+def page(n, tag, title, sub, items, art, seed, freq, tiles, photo=None):
     title_lines = title.count("<br>") + 1 + (1 if len(title) > 44 and "<br>" not in title else 0)
     sub_top = 80 + title_lines * 45 + 10
     rule_top = sub_top + (sub.count("<br>") + 2) * 23 + 14
@@ -130,6 +130,8 @@ def page(n, tag, title, sub, items, art, seed, freq, tiles):
     li = "".join(f'<div class="item"><b>{b}</b><span>{s}</span></div>' for b, s in items)
     grime = GRIME.format(w=1200, h=675, fadeid="fade", freq=freq, seed=seed, alpha=1.4,
                          tiles='<rect width="1200" height="675" fill="url(#tiles)"/>' if tiles else "")
+    if photo:
+        grime, art = f'<div class="photo" style="background-image:url(\'{(HERE / photo).as_uri()}\')"></div><div class="shade"></div>', ""
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>
 {grime}{art}
 <div class="top"><div class="tag">{NAME} &middot; {tag}</div><div class="pg">0{n} / 02</div></div>
@@ -151,7 +153,7 @@ PAGES = {
          ("DLSS, DLAA, Frame Gen &amp; AA", "native NVIDIA Reflex, Frame Generation, DLSS/DLAA, FSR, and anti-aliasing options."),
          ("Optional Over-the-Shoulder Camera", "toggle it anytime to experience The Room from a whole new perspective."),
          ("Reworked Graphics &amp; Lighting", "modern DirectX 12 renderer with cleaner lighting, post-processing, and sharp visuals.")],
-        DOOR, 3, ".012", True),
+        DOOR, 3, ".012", True, photo="page1_bg.jpg"),
     "announcement_page2": page(
         2, "FEATURES",
         "Play it modern, or keep it classic.",
@@ -182,7 +184,8 @@ def render(name, html, w, h):
     src = OUT / f"{name}.html"
     src.write_text(html, encoding="utf-8")
     png = ASSETS / f"{name}.png"
-    subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
+    subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--allow-file-access-from-files",
+                    "--force-device-scale-factor=1",
                     f"--window-size={w},{h}", f"--screenshot={png}", src.as_uri()],
                    check=True, capture_output=True, timeout=60)
     print(png)
@@ -191,4 +194,4 @@ def render(name, html, w, h):
 if __name__ == "__main__":
     for k, v in PAGES.items():
         render(k, v, 1200, 675)
-    render("sh4_remaster_logo", LOGO, 1400, 360)
+    # README banner is produced by make_banner.py
