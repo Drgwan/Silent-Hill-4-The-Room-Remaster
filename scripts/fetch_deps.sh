@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 mkdir -p tools/deps
 clone() { [ -d "$2/.git" ] || git clone -q --depth 1 ${3:+--branch $3} "$1" "$2"; echo "ok $2"; }
-clone https://github.com/libsdl-org/SDL.git tools/deps/SDL
+clone https://github.com/libsdl-org/SDL.git tools/deps/SDL release-3.4.20
 clone https://github.com/ocornut/imgui.git tools/deps/imgui
 clone https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator.git tools/deps/D3D12MA v3.3.0
 clone https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git tools/deps/FidelityFX-SDK v2.4.0
