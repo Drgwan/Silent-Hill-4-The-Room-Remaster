@@ -162,7 +162,7 @@ PAGES = {
          ("Native Controller Support", "plug-and-play Xbox, PlayStation, and KB/M support with live button prompts."),
          ("No More Old PC Port Bugs", "missing hauntings, dead triggers, stretched menus, and crashes &mdash; all taken care of."),
          ("100% Original Game Intact", "runs off your own PC copy of SH4, keeping every room, puzzle, cutscene, and save file.")],
-        HOLE, 9, ".02", False),
+        HOLE, 9, ".02", False, photo="page2_bg.jpg"),
 }
 
 LOGO = f"""<!doctype html><html><head><meta charset="utf-8"><style>
