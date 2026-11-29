@@ -3,6 +3,7 @@
 #include "d3d12_upscaler.h"
 #include "../game/definitive_edition.h"
 #include "../game/definitive_ui.h"
+#include "../game/game_addrs.h"
 
 #include "rt_trace_cs_dxil.h"
 #include "rt_denoise_cs_dxil.h"
@@ -447,9 +448,9 @@ static void read_sh3_flashlight(float pos[3], float dir[3], float *out_int, floa
     *out_inner_cos = 0.92f;
     if (!g_xbox_mem_offset) return;
 
-    uint32_t fl_ptr = MEM32(0x00848AF4u);
+    uint32_t fl_ptr = GA32(ga::kLightPtr, 0u);
     if (fl_ptr < 0x00400000u || fl_ptr >= 0xF0000000u) {
-        fl_ptr = MEM32(0x00848AF0u);
+        fl_ptr = GA32(ga::kLightPtrAlt, 0u);
     }
     if (fl_ptr < 0x00400000u || fl_ptr >= 0xF0000000u) return;
 
@@ -468,8 +469,8 @@ static void read_sh3_flashlight(float pos[3], float dir[3], float *out_int, floa
     float dz = MEMF(fl_ptr + 0x78u);
     if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
         !std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
-        px = MEMF(0x008983E0u); py = MEMF(0x008983E4u); pz = MEMF(0x008983E8u);
-        dx = MEMF(0x008983D0u); dy = MEMF(0x008983D4u); dz = MEMF(0x008983D8u);
+        px = GAF(ga::kLightPos, 0u); py = GAF(ga::kLightPos, 4u); pz = GAF(ga::kLightPos, 8u);
+        dx = GAF(ga::kLightDir, 0u); dy = GAF(ga::kLightDir, 4u); dz = GAF(ga::kLightDir, 8u);
     }
     float dl = sqrtf(dx*dx + dy*dy + dz*dz);
     if (!std::isfinite(dl) || dl < 1e-4f) return;

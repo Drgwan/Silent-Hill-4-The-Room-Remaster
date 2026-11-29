@@ -57,7 +57,7 @@ void rt_log(const char *fmt, ...) {
     fputs(line, stderr);
     fflush(stderr);
     if (!g_log_file) {
-        g_log_file = fopen("sh3de.log", "w");
+        g_log_file = fopen("sh4r.log", "w");
     }
     if (g_log_file) {
         fputs(line, g_log_file);
@@ -117,7 +117,7 @@ void rt_dump_thread(FILE *out) {
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
 
-    FILE *crash = fopen("sh3-crash.log", "w");
+    FILE *crash = fopen("sh4r-crash.log", "w");
     FILE *outs[2] = {stderr, crash};
     for (int i = 0; i < 2; i++) {
         if (!outs[i]) continue;
@@ -538,7 +538,7 @@ void sh3_reset_default_pad_binds(void) {
     g_sh3_config.pad_cancel     = PAD_EAST;
 }
 
-static char g_active_ini_name[64] = "sh3_definitive.ini";
+static char g_active_ini_name[64] = "sh4_remaster.ini";
 
 static void build_config_path(char *out, size_t cap, const char *filename) {
     if (rt_game_dir[0] != '\0') {
@@ -666,30 +666,11 @@ static void read_ini(void) {
 
     char cfg_path[MAX_PATH];
     bool loaded_primary = false;
-    build_config_path(cfg_path, sizeof(cfg_path), "sh3_definitive.ini");
+    build_config_path(cfg_path, sizeof(cfg_path), "sh4_remaster.ini");
     FILE *ini = fopen(cfg_path, "r");
     if (ini) {
-        snprintf(g_active_ini_name, sizeof(g_active_ini_name), "sh3_definitive.ini");
+        snprintf(g_active_ini_name, sizeof(g_active_ini_name), "sh4_remaster.ini");
         loaded_primary = true;
-    } else {
-        build_config_path(cfg_path, sizeof(cfg_path), "sh3de.ini");
-        ini = fopen(cfg_path, "r");
-        if (ini) {
-            snprintf(g_active_ini_name, sizeof(g_active_ini_name), "sh3de.ini");
-            loaded_primary = true;
-        }
-    }
-    if (!ini) {
-        build_config_path(cfg_path, sizeof(cfg_path), "sh3_recomp.ini");
-        ini = fopen(cfg_path, "r");
-        if (!ini) {
-            build_config_path(cfg_path, sizeof(cfg_path), "sh3_remastered.ini");
-            ini = fopen(cfg_path, "r");
-        }
-        if (!ini) {
-            build_config_path(cfg_path, sizeof(cfg_path), "sh3.ini");
-            ini = fopen(cfg_path, "r");
-        }
     }
     char line[128], sval[64];
     unsigned a = 0, b = 0;
@@ -828,7 +809,7 @@ static void read_ini(void) {
 
 static void game_thread_entry(void *) {
     rt_thread_init_main(2u << 20);
-    rt_log("Starting Silent Hill 3 guest WinMainCRTStartup (0x00662A6E)...");
+    rt_log("Starting Silent Hill 4 guest entry point...");
     xbe_entry_point();
     rt_log("Guest entry point returned cleanly.");
     sh3_save_config();
@@ -858,10 +839,15 @@ static bool is_pe_x86_32(const char *path) {
     return ok;
 }
 
-static bool has_sh3_dir(const char *candidate) {
+// The original 32-bit game exe. When the installer replaces "SILENT HILL 4.exe"
+// with the remaster, the original is kept as "SILENT HILL 4_orig.exe".
+static const char *kGuestExe = "SILENT HILL 4.exe";
+static const char *kGuestExeOrig = "SILENT HILL 4_orig.exe";
+
+static bool has_game_dir(const char *candidate) {
     char p1[MAX_PATH], p2[MAX_PATH];
-    snprintf(p1, sizeof(p1), "%s\\sh3_orig.exe", candidate);
-    snprintf(p2, sizeof(p2), "%s\\sh3.exe", candidate);
+    snprintf(p1, sizeof(p1), "%s\\%s", candidate, kGuestExeOrig);
+    snprintf(p2, sizeof(p2), "%s\\%s", candidate, kGuestExe);
     return is_pe_x86_32(p1) || is_pe_x86_32(p2);
 }
 
@@ -885,16 +871,18 @@ int main(int argc, char **argv) {
     const char *dir = nullptr;
     if (argc > 1 && argv[1][0] != '-') {
         dir = argv[1];
-    } else if (const char *env = getenv("SH3_DIR")) {
+    } else if (const char *env = getenv("SH4_DIR")) {
         dir = env;
-    } else if (has_sh3_dir(".")) {
+    } else if (has_game_dir(".")) {
         dir = ".";
-    } else if (exe_dir[0] != '\0' && has_sh3_dir(exe_dir)) {
+    } else if (exe_dir[0] != '\0' && has_game_dir(exe_dir)) {
         dir = exe_dir;
-    } else if (has_sh3_dir("S:\\game")) {
-        dir = "S:\\game";
     } else {
-        dir = "F:\\SH3 REMASTERED\\game";
+        MessageBoxA(nullptr,
+                    "Silent Hill 4 was not found.\n\nPlace this exe in your Silent Hill 4 folder "
+                    "(next to \"SILENT HILL 4.exe\"), or pass the folder as the first argument.",
+                    "Silent Hill 4: The Room - Remaster", MB_ICONERROR);
+        return 1;
     }
 
     snprintf(rt_game_dir, sizeof(rt_game_dir), "%s", dir);
@@ -902,10 +890,10 @@ int main(int argc, char **argv) {
         rt_fatal("cannot SetCurrentDirectoryA('%s') (err=%lu)", rt_game_dir, GetLastError());
     }
 
-    if (getenv("SH3_TRACE")) rt_trace = 1;
+    if (getenv("SH4_TRACE") || getenv("SH3_TRACE")) rt_trace = 1;
     read_ini();
 
-    rt_log("=== Silent Hill 3: Definitive Edition v0.9.261128 Public Beta (Native Windows x64 + DirectX 12) ===");
+    rt_log("=== Silent Hill 4: The Room - Remaster (dev build, native Windows x64 + DirectX 12) ===");
     rt_log("Game directory: %s (res %ux%u)", rt_game_dir, rt_res_w, rt_res_h);
 
     host_crash_handlers(on_crash);
@@ -913,7 +901,7 @@ int main(int argc, char **argv) {
     rt_log("Guest 4 GiB arena reserved at %p", reinterpret_cast<void *>(g_xbox_mem_offset));
 
     recomp_dispatch_init();
-    const char *guest_exe = is_pe_x86_32("sh3_orig.exe") ? "sh3_orig.exe" : "sh3.exe";
+    const char *guest_exe = is_pe_x86_32(kGuestExeOrig) ? kGuestExeOrig : kGuestExe;
     load_pe_image(guest_exe);
     game_init();
 

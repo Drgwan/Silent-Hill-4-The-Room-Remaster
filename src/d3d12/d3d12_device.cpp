@@ -4,6 +4,7 @@
 #include "d3d12_aa.h"
 #include "../game/definitive_edition.h"
 #include "../game/definitive_ui.h"
+#include "../game/game_addrs.h"
 
 #include <SDL3/SDL.h>
 #include <d3dcompiler.h>
@@ -383,7 +384,7 @@ void dx_flush_and_reopen_cmd(void) {
 void dx_prepare_rt_resize(uint32_t *out_prev_rt, uint32_t *out_prev_ds, uint32_t *out_prev_flag) {
     uint32_t prev_rt = g_dev ? g_dev->rt : 0u;
     uint32_t prev_ds = g_dev ? g_dev->ds : 0u;
-    uint32_t prev_flag = MEM32(0x0072BFD8u);
+    uint32_t prev_flag = GA32(ga::kSceneRtFlag, 0u);
     if (out_prev_rt) *out_prev_rt = prev_rt;
     if (out_prev_ds) *out_prev_ds = prev_ds;
     if (out_prev_flag) *out_prev_flag = prev_flag;
@@ -432,8 +433,8 @@ void dx_prepare_rt_resize(uint32_t *out_prev_rt, uint32_t *out_prev_ds, uint32_t
         if (prev_rt && prev_rt == g_dev->backbuffer) res_addref(prev_rt);
         if (prev_ds && prev_ds == g_dev->autodepth) res_addref(prev_ds);
 
-        uint32_t rt_tex[3] = {MEM32(0x0072BFC0u), MEM32(0x0072BFC4u), MEM32(0x0072BFC8u)};
-        for (uint32_t s = 0; s < MAX_STAGES; s++) {
+        uint32_t rt_tex[3] = {GA32(ga::kSceneRtTex, 0u), GA32(ga::kSceneRtTex, 4u), GA32(ga::kSceneRtTex, 8u)};
+        for (uint32_t s = 0; s < MAX_STAGES && ga::kSceneRtTex; s++) {
             uint32_t bound = g_dev->tex[s];
             if (!bound) continue;
             if (bound == rt_tex[0] || bound == rt_tex[1] || bound == rt_tex[2]) {
@@ -455,7 +456,7 @@ void dx_finish_rt_resize(uint32_t prev_rt, uint32_t prev_ds, uint32_t prev_flag)
             if (g_dev->ds) res_release(g_dev->ds);
             g_dev->ds = g_dev->autodepth;
 
-            MEM32(0x0072BFD8u) = 0u;
+            if (ga::kSceneRtFlag) MEM32(ga::kSceneRtFlag) = 0u;
             g_dev->vp_x = 0.0f;
             g_dev->vp_y = 0.0f;
             g_dev->vp_w = static_cast<float>(g_dev->bb_w ? g_dev->bb_w : rt_res_w);
@@ -1073,13 +1074,13 @@ static void ensure_mvec_rt(uint32_t w, uint32_t h) {
 static bool is_main_scene_rt(DxRes *rt, DxRes *ds) {
     if (!rt || !ds || g_dx.in_portrait_render) return false;
     if (g_xbox_mem_offset) {
-        uint32_t s0 = MEM32(0x0072BFC0u);
-        uint32_t s1 = MEM32(0x0072BFC4u);
+        uint32_t s0 = GA32(ga::kSceneRtTex, 0u);
+        uint32_t s1 = GA32(ga::kSceneRtTex, 4u);
         if (s0 != 0u || s1 != 0u) {
-            if (MEM32(0x0072BFD8u) == 0u) return false;
+            if (GA32(ga::kSceneRtFlag, 0u) == 0u) return false;
             if (!dx_is_scene_3d_eligible()) return false;
-            uint32_t idx = MEM32(0x0072BFBCu) & 1u;
-            uint32_t scene_tex = MEM32(0x0072BFC0u + idx * 4u);
+            uint32_t idx = GA32(ga::kSceneRtIdx, 0u) & 1u;
+            uint32_t scene_tex = GA32(ga::kSceneRtTex, idx * 4u);
             DxRes *owner = rt->parent ? rt->parent : rt;
             return (scene_tex != 0u && owner->obj == scene_tex);
         }
@@ -1346,7 +1347,9 @@ void d3d12_render_heather_portrait(float hp_norm, float time_sec) {
     DxRes *raw_ds = res_of(g_dx.inv_portrait_ds_surf);
     if (!raw_rt || !raw_ds) return;
 
-    uint32_t h = MEM32(0x0712C100u);
+    // SH3 portrait path (everything under has_heather uses SH3 addresses);
+    // disabled until an SH4 portrait actor is identified.
+    uint32_t h = GA32(ga::kPortraitActor, 0u);
     bool has_heather = false;
     uint32_t model_va = 0, work_va = 0, bones_va = 0;
     if (h >= 0x00400000u && h < 0xF0000000u) {

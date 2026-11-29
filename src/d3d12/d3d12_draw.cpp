@@ -2,6 +2,7 @@
 #include "d3d12_upscaler.h"
 #include "d3d12_raytracing.h"
 #include "d3d12_aa.h"
+#include "../game/game_addrs.h"
 
 #include <cstring>
 
@@ -133,8 +134,8 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
     dx_begin_frame_if_needed();
 
     DxRes *bound_tex[MAX_STAGES] = {};
-    uint32_t scene_a = g_xbox_mem_offset ? MEM32(0x0072BFC0u) : 0u;
-    uint32_t scene_b = g_xbox_mem_offset ? MEM32(0x0072BFC4u) : 0u;
+    uint32_t scene_a = g_xbox_mem_offset ? GA32(ga::kSceneRtTex, 0u) : 0u;
+    uint32_t scene_b = g_xbox_mem_offset ? GA32(ga::kSceneRtTex, 4u) : 0u;
     DxRes *cur_rt_raw = g_dev ? res_of(g_dev->rt) : nullptr;
     DxRes *cur_rt_owner = cur_rt_raw ? (cur_rt_raw->parent ? cur_rt_raw->parent : cur_rt_raw) : nullptr;
     bool rt_ran_now = false;

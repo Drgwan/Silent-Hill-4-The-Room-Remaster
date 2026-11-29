@@ -72,7 +72,8 @@
 | :--- | :--- |
 | Recompilation pipeline for SH4 (x86 → C) | ✅ 9,848 / 9,848 functions lifted, 0 failures |
 | Generated C compiles to a native x64 library (MSVC) | ✅ 0 errors |
-| Boot to title screen on the DirectX 12 renderer | 🔧 In progress |
+| Boot to title screen on the DirectX 12 renderer | ✅ Logos, intro movie and main menu run natively (x64 / DX12) |
+| Main menu → New Game → gameplay | 🔧 In progress |
 | Frame-rate decoupling (unlocked FPS without the old 60 FPS patch bugs) | ⏳ Planned |
 | Controller support + button prompts | ⏳ Planned |
 | 4K / widescreen, AA / DLAA, DLSS / FSR / Frame Gen | ⏳ Planned |

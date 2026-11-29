@@ -3,6 +3,7 @@
 #include "d3d12_raytracing.h"
 #include "d3d12_aa.h"
 #include "../game/definitive_ui.h"
+#include "../game/game_addrs.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -1534,18 +1535,18 @@ static uint32_t current_ui_transition_mask(void) {
     if (modern_boot_splash_active()) m |= 32u;
     if (classic_options_overlay_active()) m |= 512u;
     if (g_xbox_mem_offset) {
-        if (MEM8(0x00BCC634u) != 0u) m |= 64u;
-        if (MEM32(0x00BCC658u) != 0u) m |= 128u;
-        if ((MEM32(0x070E66A0u) & ((1u << 2) | (1u << 6))) != 0u) m |= 256u;
-        if (MEM8(0x00BCC218u) != 0u) m |= 1024u;
+        if (GA8(ga::kUiFlagA, 0u) != 0u) m |= 64u;
+        if (GA32(ga::kUiFlagB, 0u) != 0u) m |= 128u;
+        if ((GA32(ga::kSysFlags, 0u) & ((1u << 2) | (1u << 6))) != 0u) m |= 256u;
+        if (GA8(ga::kUiFlagC, 0u) != 0u) m |= 1024u;
     }
     return m;
 }
 
 static bool current_fade_is_opaque(void) {
-    if (!g_xbox_mem_offset) return false;
-    uint8_t ftype = MEM8(0x00897E38u);
-    float fcurt = MEMF(0x00897E2Cu);
+    if (!g_xbox_mem_offset || !ga::kFadeType || !ga::kFadeLevel) return false;
+    uint8_t ftype = GA8(ga::kFadeType, 0u);
+    float fcurt = GAF(ga::kFadeLevel, 0u);
     return std::isfinite(fcurt) && fcurt >= 0.96f && ftype >= 2u && ftype <= 13u;
 }
 
@@ -1556,9 +1557,12 @@ bool dx_is_scene_3d_eligible(void) {
         modern_boot_splash_active() || classic_options_overlay_active()) {
         return false;
     }
-    if (MEM32(0x00BCC660u) != 5u) return false;
-    if (MEM32(0x00BCC658u) != 0u) return false;
-    if ((MEM32(0x070E66A0u) & ((1u << 2) | (1u << 6))) != 0u) return false;
+    // Until SH4's game-state variable is identified, no frame counts as an
+    // in-game 3D scene: temporal AA / upscalers / RT stay off, plain rendering only.
+    if (!ga::kGameState) return false;
+    if (GA32(ga::kGameState, 0u) != ga::kGameStateInGame) return false;
+    if (GA32(ga::kUiFlagB, 0u) != 0u) return false;
+    if ((GA32(ga::kSysFlags, 0u) & ((1u << 2) | (1u << 6))) != 0u) return false;
     if (current_fade_is_opaque()) return false;
     return true;
 }
@@ -1613,11 +1617,11 @@ void dx_temporal_update_camera_if_needed(uint32_t rt_w, uint32_t rt_h) {
     ts.frame_mv_matched = 0;
     ts.frame_mv_fallback = 0;
 
-    uint32_t cur_room = g_xbox_mem_offset ? MEM32(0x00897E48u) : 0u;
-    uint8_t cur_stage = g_xbox_mem_offset ? MEM8(0x070E66D9u) : 0u;
-    uint32_t cur_state = g_xbox_mem_offset ? MEM32(0x00BCC660u) : 0u;
+    uint32_t cur_room = g_xbox_mem_offset ? GA32(ga::kRoomId, 0u) : 0u;
+    uint8_t cur_stage = g_xbox_mem_offset ? GA8(ga::kStageId, 0u) : 0u;
+    uint32_t cur_state = g_xbox_mem_offset ? GA32(ga::kGameState, 0u) : 0u;
     uint32_t cur_ui = current_ui_transition_mask();
-    uint32_t cur_cam_type = g_xbox_mem_offset ? MEM32(0x0712C750u) : 0u;
+    uint32_t cur_cam_type = g_xbox_mem_offset ? GA32(ga::kCamType, 0u) : 0u;
     int cur_cam_cfg = g_sh3_config.camera_mode;
     bool cur_fade_op = current_fade_is_opaque();
     bool state_cut = (cur_room != ts.prev_room_id) ||
@@ -1637,13 +1641,13 @@ void dx_temporal_update_camera_if_needed(uint32_t rt_w, uint32_t rt_h) {
 
     float cur_v[16], cur_p[16];
     bool ok_v = false, ok_p = false;
-    if (g_xbox_mem_offset) {
-        memcpy(cur_p, GPTR(0x0072C360u), 64);
+    if (g_xbox_mem_offset && ga::kCamProj && ga::kCamView && ga::kCamView2) {
+        memcpy(cur_p, GPTR(ga::kCamProj), 64);
         ok_p = valid_proj_mat(cur_p);
-        memcpy(cur_v, GPTR(0x0072C3E0u), 64);
+        memcpy(cur_v, GPTR(ga::kCamView2), 64);
         ok_v = valid_view_mat(cur_v);
         if (!ok_v) {
-            memcpy(cur_v, GPTR(0x0072C3A0u), 64);
+            memcpy(cur_v, GPTR(ga::kCamView), 64);
             ok_v = valid_view_mat(cur_v);
         }
     }

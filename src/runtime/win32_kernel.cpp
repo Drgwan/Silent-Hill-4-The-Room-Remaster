@@ -36,7 +36,7 @@ const char *rt_path(const char *guest, char *out, size_t n) {
         p = cd_buf;
     }
     if (p[0] && p[1] == ':') p += 2;
-    if (_strnicmp(p, "\\SH3\\", 5) == 0) p += 5;
+    if (_strnicmp(p, "\\SH4\\", 5) == 0) p += 5;        // virtual game root C:\SH4\
     while (*p == '\\') p++;
     if (p[0] == '.' && p[1] == '\\') p += 2;
     snprintf(out, n, "%s", *p ? p : ".");
@@ -762,7 +762,7 @@ SH3_WINAPI(k32_GetFullPathNameA, "GetFullPathNameA", 4) {
     const char *in = GSTR(ARG(0));
     char full[512];
     if (in[0] && in[1] == ':') snprintf(full, sizeof(full), "%s", in);
-    else snprintf(full, sizeof(full), "C:\\SH3\\%s", in + (in[0] == '\\' ? 1 : 0));
+    else snprintf(full, sizeof(full), "C:\\SH4\\%s", in + (in[0] == '\\' ? 1 : 0));
     uint32_t n = static_cast<uint32_t>(strlen(full));
     if (n + 1 > ARG(1)) return n + 1;
     strcpy(static_cast<char *>(GPTR(ARG(2))), full);
@@ -779,7 +779,7 @@ SH3_WINAPI(k32_GetDriveTypeA, "GetDriveTypeA", 1) {
 }
 SH3_WINAPI(k32_GetLogicalDrives, "GetLogicalDrives", 0) { return 0x4u | 0x8u; }
 SH3_WINAPI(k32_GetVolumeInformationA, "GetVolumeInformationA", 8) {
-    if (ARG(1) && ARG(2)) snprintf(static_cast<char *>(GPTR(ARG(1))), ARG(2), "SH3");
+    if (ARG(1) && ARG(2)) snprintf(static_cast<char *>(GPTR(ARG(1))), ARG(2), "SH4");
     if (ARG(3)) MEM32(ARG(3)) = 0x53483300u;
     if (ARG(4)) MEM32(ARG(4)) = 255u;
     if (ARG(5)) MEM32(ARG(5)) = 0;
@@ -1019,7 +1019,7 @@ SH3_WINAPI(k32_FreeLibrary, "FreeLibrary", 1) { return 1; }
 
 SH3_WINAPI(k32_GetCommandLineA, "GetCommandLineA", 0) {
     static uint32_t s = 0;
-    if (!s) s = gstrdup("sh3.exe");
+    if (!s) s = gstrdup("\"C:\\SH4\\SILENT HILL 4.exe\"");
     return s;
 }
 SH3_WINAPI(k32_GetEnvironmentStrings, "GetEnvironmentStrings", 0) { return galloc(4); }
@@ -1032,12 +1032,12 @@ SH3_WINAPI(k32_SetStdHandle, "SetStdHandle", 2) { return 1; }
 SH3_WINAPI(k32_GetFileType, "GetFileType", 1) { KernelObj *o = get_obj(ARG(0)); return (o && o->f) ? 1u : 0u; }
 SH3_WINAPI(k32_SetHandleCount, "SetHandleCount", 1) { return ARG(0); }
 SH3_WINAPI(k32_GetModuleFileNameA, "GetModuleFileNameA", 3) {
-    snprintf(static_cast<char *>(GPTR(ARG(1))), ARG(2), "C:\\SH3\\sh3.exe");
+    snprintf(static_cast<char *>(GPTR(ARG(1))), ARG(2), "C:\\SH4\\SILENT HILL 4.exe");
     return static_cast<uint32_t>(strlen(GSTR(ARG(1))));
 }
 SH3_WINAPI(k32_GetCurrentDirectoryA, "GetCurrentDirectoryA", 2) {
     if (ARG(0) < 8) return 8;
-    strcpy(static_cast<char *>(GPTR(ARG(1))), "C:\\SH3");
+    strcpy(static_cast<char *>(GPTR(ARG(1))), "C:\\SH4");
     return 6;
 }
 SH3_WINAPI(k32_SetCurrentDirectoryA, "SetCurrentDirectoryA", 1) { return 1; }
@@ -1048,6 +1048,8 @@ SH3_WINAPI(k32_GetStartupInfoA, "GetStartupInfoA", 1) {
     MEM32(ARG(0)) = 68;
     return 0;
 }
+// Windows XP SP2 (5.1.2600), consistent with GetVersionExA below.
+SH3_WINAPI(k32_GetVersion, "GetVersion", 0) { return (2600u << 16) | (1u << 8) | 5u; }
 SH3_WINAPI(k32_GetVersionExA, "GetVersionExA", 1) {
     uint32_t v = ARG(0);
     MEM32(v + 4) = 5;

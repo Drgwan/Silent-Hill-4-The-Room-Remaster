@@ -1,6 +1,7 @@
 #include "rt.h"
 #include "../game/game_config.h"
 #include "../game/definitive_ui.h"
+#include "../game/game_addrs.h"
 
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
@@ -375,14 +376,14 @@ void rt_set_screen_mode(int mode, uint32_t w, uint32_t h) {
 
 void rt_window_open(void) {
     if (rt_window) return;
-    SDL_SetAppMetadata("SILENT HILL 3", "1.0.0.1", "com.konami.silenthill3");
+    SDL_SetAppMetadata("SILENT HILL 4: The Room - Remaster", "0.1.0", "com.drgwan.sh4remaster");
     SDL_RegisterApp("{F713A21D-D7F1-4514-989B-EC45F2D49698}", CS_BYTEALIGNCLIENT | CS_OWNDC, GetModuleHandleW(nullptr));
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         rt_fatal("SDL_Init failed: %s", SDL_GetError());
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
     if (getenv("SH3_HEADLESS")) flags |= SDL_WINDOW_HIDDEN;
-    rt_window = SDL_CreateWindow("SILENT HILL 3",
+    rt_window = SDL_CreateWindow("SILENT HILL 4: The Room - Remaster",
                                  static_cast<int>(g_sh3_config.window_w),
                                  static_cast<int>(g_sh3_config.window_h),
                                  flags);
@@ -636,6 +637,10 @@ SH3_WINAPI(u32_RedrawWindow, "RedrawWindow", 4) { return 1; }
 SH3_WINAPI(u32_ClipCursor, "ClipCursor", 1) { return 1; }
 SH3_WINAPI(u32_SetForegroundWindow, "SetForegroundWindow", 1) { return 1; }
 SH3_WINAPI(u32_GetForegroundWindow, "GetForegroundWindow", 0) {
+    // SH4's main loop minimizes and pauses itself while not the foreground window
+    // (original alt-tab behavior, kept). SH4_RUN_UNFOCUSED=1 (dev/testing) keeps it running.
+    static const bool run_unfocused = getenv("SH4_RUN_UNFOCUSED") != nullptr;
+    if (run_unfocused) return HWND_MAIN;
     return (rt_window_focused() || rt_ui_mouse_test_active(nullptr)) ? HWND_MAIN : 0u;
 }
 SH3_WINAPI(u32_SetFocus, "SetFocus", 1) { return HWND_MAIN; }
@@ -682,8 +687,8 @@ SH3_WINAPI(u32_GetCursorPos, "GetCursorPos", 1) {
         py = static_cast<double>(my) * (static_cast<double>(ph) / static_cast<double>(lh));
     }
 
-    uint32_t bb_w = MEM32(0x0072C780u);
-    uint32_t bb_h = MEM32(0x0072C784u);
+    uint32_t bb_w = GA32(ga::kBackbufferWH, 0u);
+    uint32_t bb_h = GA32(ga::kBackbufferWH, 4u);
     if (bb_w < 320u || bb_h < 240u) { bb_w = rt_res_w; bb_h = rt_res_h; }
 
     double vp_x = 0.0, vp_y = 0.0;
@@ -744,6 +749,23 @@ SH3_WINAPI(u32_GetWindowRect, "GetWindowRect", 2) {
     memcpy(GPTR(ARG(1)), r, sizeof(r));
     return 1;
 }
+SH3_WINAPI(u32_GetClientRect, "GetClientRect", 2) {
+    uint32_t r[4] = {0, 0, rt_res_w, rt_res_h};
+    if (ARG(1)) memcpy(GPTR(ARG(1)), r, sizeof(r));
+    return 1;
+}
+SH3_WINAPI(u32_GetWindowPlacement, "GetWindowPlacement", 2) {
+    // WINDOWPLACEMENT: length, flags, showCmd, ptMin(2), ptMax(2), rcNormal(4) = 44 bytes
+    uint32_t wp = ARG(1);
+    if (!wp) return 0;
+    uint32_t v[11] = {44u, 0u, 1u /*SW_SHOWNORMAL*/, 0u, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u, rt_res_w, rt_res_h};
+    memcpy(GPTR(wp), v, sizeof(v));
+    return 1;
+}
+SH3_WINAPI(u32_GetDesktopWindow, "GetDesktopWindow", 0) { return 0x00010010u; }
+SH3_WINAPI(u32_DestroyWindow, "DestroyWindow", 1) { return 1; }
+SH3_WINAPI(u32_UnregisterClassA, "UnregisterClassA", 2) { return 1; }
+SH3_WINAPI(imm_ImmAssociateContextEx, "ImmAssociateContextEx", 3) { return 1; }
 static uint32_t g_window_long[8] = {};
 SH3_WINAPI(u32_SetWindowLongA, "SetWindowLongA", 3) {
     int32_t idx = static_cast<int32_t>(ARG(1));
@@ -806,10 +828,13 @@ SH3_WINAPI(gdi_CreateDIBSection, "CreateDIBSection", 6) {
     return 0x00050001u;
 }
 
-static constexpr uint32_t HKEY_SH3 = 0x53483300u;
+// SH4 reads HKLM\SOFTWARE\Konami\SILENT HILL 4\1.00.000 (values written by the
+// GOG / retail installer). We serve them virtually so the real registry is never
+// read or modified, and paths point at the virtual game root C:\SH4 (see rt_path).
+static constexpr uint32_t HKEY_GAME = 0x53483400u;
 static uint32_t reg_open(uint32_t subkey, uint32_t out) {
-    if (!subkey || _stricmp(GSTR(subkey), "SOFTWARE\\KONAMI\\SILENT HILL 3") != 0) return 2;
-    MEM32(out) = HKEY_SH3;
+    if (!subkey || _stricmp(GSTR(subkey), "SOFTWARE\\Konami\\SILENT HILL 4\\1.00.000") != 0) return 2;
+    MEM32(out) = HKEY_GAME;
     return 0;
 }
 SH3_WINAPI(adv_RegOpenKeyA, "RegOpenKeyA", 3) { return reg_open(ARG(1), ARG(2)); }
@@ -817,12 +842,16 @@ SH3_WINAPI(adv_RegOpenKeyExA, "RegOpenKeyExA", 5) { return reg_open(ARG(1), ARG(
 SH3_WINAPI(adv_RegQueryValueExA, "RegQueryValueExA", 6) {
     const char *name = ARG(1) ? GSTR(ARG(1)) : "";
     const char *val = nullptr;
-    if (ARG(0) == HKEY_SH3) {
-        if (_stricmp(name, "data") == 0 || _stricmp(name, "movie") == 0 || _stricmp(name, "sound") == 0) {
-            val = "C:\\SH3\\";
-        } else if (_stricmp(name, "save") == 0) {
-            val = "C:\\SH3\\savedata\\";
+    if (ARG(0) == HKEY_GAME) {
+        // Same format as the installer writes (no trailing backslash).
+        if (_stricmp(name, "Movie Install") == 0 || _stricmp(name, "Install Path") == 0) {
+            val = "C:\\SH4";
+        } else if (_stricmp(name, "Install Language") == 0) {
+            val = "English";
         }
+        // "SafeMode" is the game's crash marker: set at startup, deleted on a clean
+        // exit; if present at launch the game drops to reduced-quality safe mode.
+        // Report it absent so every launch starts normally.
     }
     if (!val) return 2;
     uint32_t n = static_cast<uint32_t>(strlen(val) + 1);
@@ -835,6 +864,9 @@ SH3_WINAPI(adv_RegQueryValueExA, "RegQueryValueExA", 6) {
     return 0;
 }
 SH3_WINAPI(adv_RegCloseKey, "RegCloseKey", 1) { return 0; }
+// Writes/deletes (SafeMode marker) succeed without touching the real registry.
+SH3_WINAPI(adv_RegSetValueExA, "RegSetValueExA", 6) { return 0; }
+SH3_WINAPI(adv_RegDeleteValueA, "RegDeleteValueA", 2) { return 0; }
 
 SH3_WINAPI(ole_CoInitialize, "CoInitialize", 1) { return 0; }
 SH3_WINAPI(ole_CoUninitialize, "CoUninitialize", 0) { return 0; }

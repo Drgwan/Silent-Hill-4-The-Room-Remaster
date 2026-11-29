@@ -73,9 +73,8 @@ set(SH3_APP_SOURCES
     src/d3d12/d3d12_upscaler.cpp
     src/d3d12/d3d12_raytracing.cpp
     src/d3d12/d3d12_aa.cpp
-    src/game/game_hooks.cpp
-    src/game/definitive_edition.cpp
-    src/game/definitive_ui.cpp
+    src/game/sh4_game.cpp
+    src/game/input_names.cpp
 )
 
 find_program(DXC_EXECUTABLE dxc REQUIRED)
@@ -109,7 +108,7 @@ endforeach()
 
 if(SH3_ALL_PRESENT)
     add_executable(SH3Recomp WIN32 ${SH3_APP_SOURCES} ${SH3_GEN_SHADER_HEADERS})
-    set_target_properties(SH3Recomp PROPERTIES OUTPUT_NAME "sh3de")
+    set_target_properties(SH3Recomp PROPERTIES OUTPUT_NAME "sh4r")
     target_include_directories(SH3Recomp PRIVATE
         "${CMAKE_SOURCE_DIR}/src"
         "${CMAKE_SOURCE_DIR}/src/recomp/gen"

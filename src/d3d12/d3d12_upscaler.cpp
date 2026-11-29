@@ -2,6 +2,7 @@
 #include "d3d12_upscaler.h"
 #include "../game/definitive_edition.h"
 #include "../game/definitive_ui.h"
+#include "../game/game_addrs.h"
 
 #include <SDL3/SDL.h>
 
@@ -819,7 +820,7 @@ static bool is_gameplay_fg_eligible(void) {
         modern_options_active() || modern_title_active() ||
         modern_saveload_active() || modern_boot_splash_active() ||
         classic_options_overlay_active() ||
-        (g_xbox_mem_offset && MEM8(0x00BCC218u) != 0u)) {
+        (g_xbox_mem_offset && GA8(ga::kUiFlagC, 0u) != 0u)) {
         return false;
     }
     if (modern_pause_blur_strength() > 0.001f || modern_inventory_blur_strength() > 0.001f) {
@@ -1506,8 +1507,8 @@ bool dx_upscaler_begin_post_noise_pass(DxRes *target_rt, uint32_t tex0_obj, uint
     if (!target_rt || !g_xbox_mem_offset || !dx_is_scene_3d_eligible()) return false;
     if (g_up.upscaled_serial != g_dx.frame_serial || !g_up.upscale_rt || g_up.upscale_rt_srv < 0) return false;
     if (!g_up.composite_scene_rt) return false;
-    uint32_t scene_a = MEM32(0x0072BFC0u);
-    uint32_t scene_b = MEM32(0x0072BFC4u);
+    uint32_t scene_a = GA32(ga::kSceneRtTex, 0u);
+    uint32_t scene_b = GA32(ga::kSceneRtTex, 4u);
     if (!scene_a || !scene_b) return false;
     uint32_t cur_scene = g_up.composite_scene_rt->obj;
     uint32_t alt_scene = (cur_scene == scene_a) ? scene_b : ((cur_scene == scene_b) ? scene_a : 0u);
@@ -1533,8 +1534,8 @@ bool dx_upscaler_begin_post_noise_pass(DxRes *target_rt, uint32_t tex0_obj, uint
 int dx_upscaler_get_post_noise_srv(uint32_t tex_obj) {
     if (!tex_obj || !g_xbox_mem_offset || !dx_is_scene_3d_eligible()) return -1;
     if (g_up.upscaled_serial != g_dx.frame_serial || !g_up.composite_scene_rt) return -1;
-    uint32_t scene_a = MEM32(0x0072BFC0u);
-    uint32_t scene_b = MEM32(0x0072BFC4u);
+    uint32_t scene_a = GA32(ga::kSceneRtTex, 0u);
+    uint32_t scene_b = GA32(ga::kSceneRtTex, 4u);
     uint32_t cur_scene = g_up.composite_scene_rt->obj;
     uint32_t alt_scene = (cur_scene == scene_a) ? scene_b : ((cur_scene == scene_b) ? scene_a : 0u);
     if (alt_scene && tex_obj == alt_scene && g_up.noise_scratch_serial == g_dx.frame_serial &&

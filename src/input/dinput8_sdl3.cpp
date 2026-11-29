@@ -2,6 +2,7 @@
 #include "../game/game_config.h"
 #include "../game/definitive_edition.h"
 #include "../game/definitive_ui.h"
+#include "../game/game_addrs.h"
 
 #include <SDL3/SDL.h>
 #include "imgui.h"
@@ -760,7 +761,7 @@ SH3_METHOD(di_dev_GetDeviceState, 3) {
                     } else {
                         if (dinput_pad_bind_down(g_sh3_config.pad_map)) inject_dik(0x32u);
                         if (dinput_pad_bind_down(PAD_START)) {
-                            if (MEM32(0x00BCC660u) == 5u) inject_dik(0x01u);
+                            if (ga::kGameState && GA32(ga::kGameState, 0u) == ga::kGameStateInGame) inject_dik(0x01u);
                             else inject_dik(0x1Cu);
                         }
                     }
