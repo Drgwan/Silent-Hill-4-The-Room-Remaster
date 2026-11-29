@@ -67,7 +67,7 @@ def parse_imports(d: bytes, pe: dict) -> list:
             t, slot = t + 4, slot + 4
 
 
-def build_xbe(d: bytes, pe: dict) -> bytes:
+def build_xbe(d: bytes, pe: dict, title_str: str = "Silent Hill 4", dbg_name: str = "sh4.exe") -> bytes:
     base = pe["base"]
     h = bytearray(0x1000)
     h[0:4] = b"XBEH"
@@ -104,9 +104,10 @@ def build_xbe(d: bytes, pe: dict) -> bytes:
         (base + ZEROS) ^ THUNK_RETAIL_XOR,
     )
     struct.pack_into("<III", h, CERT, 0x1D0, pe["timestamp"], 0x4B4E0002)
-    title = "Silent Hill 3".encode("utf-16-le")
+    title = title_str.encode("utf-16-le")[:80]
     h[CERT + 12:CERT + 12 + len(title)] = title
-    h[DBGPATH:DBGPATH + 8] = b"sh3.exe\0"
+    dbg = dbg_name.encode("latin1")[:31] + b"\0"
+    h[DBGPATH:DBGPATH + len(dbg)] = dbg
     for i, s in enumerate(pe["secs"]):
         flags = XBE_PRELOAD
         flags |= XBE_EXECUTABLE if s["ch"] & PE_EXECUTE else 0
@@ -131,10 +132,12 @@ def build_xbe(d: bytes, pe: dict) -> bytes:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Wrap 32-bit sh3.exe PE as XBE for xboxrecomp")
+    ap = argparse.ArgumentParser(description="Wrap a 32-bit game PE as XBE for xboxrecomp")
     ap.add_argument("exe", help="Input PE32 executable")
     ap.add_argument("xbe", help="Output XBE file")
     ap.add_argument("--imports", help="Optional output JSON for PE IAT imports")
+    ap.add_argument("--title", default="Silent Hill 4")
+    ap.add_argument("--dbg-name", default="sh4.exe")
     args = ap.parse_args()
 
     with open(args.exe, "rb") as f:
@@ -142,7 +145,7 @@ def main() -> None:
     sha1 = hashlib.sha1(d).hexdigest().upper()
     pe = parse_pe(d)
     with open(args.xbe, "wb") as f:
-        f.write(build_xbe(d, pe))
+        f.write(build_xbe(d, pe, args.title, args.dbg_name))
     if args.imports:
         imps = parse_imports(d, pe)
         with open(args.imports, "w", encoding="utf-8") as f:

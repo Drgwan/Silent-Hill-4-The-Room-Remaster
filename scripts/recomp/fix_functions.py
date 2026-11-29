@@ -8,7 +8,7 @@ BASE = 0x400000
 
 def main() -> None:
     if len(sys.argv) != 3:
-        sys.exit("Usage: fix_functions.py <sh3.exe> <functions.json>")
+        sys.exit("Usage: fix_functions.py <game.exe> <functions.json>")
 
     with open(sys.argv[1], "rb") as f:
         d = f.read()

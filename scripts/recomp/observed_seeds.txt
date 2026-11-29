@@ -1,4 +1,1 @@
-0x00665097
-0x004E9400
-0x0053F090
-0x00567760
+# Runtime-observed indirect-call targets for SH4 (VA per line). Filled during boot testing.
