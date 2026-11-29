@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 
 from make_art import EDGE, GRIME, chain, ASSETS, OUT
+from sh4_logo import FONT_CSS, logo_svg as sh4_logo_svg
 
 INSTALLER = ASSETS.parent / "installer" / "assets"
 
@@ -17,7 +18,7 @@ ACC = "#e0673d"
 
 def doc(w, h, body, bg="#0b0908", transparent=False):
     bgc = "transparent" if transparent else bg
-    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>{FONT_CSS}
 *{{margin:0;padding:0;box-sizing:border-box}}
 html,body{{width:{w}px;height:{h}px;background:{bgc};overflow:hidden}}
 svg{{position:absolute;inset:0}}
@@ -208,13 +209,13 @@ def warning_bg():
 def splash_4k():
     w, h = 3840, 2160
     body = grime(w, h, 71, freq=".004") + f"""
-<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg">{logo_svg(w/2, h/2 - 60, 2.6)}</svg>"""
+<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg">{sh4_logo_svg(w/2, h/2 - 120, 2.9, seed=5)}</svg>"""
     return doc(w, h, body)
 
 
 def logo_png():
     w, h = 1400, 361
-    body = f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg">{logo_svg(w/2, 165, 1.0)}</svg>'
+    body = f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg">{sh4_logo_svg(w/2, 122, 1.12, seed=7)}</svg>'
     return doc(w, h, body, transparent=True)
 
 
@@ -240,7 +241,8 @@ def render(name, html, w, h, dest, transparent=False):
     src = OUT / f"{name}.html"
     src.write_text(html, encoding="utf-8")
     png = OUT / f"{name}.png"
-    args = [EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1",
+    args = [EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--allow-file-access-from-files",
+            "--force-device-scale-factor=1",
             f"--window-size={w},{h}", f"--screenshot={png}", src.as_uri()]
     if transparent:
         args.insert(1, "--default-background-color=00000000")
