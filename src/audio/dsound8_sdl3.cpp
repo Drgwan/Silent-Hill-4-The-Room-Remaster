@@ -485,6 +485,7 @@ SH3_WINAPI(ds_DirectSoundCreate8, "DSOUND#11", 3) {
         if (g_audio_stream) {
             SDL_ResumeAudioStreamDevice(g_audio_stream);
             rt_log("SDL3 audio stream active (%d Hz float32 stereo)", OUT_RATE);
+            if (getenv("SH4_MUTE")) SDL_SetAudioStreamGain(g_audio_stream, 0.0f);   // dev: silent test runs
         } else {
             rt_log("SDL3 audio unavailable: %s (continuing muted)", SDL_GetError());
         }

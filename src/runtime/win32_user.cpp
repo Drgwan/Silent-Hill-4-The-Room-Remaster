@@ -326,6 +326,23 @@ const Sh3DisplayMode *rt_get_display_modes(uint32_t *out_count) {
     if (out_count) *out_count = static_cast<uint32_t>(modes.size());
     return modes.data();
 }
+// Dev/testing: SH4_TEST_DISPLAY=secondary (or a 1-based display number) opens the window on that monitor
+// and never takes keyboard focus from whatever the user is doing on the main screen.
+static SDL_DisplayID rt_test_display(void) {
+    const char *e = getenv("SH4_TEST_DISPLAY");
+    if (!e || !*e) return 0;
+    int n = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&n);
+    SDL_DisplayID pick = 0, prim = SDL_GetPrimaryDisplay();
+    if (ids) {
+        int want = atoi(e);
+        if (want >= 1 && want <= n) pick = ids[want - 1];
+        for (int i = 0; i < n && !pick; i++) if (ids[i] != prim) pick = ids[i];
+        SDL_free(ids);
+    }
+    return pick;
+}
+
 
 void rt_set_screen_mode(int mode, uint32_t w, uint32_t h) {
     if (mode < SCREEN_WINDOWED || mode > SCREEN_FULLSCREEN) mode = SCREEN_BORDERLESS;
@@ -346,7 +363,12 @@ void rt_set_screen_mode(int mode, uint32_t w, uint32_t h) {
         if (tw < 640) tw = 640;
         if (th < 480) th = 480;
         SDL_SetWindowSize(rt_window, static_cast<int>(tw), static_cast<int>(th));
-        SDL_SetWindowPosition(rt_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        if (SDL_DisplayID td = rt_test_display()) {
+            SDL_SetWindowPosition(rt_window, static_cast<int>(SDL_WINDOWPOS_CENTERED_DISPLAY(td)),
+                                  static_cast<int>(SDL_WINDOWPOS_CENTERED_DISPLAY(td)));
+        } else {
+            SDL_SetWindowPosition(rt_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        }
         g_sh3_config.window_w = tw;
         g_sh3_config.window_h = th;
     } else if (mode == SCREEN_BORDERLESS) {
@@ -386,10 +408,23 @@ void rt_window_open(void) {
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
     if (getenv("SH3_HEADLESS")) flags |= SDL_WINDOW_HIDDEN;
-    rt_window = SDL_CreateWindow("SILENT HILL 4: The Room - Remaster",
-                                 static_cast<int>(g_sh3_config.window_w),
-                                 static_cast<int>(g_sh3_config.window_h),
-                                 flags);
+    SDL_DisplayID test_disp = rt_test_display();
+    if (test_disp) {   // dev: second monitor, never steal focus
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
+        flags |= SDL_WINDOW_NOT_FOCUSABLE;
+    }
+    SDL_PropertiesID cprops = SDL_CreateProperties();
+    SDL_SetStringProperty(cprops, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "SILENT HILL 4: The Room - Remaster");
+    SDL_SetNumberProperty(cprops, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, static_cast<int>(g_sh3_config.window_w));
+    SDL_SetNumberProperty(cprops, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, static_cast<int>(g_sh3_config.window_h));
+    SDL_SetNumberProperty(cprops, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, static_cast<Sint64>(flags));
+    if (test_disp) {
+        SDL_SetNumberProperty(cprops, SDL_PROP_WINDOW_CREATE_X_NUMBER, static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(test_disp)));
+        SDL_SetNumberProperty(cprops, SDL_PROP_WINDOW_CREATE_Y_NUMBER, static_cast<Sint64>(SDL_WINDOWPOS_CENTERED_DISPLAY(test_disp)));
+    }
+    rt_window = SDL_CreateWindowWithProperties(cprops);
+    SDL_DestroyProperties(cprops);
     if (!rt_window) {
         rt_fatal("SDL_CreateWindow failed: %s", SDL_GetError());
     }

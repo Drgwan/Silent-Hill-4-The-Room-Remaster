@@ -292,6 +292,35 @@ extern "C" void sub_0056E010(void) {
 extern "C" void sub_00407480_gen(void);
 extern "C" void sub_00407480(void) {
     uint32_t a0 = MEM32(g_esp + 4u), a1 = MEM32(g_esp + 8u), a2 = MEM32(g_esp + 12u), a3 = MEM32(g_esp + 16u);
+    // Dev: SH4_TEST_MOVIE=<id>:<seconds> plays movie\m_<id>.pac (0x005211A0) N seconds into gameplay.
+    static const char *tm = getenv("SH4_TEST_MOVIE");
+    static Uint64 tm_start = 0;
+    static bool tm_done = false;
+    if (tm && !tm_done) {
+        int id = 0; float secs = 3.0f;
+        sscanf(tm, "%d:%f", &id, &secs);
+        bool in_game = MEM32(0x01236D4Cu) == 6u;   // state stack level 0: 6 = in game
+        if (!in_game) tm_start = 0;
+        else if (!tm_start) tm_start = SDL_GetTicks();
+        static int tm_phase = 0;   // like event 0x004D2920: fade (0x00565CB0), wait (0x00565D20), movie
+        if (tm_start && SDL_GetTicks() - tm_start >= static_cast<Uint64>(secs * 1000.0f)) {
+            if (tm_phase == 0) {
+                uint32_t rate = MEM32(0x005D5248u) ? MEM32(0x005D5248u) : 30u;
+                uint32_t args[2] = {0x80u, 0x80u / rate};
+                rt_log("SH4: test fade (step %u)", args[1]);
+                guest_call(0x00565CB0u, 2, args, 0);
+                tm_phase = 1;
+            } else if (tm_phase == 1) {
+                if (guest_call(0x00565D20u, 0, nullptr, 0)) tm_phase = 2;
+            } else {
+                tm_done = true;
+                uint32_t mid = static_cast<uint32_t>(id);
+                rt_log("SH4: test movie %d", id);
+                guest_call(0x005211A0u, 1, &mid, 0);
+                rt_log("SH4: test movie %d done", id);
+            }
+        }
+    }
     sub_00407480_gen();
     if (a0 && a1 && a2 && a3)
         sh4_controls_analog_words(reinterpret_cast<int16_t *>(GPTR(a0)), reinterpret_cast<int16_t *>(GPTR(a1)),
