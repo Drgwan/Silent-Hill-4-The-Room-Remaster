@@ -563,6 +563,7 @@ void sh3_save_config(void) {
     fprintf(f, "screen_mode=%s\n", kModeNames[sm]);
     fprintf(f, "vsync=%d\n", g_sh3_config.vsync ? 1 : 0);
     fprintf(f, "fps_cap=%d\n", g_sh3_config.fps_cap);
+    fprintf(f, "game_fps=%d\n", g_sh3_config.game_fps);
     fprintf(f, "widescreen_fix=%d\n", g_sh3_config.widescreen_fix ? 1 : 0);
     fprintf(f, "modern_ui_widescreen=%d\n", g_sh3_config.modern_ui_widescreen ? 1 : 0);
     fprintf(f, "stretch_fill=%d\n", g_sh3_config.widescreen_override ? 1 : 0);
@@ -698,6 +699,7 @@ static void read_ini(void) {
         }
         if (sscanf(line, " vsync = %u", &a) == 1) g_sh3_config.vsync = (a != 0);
         if (sscanf(line, " fps_cap = %u", &a) == 1 && a <= 4) g_sh3_config.fps_cap = static_cast<int>(a);
+        if (sscanf(line, " game_fps = %u", &a) == 1) g_sh3_config.game_fps = (a == 60u) ? 60 : 30;
         if (sscanf(line, " widescreen_fix = %u", &a) == 1) g_sh3_config.widescreen_fix = (a != 0);
         if (sscanf(line, " modern_ui_widescreen = %u", &a) == 1) g_sh3_config.modern_ui_widescreen = (a != 0);
         if (sscanf(line, " stretch_fill = %u", &a) == 1) g_sh3_config.widescreen_override = (a != 0);

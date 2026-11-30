@@ -896,7 +896,7 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_SCREEN_MODE,    OPT_KIND_ENUM, "Screen Mode",           "Switch between Windowed, Borderless, and Full Screen display.");
         push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
-        push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Frame Rate Limit",      "Sets the maximum frame rate target for the game.");
+        push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Game Frame Rate",       "30 FPS is the original. 60 FPS (Experimental) runs the game at 60: movement, camera and cutscenes are tested; combat and bosses are not yet.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "Expands the horizontal field of view for widescreen monitors.");
         push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
         break;
@@ -1029,9 +1029,6 @@ static const char *sh4_locked_reason(OptId id) {
     case OPT_WIDESCREEN_HOR:
     case OPT_UI_WIDESCREEN:
         return "Coming soon: needs the SH4 camera / viewport hook. 16:9 resolutions already render widescreen.";
-    case OPT_FPS_CAP:
-        return "Coming soon: SH4 runs its game logic at 30 FPS; unlocking it needs the SH4 frame-timing hook. "
-               "Use Frame Generation for smoother motion now.";
     case OPT_UPSCALER:
     case OPT_UPSCALE_QUALITY:
         if (!st.dlss_supported && !st.fsr_upscale_supported) return "Your GPU supports neither DLSS nor FSR.";
@@ -1101,9 +1098,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
     }
     case OPT_VSYNC:          snprintf(buf, cap, "%s", g_sh3_config.vsync ? "On" : "Off"); break;
     case OPT_FPS_CAP: {
-        static const char *kFps[5] = {"60 FPS", "30 FPS", "Uncapped", "120 FPS", "144 FPS"};
-        int fc = std::clamp(g_sh3_config.fps_cap, 0, 4);
-        snprintf(buf, cap, "%s", kFps[fc]);
+        snprintf(buf, cap, "%s", g_sh3_config.game_fps == 60 ? "60 FPS (Experimental)" : "30 FPS (Original)");
         break;
     }
     case OPT_WIDESCREEN_HOR: snprintf(buf, cap, "%s", g_sh3_config.widescreen_fix ? "On" : "Off"); break;
@@ -1436,11 +1431,8 @@ static void step_opt_row(OptId id, int delta) {
         sh3_save_config();
         break;
     case OPT_FPS_CAP: {
-        static const int kOrder[5] = {FPS_CAP_30, FPS_CAP_60, FPS_CAP_120, FPS_CAP_144, FPS_CAP_UNCAPPED};
-        int pos = 1;
-        for (int i = 0; i < 5; i++) if (kOrder[i] == g_sh3_config.fps_cap) { pos = i; break; }
-        pos = (pos + delta + 5) % 5;
-        g_sh3_config.fps_cap = kOrder[pos];
+        (void)delta;
+        g_sh3_config.game_fps = (g_sh3_config.game_fps == 60) ? 30 : 60;   // applied at the end of the frame
         play_opt_sfx(5u);
         sh3_save_config();
         break;

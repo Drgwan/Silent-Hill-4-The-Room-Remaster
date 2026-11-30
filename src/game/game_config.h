@@ -165,6 +165,7 @@ struct Sh3Config {
 
     int screen_mode = SCREEN_BORDERLESS;
     int fps_cap = FPS_CAP_60;
+    int game_fps = 30;          // SH4 game logic rate: 30 (original) or 60 (experimental)
 
     int camera_mode = CAM_ORIGINAL;
     bool free_aim = true;

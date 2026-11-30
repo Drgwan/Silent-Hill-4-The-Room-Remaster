@@ -7,6 +7,7 @@
 // Boot milestone: all modern features report "inactive" so the engine runs the
 // original game untouched. Each feature is switched on here as it is ported
 // (see PORTING.md). The SH3 implementation is kept in reference/sh3_game/.
+#include <SDL3/SDL.h>
 #include "../runtime/rt.h"
 #include "game_config.h"
 #include "game_addrs.h"
@@ -83,10 +84,70 @@ static void guest_cdecl1(void (*fn)(void), uint32_t arg) {
 }
 
 
+// ---- Frame rate ----------------------------------------------------------------------
+// SH4 is written against a frame-rate variable: 0x005D5248 (int, set to 30 by device init;
+// read via 0x0055AE50 / frame time 0x0055AE60, ~640 call sites). The main loop paces frames with
+// a QPC period 0x00610DDC = QueryPerformanceFrequency (0x013DC398) / 30. 0x0055ABF0 runs at the
+// end of every frame, right before the loop schedules the next one.
+extern "C" void sub_0055ABF0_gen(void);
+static uint32_t s_game_fps = 30u;
+uint32_t sh4_game_fps(void) { return s_game_fps; }
+// 30 / frame rate: scales SH4's hard-coded per-frame steps (see apply_hooks.py FRAME_STEP_PATCHES).
+extern "C" float sh4_frame_step_scale(void) {
+    uint32_t r = MEM32(0x005D5248u);
+    return (r >= 10u && r <= 1000u) ? 30.0f / static_cast<float>(r) : 1.0f;
+}
+
+static uint32_t sh4_wanted_fps(void) {
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("SH4_GAME_FPS");
+        env = e ? atoi(e) : 0;
+    }
+    if (env == 30 || env == 60) return static_cast<uint32_t>(env);
+    return g_sh3_config.game_fps == 60 ? 60u : 30u;
+}
+
+extern "C" void sub_0055ABF0(void) {
+    sub_0055ABF0_gen();
+    uint32_t want = sh4_wanted_fps();
+    uint64_t freq = static_cast<uint64_t>(MEM32(0x013DC398u)) | (static_cast<uint64_t>(MEM32(0x013DC39Cu)) << 32);
+    if (freq == 0u) return;
+    if (want != s_game_fps || MEM32(0x005D5248u) != want) {
+        rt_log("Game frame rate %u -> %u", MEM32(0x005D5248u), want);
+        s_game_fps = want;
+    }
+    MEM32(0x005D5248u) = want;
+    MEM32(0x00610DDCu) = static_cast<uint32_t>(freq / want);
+    static const char *log_cam_env = getenv("SH4_LOG_CAM");
+    static const bool log_cam = log_cam_env != nullptr;
+    static const bool log_every = log_cam && log_cam_env[0] == '2';
+    if (log_cam) {   // dev: camera + player twice a second (SH4_LOG_CAM=2: every frame)
+        static Uint64 next = 0;
+        Uint64 now = SDL_GetTicks();
+        if (log_every || now >= next) {
+            next = now + 500u;
+            rt_log("SH4PLR t=%.2f f=%d x=%.2f z=%.2f yaw=%.4f", now * 0.001, rt_frame, MEMF(0x00FD5AF0u),
+                   MEMF(0x00FD5AF8u), MEMF(0x01083514u));
+            const uint32_t m = 0x00F4E720u;
+            rt_log("SH4CAM t=%.1f f=%d rate=%u pos=(%.2f %.2f %.2f) fwd=(%.3f %.3f %.3f)", now * 0.001, rt_frame, want,
+                   MEMF(m + 48u), MEMF(m + 52u), MEMF(m + 56u), MEMF(m + 8u), MEMF(m + 24u), MEMF(m + 40u));
+        }
+    }
+}
+
 // HD boot warning: boot splash 0x00518E30, slide 0x0108FA90 (2 = warning), fade 0x0108F990 (0..128).
 extern "C" void sub_00518E30_gen(void);
 extern "C" void sub_00518E30(void) {
+    // SH4 bug at other frame rates: the splash fades/holds for rate * rate / 30 frames
+    // (rate * 1/30 * rate) instead of rate frames per second. Use 1/rate for the splash so
+    // it lasts the same time at 60 FPS as at 30.
+    const uint32_t kOneOver30 = 0x005B7E80u;
+    float saved = MEMF(kOneOver30);
+    uint32_t rate = MEM32(0x005D5248u);
+    if (rate != 30u && rate != 0u) MEMF(kOneOver30) = 1.0f / static_cast<float>(rate);
     sub_00518E30_gen();
+    MEMF(kOneOver30) = saved;
     if (sh4_hd_pause_enabled() && MEM32(0x0108FA90u) == 2u) {
         float f = MEMF(0x0108F990u) / 128.0f;
         sh4_boot_warning_frame(f >= 0.0f ? f : 0.0f);
