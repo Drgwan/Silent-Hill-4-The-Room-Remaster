@@ -231,6 +231,13 @@ Sh4SlotInfo sh4_save_slot_info(uint32_t mode, int slot) {
     s.saves = static_cast<int>(MEM32(e + 0x2Cu));
     return s;
 }
+// SH4 fades its own save/load screen in for a few frames before the slot-list input runs; the HD
+// screen takes over from the first of those frames so the original never flashes up.
+static void sh4_saveload_early(bool save_mode) {
+    if (!sh4_hd_pause_enabled()) return;
+    bool click = false, back = false;
+    sh4_saveload_list_frame(save_mode, 0u, static_cast<int>(MEM32(0x013D1A5Cu)), static_cast<int>(MEM32(0x013D1AB0u)), &click, &back);
+}
 // In-game save task tick (sub-state = word at task+0x410).
 extern "C" void sub_00571130(void) {
     uint32_t task = MEM32(g_esp + 4u);
@@ -238,6 +245,7 @@ extern "C" void sub_00571130(void) {
     if (sub != s_sl_save_sub && getenv("SH4_LOG_SAVE")) rt_log("SH4SAVE f=%d save sub %u -> %u", rt_frame, s_sl_save_sub, sub);
     s_sl_save_sub = sub;
     s_sl_task_frame = rt_frame;
+    if (sub < 7u) sh4_saveload_early(true);   // opening (before the list input runs)
     if (sh4_hd_pause_enabled()) {
         // Save task phases: 120-122/300 saving, 153-154 saved, 201-202/302 deleting, 203-204 deleted.
         if ((sub >= 120u && sub <= 122u) || sub == 300u) sh4_saveload_status_frame(3);
@@ -725,6 +733,7 @@ bool modern_want_2d_movement(void) { return false; }   // analog 2D movement
 bool modern_hud_wants_frame(void) {
     if (sh4_hd_pause_enabled() && MEM32(0x01236D4Cu) == 4u && MEM32(0x01236D50u) == 2u) {
         uint32_t ls = MEM32(0x01236D54u);   // title load: 1..7 list, 100..300 "Loading game data", 301..998 "Loading completed"
+        if (ls >= 1u && ls < 100u) sh4_saveload_early(false);
         if (ls >= 100u && ls <= 300u) sh4_saveload_status_frame(1);
         else if (ls > 300u && ls <= 998u) sh4_saveload_status_frame(2);
     }
