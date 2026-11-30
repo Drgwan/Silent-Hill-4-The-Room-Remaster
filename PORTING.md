@@ -39,17 +39,15 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   ready texture `0x00413170` (-1 paces the loop like the original renderer), texture bits `0x004131C0`, release
   `0x00413B10`. Video: pl_mpeg; audio: minimp3 (pl_mpeg only decodes Layer II) through an SDL3 stream.
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
-- **Game frame rate 30 / 60 (60 = Experimental, Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its rate
+- **Game frame rate 30 / 60 / 120 / 144 / 240 (Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its rate
   from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the main
   loop with QPC period `0x00610DDC` = freq (`0x013DC398`) / rate; both are set in the end-of-frame wrapper
-  `0x0055ABF0`. Most systems (walking, cutscenes, fades) already scale with the rate. Fixed so far:
-  - boot splash duration (rate * rate / 30 bug) - `0x00518E30` uses 1/rate while it runs;
-  - player turning `0x0052D710` (yaw `[player+0x84]` += input * 1/15 per frame) and the controller step in
-    `0x0052DBD0`, plus the 1/30 turn steps in `0x00534590` / `0x00534620` - scaled by 30/rate through
-    `FRAME_STEP_PATCHES` in `scripts/recomp/apply_hooks.py` (patches only those functions' constant reads).
-  Verified 30 vs 60 with `SH4_GAME_FPS=30|60 SH4_LOG_CAM=1|2` (player `0x00FD5AF0`/`AF8`, yaw `0x01083514`,
-  camera `0x00F4E720`): same walk speed, same turn angle, same wall stop, same cutscene timing. Not yet verified:
-  enemies, combat (weapon charge), bosses, hauntings.
+  `0x0055ABF0`. Most systems (walking, cutscenes, fades) already scale with the rate; the 30-only per-frame steps
+  (turning, controller, boot splash) are scaled via `sh4_frame_step_scale` (apply_hooks FRAME_STEP_PATCHES).
+  Verified 30 / 60 / 120 / 144 / 240 with `SH4_GAME_FPS=n SH4_LOG_CAM=1` in Room 302: identical walk distance and
+  wall stop, strafe, turn end angle (2.8873..2.8881) and story timing (gameplay starts at the same second).
+  With VSync the rate is capped to the monitor's refresh (a fixed step per frame would otherwise slow the game).
+  Not yet verified: enemies, combat (weapon charge), bosses, hauntings.
 - **HD boot warning.** Boot splash `0x00518E30` (wrapped): slide `0x0108FA90` (0 Konami, 1 KCET, 2 warning), sub-states
   1 fade-in / 2 hold / 3 fade-out, fade `0x0108F990` (0..128). Slide 2 is drawn as `assets/warning_bg.png` + the
   warning text (SH3:DE disclaimer style) under SH4's own fade; skipping still works natively.

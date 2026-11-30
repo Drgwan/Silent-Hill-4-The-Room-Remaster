@@ -169,7 +169,7 @@ struct Sh3Config {
     bool sh4_cinema_bars = true;
     bool sh4_skip_intro = false;  // SH4: boot straight to the title menu  // SH4: cutscene black borders (original framing)      // SH4: resolution preset 0..5 (-1 = pick from the display)
     bool sh4_modern_mkb = true;   // SH4: modern mouse & keyboard (mouse look, A/D strafe)
-    int game_fps = 30;          // SH4 game logic rate: 30 (original) or 60 (experimental)
+    int game_fps = 30;          // SH4 game logic rate: 30 (original), 60 / 120 / 144
 
     int camera_mode = CAM_OTS;
     bool free_aim = true;

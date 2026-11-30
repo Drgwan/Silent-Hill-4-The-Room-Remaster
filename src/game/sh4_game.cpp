@@ -101,14 +101,35 @@ extern "C" float sh4_frame_step_scale(void) {
     return (r >= 10u && r <= 1000u) ? 30.0f / static_cast<float>(r) : 1.0f;
 }
 
+uint32_t sh4_display_hz(void) {   // refresh rate of the monitor the game window is on
+    static uint32_t hz = 0;
+    static Uint64 checked = 0;
+    Uint64 now = SDL_GetTicks();
+    if (!hz || now - checked > 2000u) {
+        checked = now;
+        DEVMODEW dm = {};
+        dm.dmSize = sizeof(dm);
+        hz = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1u ? dm.dmDisplayFrequency : 60u;
+    }
+    return hz;
+}
 static uint32_t sh4_wanted_fps(void) {
     static int env = -1;
     if (env < 0) {
         const char *e = getenv("SH4_GAME_FPS");
         env = e ? atoi(e) : 0;
     }
-    if (env == 30 || env == 60) return static_cast<uint32_t>(env);
-    return g_sh3_config.game_fps == 60 ? 60u : 30u;
+    if (env >= 30 && env <= 240) return static_cast<uint32_t>(env);   // dev: any rate
+    const int gf = g_sh3_config.game_fps;
+    uint32_t want = (gf == 60 || gf == 120 || gf == 144 || gf == 240)
+                        ? static_cast<uint32_t>(g_sh3_config.game_fps) : 30u;
+    // SH4 advances a fixed step per frame: with VSync the game can only run as fast as the display,
+    // so never ask for more frames than the monitor shows (the game would slow down instead).
+    if (g_sh3_config.vsync && want > 30u) {
+        uint32_t hz = sh4_display_hz();
+        if (hz >= 50u && want > hz + 1u) want = (hz >= 240u) ? 240u : (hz >= 144u) ? 144u : (hz >= 120u) ? 120u : 60u;
+    }
+    return want;
 }
 
 // ---- Player control probes (dev, SH4_LOG_CTRL=1) ------------------------------------
