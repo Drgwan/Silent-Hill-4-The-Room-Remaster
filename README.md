@@ -41,7 +41,7 @@
 2. **A DirectX 12 Supporting GPU**
    * NVIDIA RTX GPU if you want DLSS, DLAA, Reflex, or DLSS Frame Gen (optional)
    * AMD FSR and FSR Frame Gen will be bundled in too
-3. **Microsoft Visual C++ 2015–2022 Redistributable (x64)** — [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe)
+3. **Microsoft Visual C++ 2015–2022 runtime (x64)** — bundled by the installer (or [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe))
 4. **Your own PC copy of Silent Hill 4: The Room** with `SILENT HILL 4.exe` and the `data\` folder
    * Developed against the **GOG** release. The 2004 retail disc version is planned.
 
@@ -49,8 +49,26 @@
 
 1. Download **`SH4R_Setup.exe`** from **Releases** and (optionally) check its SHA-256.
 2. Double-click it. Because this is an unsigned community project, Windows may show *"Windows protected your PC"* — click **More info → Run anyway**.
-3. Pick your **Silent Hill 4** folder. The installer checks that `SILENT HILL 4.exe` and `data\` are there.
-4. Hit **INSTALL**, then **LAUNCH GAME** (or use the Desktop shortcut). Your original exe is backed up and can be restored with the uninstaller.
+3. Pick your **Silent Hill 4** folder (GOG installs are found automatically). The installer checks `SILENT HILL 4.exe` (size + SHA-1 of the GOG build) and the `data\` folder. Folders under *Program Files* ask for administrator rights.
+4. Hit **INSTALL**, then **LAUNCH GAME** (or use the *Silent Hill 4 - The Room Remaster* Desktop shortcut).
+
+What the installer does:
+
+* Builds **`SH4_Remaster.exe`** next to your game from your own `SILENT HILL 4.exe` (an xdelta3 patch — no game code is distributed in the clear).
+* Adds the HD art (`assets\`), the DirectX 12 / DLSS / FSR libraries, the x64 VC++ runtime and a default `sh4_remaster.ini`.
+* **Never modifies or replaces** `SILENT HILL 4.exe`, `data\`, `save\`, `movie\`, `sound\` or any other original file — the original game still launches as before.
+* Writes `sh4r_manifest.txt`, `SH4R_Uninstall.exe` and an *Uninstall SH4 Remaster* shortcut in the game folder. Uninstalling removes only the files listed in the manifest (plus the remaster's own logs and shortcuts).
+
+Unattended install / uninstall:
+
+```
+SH4R_Setup.exe /silent /dir="C:\GOG Games\Silent Hill 4" [/noshortcut] [/log=C:\path\install.log]
+SH4R_Uninstall.exe /silent /dir="C:\GOG Games\Silent Hill 4" [/log=C:\path\uninstall.log]
+```
+
+Exit code is 0 on success, 1 on failure (the reason is written to the `/log` file).
+
+Building the installer yourself: `powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1` (needs your GOG `SILENT HILL 4.exe` at `game\SILENT HILL 4.exe`; add `-SkipGameBuild` to package an existing `build\release\sh4r.exe`). Output: `release\SH4R_Setup.exe`.
 
 ## What's Inside
 

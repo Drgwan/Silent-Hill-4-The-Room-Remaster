@@ -1,14 +1,80 @@
+# Builds release\SH4R_Setup.exe for Silent Hill 4: The Room - Remaster.
+#
+# The remaster exe is never shipped in clear: it is stored as an xdelta3 patch against a
+# canonical slice of the player's own GOG "SILENT HILL 4.exe" (file offset 0x1B5600 to EOF).
+# payload.zip only holds the patch, xdelta3.exe, the uninstaller, a default ini, original
+# remaster art (assets\) and redistributable runtime DLLs - zero Konami files.
+#
+# Usage (from any shell):
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_release.ps1 [-SkipGameBuild]
+#       [-GameExe "C:\path\SILENT HILL 4.exe"] [-OutDir "C:\path\out"]
+#
+#   -SkipGameBuild  package the existing build\release\sh4r.exe instead of rebuilding it.
+#   -GameExe        reference GOG exe used to make the patch (default: game\SILENT HILL 4.exe).
+
+param(
+    [switch]$SkipGameBuild,
+    [string]$GameExe = "",
+    [string]$OutDir = ""
+)
+
 $ErrorActionPreference = "Stop"
 
-. "F:\SH3 REMASTERED\open_dev_shell.ps1"
+$Root         = Split-Path -Parent $PSScriptRoot
+$ReleaseBuild = Join-Path $Root "build\release"
+$StageDir     = Join-Path $Root "build\release_stage"
+$InstallerBld = Join-Path $Root "build\installer"
+$XdeltaBld    = Join-Path $Root "build\xdelta3_static"
+$XdeltaExe    = Join-Path $Root "tools\xdelta3\xdelta3.exe"
+if (-not $OutDir)  { $OutDir  = Join-Path $Root "release" }
+if (-not $GameExe) { $GameExe = Join-Path $Root "game\SILENT HILL 4.exe" }
 
-$Root        = "S:\"
-$ReleaseBuild = "S:\build\release"
-$StageDir    = "S:\build\release_stage"
-$InstallerBld = "S:\build\installer"
-$OutDir      = "S:\release"
-$XdeltaExe   = "S:\tools\xdelta3\xdelta3.exe"
-$SourceSh3   = "S:\game\sh3.exe"
+# Must match installer/main.cpp (kExpectedSh4Size / kCanonOffset / kSha1Gog / kSha1Tail).
+$ExpectedSize = 2793472
+$CanonOffset  = 0x1B5600
+$Sha1Gog      = "b92b08c1511c0ab66debc2baf3141d31a2df0653"
+$Sha1Tail     = "b46fc58faf529a09819d5746685e549ee81eeac7"
+
+# Remaster art loaded at runtime from <game>\assets\ (see d3d12_device.cpp load_rgba_png_asset).
+# konami_4k.png / kcet_4k.png are Konami logos: never shipped.
+$AssetFiles = @(
+    "sh4r_logo.png",
+    "title_bg.png",
+    "options_bg.png",
+    "save_bg.jpg",
+    "save_overlay.png",
+    "controller_xbox.png",
+    "controller_ps.png",
+    "sh4r_splash_4k.png",
+    "warning_bg.png"
+)
+
+function Get-Sha1Hex([byte[]]$bytes) {
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    try { return (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join "") }
+    finally { $sha.Dispose() }
+}
+
+function Import-VsDevEnv {
+    if (Get-Command cl.exe -ErrorAction SilentlyContinue) { return }
+    $vcvars = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+    if (-not (Test-Path $vcvars)) {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+        if (Test-Path $vswhere) {
+            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($vsPath) { $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat" }
+        }
+    }
+    if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found (install VS 2022 with the C++ workload)" }
+    $dump = & cmd.exe /c "`"$vcvars`" >nul && set"
+    if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed" }
+    foreach ($line in $dump) {
+        if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path ("env:" + $Matches[1]) -Value $Matches[2] }
+    }
+}
+
+Import-VsDevEnv
+$env:PATH = (Join-Path $Root ".venv\Scripts") + ";C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64;" + $env:PATH
 
 Write-Host "`n=== [1/7] Ensuring static-CRT xdelta3.exe ===" -ForegroundColor Cyan
 $needsXdelta = $true
@@ -20,181 +86,152 @@ if (Test-Path $XdeltaExe) {
     }
 }
 if ($needsXdelta) {
-    $xdBuild = "S:\build\xdelta3_static"
-    if (Test-Path $xdBuild) { Remove-Item $xdBuild -Recurse -Force }
-    & cmake -S "S:\tools\deps\xdelta3\xdelta3" -B $xdBuild -G Ninja `
+    if (Test-Path $XdeltaBld) { Remove-Item $XdeltaBld -Recurse -Force }
+    & cmake -S (Join-Path $Root "tools\deps\xdelta3\xdelta3") -B $XdeltaBld -G Ninja `
         -DCMAKE_BUILD_TYPE=Release `
         -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
         -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
-        -DCMAKE_C_FLAGS_RELEASE="/MT /O2 /Ob2 /DNDEBUG"
+        -DXD3_BUILD_TESTS=OFF `
+        "-DCMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
     if ($LASTEXITCODE -ne 0) { throw "xdelta3 configure failed" }
-    & cmake --build $xdBuild --target xdelta3
+    & cmake --build $XdeltaBld --target xdelta3
     if ($LASTEXITCODE -ne 0) { throw "xdelta3 build failed" }
-    New-Item -ItemType Directory -Force -Path "S:\tools\xdelta3" | Out-Null
-    Copy-Item "$xdBuild\xdelta3.exe" $XdeltaExe -Force
+    New-Item -ItemType Directory -Force -Path (Split-Path $XdeltaExe) | Out-Null
+    Copy-Item (Join-Path $XdeltaBld "xdelta3.exe") $XdeltaExe -Force
+    $deps = & dumpbin /dependents $XdeltaExe 2>&1 | Out-String
+    if ($deps -match "VCRUNTIME140\.dll") { throw "xdelta3.exe still depends on VCRUNTIME140.dll" }
     Write-Host "Built static-CRT xdelta3.exe -> $XdeltaExe" -ForegroundColor Green
 }
 
-Write-Host "`n=== [2/7] Building Release SH3_Definitive.exe ===" -ForegroundColor Cyan
-if (-not (Test-Path "$ReleaseBuild\build.ninja")) {
-    & cmake -S "S:\" -B $ReleaseBuild -G Ninja -DCMAKE_BUILD_TYPE=Release
-    if ($LASTEXITCODE -ne 0) { throw "Release CMake configure failed" }
+Write-Host "`n=== [2/7] Remaster executable (sh4r.exe) ===" -ForegroundColor Cyan
+if (-not $SkipGameBuild) {
+    & cmd.exe /c "`"$(Join-Path $Root 'scripts\build.cmd')`" SH3Recomp"
+    if ($LASTEXITCODE -ne 0) { throw "Release SH3Recomp build failed" }
+} else {
+    Write-Host "Skipping game build (-SkipGameBuild): packaging existing build\release\sh4r.exe" -ForegroundColor DarkGray
 }
-& cmake --build $ReleaseBuild --target SH3Recomp
-if ($LASTEXITCODE -ne 0) { throw "Release SH3Recomp build failed" }
-
-$TargetExe = "$ReleaseBuild\sh3de.exe"
+$TargetExe = Join-Path $ReleaseBuild "sh4r.exe"
 if (-not (Test-Path $TargetExe)) { throw "Missing Release binary: $TargetExe" }
 
 if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-Copy-Item $TargetExe "$StageDir\SH3_Definitive.exe" -Force
+$StagedExe = Join-Path $StageDir "SH4_Remaster.exe"
+Copy-Item $TargetExe $StagedExe -Force
 
-Write-Host "`n=== [3/7] Generating canonical sh3de.xdelta & verifying round-trip ===" -ForegroundColor Cyan
-if (-not (Test-Path $SourceSh3)) { throw "Missing reference S:\game\sh3.exe" }
-$sh3Bytes = [System.IO.File]::ReadAllBytes($SourceSh3)
-if ($sh3Bytes.Length -ne 3338240) { throw "Unexpected S:\game\sh3.exe size: $($sh3Bytes.Length)" }
-$canonOffset = 0x28A000
-$canonLen = $sh3Bytes.Length - $canonOffset
+Write-Host "`n=== [3/7] Generating sh4r.xdelta against the canonical slice & verifying round-trip ===" -ForegroundColor Cyan
+if (-not (Test-Path $GameExe)) { throw "Missing reference GOG exe: $GameExe" }
+$gameBytes = [System.IO.File]::ReadAllBytes($GameExe)
+if ($gameBytes.Length -ne $ExpectedSize) { throw "Unexpected $GameExe size: $($gameBytes.Length) (expected $ExpectedSize)" }
+$fullSha1 = Get-Sha1Hex $gameBytes
+if ($fullSha1 -ne $Sha1Gog) { Write-Host "Warning: $GameExe SHA-1 $fullSha1 is not the GOG build" -ForegroundColor Yellow }
+$canonLen = $gameBytes.Length - $CanonOffset
 $canonBytes = New-Object byte[] $canonLen
-[System.Buffer]::BlockCopy($sh3Bytes, $canonOffset, $canonBytes, 0, $canonLen)
-$CanonBin = "$StageDir\sh3_canon.bin"
+[System.Buffer]::BlockCopy($gameBytes, $CanonOffset, $canonBytes, 0, $canonLen)
+$tailSha1 = Get-Sha1Hex $canonBytes
+if ($tailSha1 -ne $Sha1Tail) { throw "Canonical slice SHA-1 $tailSha1 != $Sha1Tail (installer would reject it)" }
+$CanonBin = Join-Path $StageDir "sh4_canon.bin"
 [System.IO.File]::WriteAllBytes($CanonBin, $canonBytes)
+Write-Host ("Canonical slice: offset 0x{0:X} length {1} SHA-1 {2}" -f $CanonOffset, $canonLen, $tailSha1) -ForegroundColor DarkGray
 
-$PatchFile = "$StageDir\sh3de.xdelta"
-& $XdeltaExe -e -9 -f -s $CanonBin "$StageDir\SH3_Definitive.exe" $PatchFile
+$PatchFile = Join-Path $StageDir "sh4r.xdelta"
+& $XdeltaExe -e -9 -f -s $CanonBin $StagedExe $PatchFile
 if ($LASTEXITCODE -ne 0) { throw "xdelta3 encode failed" }
 
-$VerifyExe = "$StageDir\verify_roundtrip.exe"
+$VerifyExe = Join-Path $StageDir "verify_roundtrip.exe"
 & $XdeltaExe -d -f -s $CanonBin $PatchFile $VerifyExe
 if ($LASTEXITCODE -ne 0) { throw "xdelta3 round-trip decode failed" }
 
-$hOrig = (Get-FileHash "$StageDir\SH3_Definitive.exe" -Algorithm SHA256).Hash
+$hOrig = (Get-FileHash $StagedExe -Algorithm SHA256).Hash
 $hVer  = (Get-FileHash $VerifyExe -Algorithm SHA256).Hash
+Write-Host "SH4_Remaster.exe SHA-256 : $hOrig"
+Write-Host "round-trip exe   SHA-256 : $hVer"
 if ($hOrig -ne $hVer) { throw "xdelta3 round-trip SHA-256 mismatch!" }
 Remove-Item $VerifyExe -Force
-Write-Host ("Patch verified bit-exact! sh3de.xdelta = {0:N2} MB (SHA-256: {1})" -f ((Get-Item $PatchFile).Length / 1MB), $hOrig.Substring(0, 16)) -ForegroundColor Green
+Write-Host ("Patch verified bit-exact! sh4r.xdelta = {0:N2} MB" -f ((Get-Item $PatchFile).Length / 1MB)) -ForegroundColor Green
 
-Write-Host "`n=== [4/7] Building standalone SH3DE_Uninstall.exe ===" -ForegroundColor Cyan
-& cmake -S "S:\installer" -B $InstallerBld -G Ninja -DCMAKE_BUILD_TYPE=Release
+Write-Host "`n=== [4/7] Building standalone SH4R_Uninstall.exe ===" -ForegroundColor Cyan
+& cmake -S (Join-Path $Root "installer") -B $InstallerBld -G Ninja -DCMAKE_BUILD_TYPE=Release
 if ($LASTEXITCODE -ne 0) { throw "Installer CMake configure (uninstaller pass) failed" }
-& cmake --build $InstallerBld --target SH3DE_Uninstall
-if ($LASTEXITCODE -ne 0) { throw "SH3DE_Uninstall build failed" }
-$UninstExe = "$InstallerBld\SH3DE_Uninstall.exe"
+& cmake --build $InstallerBld --target SH4R_Uninstall
+if ($LASTEXITCODE -ne 0) { throw "SH4R_Uninstall build failed" }
+$UninstExe = Join-Path $InstallerBld "SH4R_Uninstall.exe"
 
-Write-Host "`n=== [5/7] Writing default sh3_definitive.ini (Classic Camera default) ===" -ForegroundColor Cyan
+Write-Host "`n=== [5/7] Writing default sh4_remaster.ini ===" -ForegroundColor Cyan
+# Keys are parsed by src/runtime/rt_core.cpp read_ini(). sh4_res_preset is omitted on purpose
+# (= auto / -1). sh4_cfg_rev=2 stops the runtime from forcing the OTS camera on first launch.
 $DefaultIni = @"
-resolution=1920x1080
-render_resolution=4096x4096
 screen_mode=borderless
-vsync=0
-fps_cap=2
-widescreen_fix=1
-modern_ui_widescreen=1
-stretch_fill=0
-overlay=0
-modern_mode=1
+game_fps=30
+modern_mkb=1
+skip_intro=0
 camera_mode=0
-free_aim=1
-modern_hud=1
-mouse_sensitivity=1.000
-controller_sensitivity=1.900
-invert_y=0
-fov_ots=70.0
-fov_aim=62.0
-dx12_aniso_16x=1
-dx12_postprocess=1
-dx12_exposure=1.040
-dx12_contrast=1.070
-dx12_saturation=1.020
-dx12_sharpen=0.250
-dx12_vignette=0.160
-dx12_flashlight_boost=1.250
-dx12_gamma=1.050
-dx12_mvec_enable=1
+sh4_cfg_rev=2
 dx12_upscaler=0
-dx12_upscale_quality=0
-dx12_frame_gen=0
-dx12_fg_backend=0
-dx12_reflex=1
 dx12_aa_mode=0
+dx12_frame_gen=0
 dx12_rt_shadows=0
 dx12_rt_ao=0
 dx12_rt_reflections=0
 dx12_rt_pathtracing=0
-dx12_rt_shadow_strength=0.780
-dx12_rt_ao_strength=0.720
-dx12_rt_refl_strength=0.520
-master_volume=0.800
-control_scheme=0
-button_prompts=0
-noise_effect=1
 "@
-$IniPath = "$StageDir\sh3_definitive.ini"
-[System.IO.File]::WriteAllText($IniPath, $DefaultIni, [System.Text.UTF8Encoding]::new($false))
+$IniPath = Join-Path $StageDir "sh4_remaster.ini"
+[System.IO.File]::WriteAllText($IniPath, (($DefaultIni -replace "`r`n", "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "`n=== [6/7] Packing payload.zip (zero Konami files) ===" -ForegroundColor Cyan
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-$PayloadZip = "$StageDir\payload.zip"
+$PayloadZip = Join-Path $StageDir "payload.zip"
 if (Test-Path $PayloadZip) { Remove-Item $PayloadZip -Force }
 
 $zip = [System.IO.Compression.ZipFile]::Open($PayloadZip, [System.IO.Compression.ZipArchiveMode]::Create)
+$entries = New-Object System.Collections.Generic.List[string]
 try {
     function Add-ZipEntry($srcFile, $entryName) {
         if (-not (Test-Path $srcFile)) { throw "Missing payload file: $srcFile" }
+        if ($entryName -match "(?i)konami|kcet|SILENT HILL 4") { throw "Refusing to pack Konami file: $entryName" }
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $zip, $srcFile, $entryName, [System.IO.Compression.CompressionLevel]::Optimal
         ) | Out-Null
+        $entries.Add($entryName)
     }
 
-    Add-ZipEntry $PatchFile "sh3de.xdelta"
+    Add-ZipEntry $PatchFile "sh4r.xdelta"
     Add-ZipEntry $XdeltaExe "xdelta3.exe"
-    Add-ZipEntry $UninstExe "SH3DE_Uninstall.exe"
-    Add-ZipEntry $IniPath   "sh3_definitive.ini"
+    Add-ZipEntry $UninstExe "SH4R_Uninstall.exe"
+    Add-ZipEntry $IniPath   "sh4_remaster.ini"
+    Add-ZipEntry (Join-Path $Root "LICENSE") "SH4R_LICENSE.txt"
 
-    Get-ChildItem "S:\assets" -File | ForEach-Object {
-        Add-ZipEntry $_.FullName ("assets/" + $_.Name)
+    foreach ($a in $AssetFiles) {
+        Add-ZipEntry (Join-Path $Root "assets\$a") ("assets/" + $a)
     }
 
-    $slDlls = @(
-        "sl.interposer.dll",
-        "sl.common.dll",
-        "sl.dlss.dll",
-        "sl.dlss_g.dll",
-        "sl.reflex.dll",
-        "sl.pcl.dll",
-        "nvngx_dlss.dll",
-        "nvngx_dlssg.dll"
-    )
-    foreach ($d in $slDlls) {
-        Add-ZipEntry ("S:\tools\deps\streamline\bin\x64\$d") $d
-    }
+    # Every runtime DLL next to sh4r.exe: Streamline (sl.*), NVIDIA NGX (nvngx_*), AMD FidelityFX.
+    $runtimeDlls = Get-ChildItem $ReleaseBuild -File -Filter "*.dll" | Sort-Object Name
+    if ($runtimeDlls.Count -eq 0) { throw "No runtime DLLs found in $ReleaseBuild" }
+    foreach ($d in $runtimeDlls) { Add-ZipEntry $d.FullName $d.Name }
 
-    $ffxDlls = @(
-        "amd_fidelityfx_loader_dx12.dll",
-        "amd_fidelityfx_upscaler_dx12.dll",
-        "amd_fidelityfx_framegeneration_dx12.dll"
-    )
-    foreach ($d in $ffxDlls) {
-        Add-ZipEntry ("S:\tools\deps\FidelityFX-SDK\Kits\FidelityFX\signedbin\$d") $d
+    # sh4r.exe links the VC++ runtime dynamically; ship the x64 redistributable DLLs app-local
+    # (no 32-bit file in the GOG folder uses these names, and the loader skips wrong-arch DLLs).
+    $crtDir = Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.CRT"
+    foreach ($d in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
+        Add-ZipEntry (Join-Path $crtDir $d) $d
     }
 } finally {
     $zip.Dispose()
 }
+$entries | ForEach-Object { Write-Host "  + $_" -ForegroundColor DarkGray }
+Write-Host ("Packed payload.zip = {0:N2} MB ({1} entries)" -f ((Get-Item $PayloadZip).Length / 1MB), $entries.Count) -ForegroundColor Green
 
-Write-Host ("Packed payload.zip = {0:N2} MB" -f ((Get-Item $PayloadZip).Length / 1MB)) -ForegroundColor Green
-
-Write-Host "`n=== [7/7] Compiling single-EXE SH3DE_Setup.exe (RCDATA embedded) ===" -ForegroundColor Cyan
-& cmake -S "S:\installer" -B $InstallerBld -G Ninja -DCMAKE_BUILD_TYPE=Release "-DSH3DE_PAYLOAD_ZIP=$PayloadZip"
+Write-Host "`n=== [7/7] Compiling single-EXE SH4R_Setup.exe (payload embedded as RCDATA) ===" -ForegroundColor Cyan
+& cmake -S (Join-Path $Root "installer") -B $InstallerBld -G Ninja -DCMAKE_BUILD_TYPE=Release "-DSH4R_PAYLOAD_ZIP=$PayloadZip"
 if ($LASTEXITCODE -ne 0) { throw "Installer CMake configure (setup pass) failed" }
-& cmake --build $InstallerBld --target SH3DE_Setup
-if ($LASTEXITCODE -ne 0) { throw "SH3DE_Setup build failed" }
+& cmake --build $InstallerBld --target SH4R_Setup
+if ($LASTEXITCODE -ne 0) { throw "SH4R_Setup build failed" }
 
-$FinalSetup = "$OutDir\SH3DE_Setup.exe"
-Copy-Item "$InstallerBld\SH3DE_Setup.exe" $FinalSetup -Force
+$FinalSetup = Join-Path $OutDir "SH4R_Setup.exe"
+Copy-Item (Join-Path $InstallerBld "SH4R_Setup.exe") $FinalSetup -Force
 
 $setupInfo = Get-Item $FinalSetup
 $setupHash = (Get-FileHash $FinalSetup -Algorithm SHA256).Hash

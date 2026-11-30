@@ -34,7 +34,7 @@
 #define STBI_NO_STDIO
 #include "stb_image.h"
 
-#ifndef SH3DE_UNINSTALLER_ONLY
+#ifndef SH4R_UNINSTALLER_ONLY
 #define MINIZ_HEADER_FILE_ONLY
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include "miniz.h"
@@ -46,13 +46,26 @@ namespace {
 
 static constexpr float kLogicalW = 960.0f;
 static constexpr float kLogicalH = 540.0f;
-static constexpr uint64_t kExpectedSh3Size = 3338240ull;
-static constexpr uint64_t kCanonOffset = 0x28A000ull;
-static constexpr uint64_t kCanonLength = 675840ull;
+// Silent Hill 4: The Room, GOG PC release ("SILENT HILL 4.exe", 32-bit).
+static constexpr uint64_t kExpectedSh4Size = 2793472ull;
+// Canonical slice used as the xdelta3 source: .rdata start (file offset 0x1B5600) to EOF.
+// The remaster exe is shipped only as a patch against this slice of the user's own exe.
+static constexpr uint64_t kCanonOffset = 0x1B5600ull;
+static constexpr uint64_t kCanonLength = 1001984ull;
 
-static constexpr const char *kSha1Retail = "aa2aca6dba19bf510c9c2e92eefdc15e98266581";
-static constexpr const char *kSha1Duck   = "d851669ef609b3164e3581aa8dcfbfaec866cb79";
-static constexpr const char *kSha1Tail   = "9d77a777e874566b0464352533407a9c570ec952";
+static constexpr const char *kSha1Gog  = "b92b08c1511c0ab66debc2baf3141d31a2df0653";   // whole file
+static constexpr const char *kSha1Tail = "b46fc58faf529a09819d5746685e549ee81eeac7";   // canonical slice
+
+static constexpr const wchar_t *kGameExe        = L"SILENT HILL 4.exe";
+static constexpr const wchar_t *kRemasterExe    = L"SH4_Remaster.exe";
+static constexpr const wchar_t *kUninstallExe   = L"SH4R_Uninstall.exe";
+static constexpr const wchar_t *kIniName        = L"sh4_remaster.ini";
+static constexpr const wchar_t *kManifestName   = L"sh4r_manifest.txt";
+static constexpr const wchar_t *kTmpDirName     = L".sh4r_tmp";
+static constexpr const wchar_t *kDesktopLnkName = L"Silent Hill 4 - The Room Remaster.lnk";
+static constexpr const wchar_t *kUninstallLnk   = L"Uninstall SH4 Remaster.lnk";
+static constexpr const char    *kPatchEntry     = "sh4r.xdelta";
+static constexpr const char    *kXdeltaEntry    = "xdelta3.exe";
 
 enum AppState {
     STATE_SETUP = 0,
@@ -64,10 +77,8 @@ enum AppState {
 
 enum ValidationKind {
     VAL_EMPTY = 0,
-    VAL_VALID_RETAIL = 1,
-    VAL_VALID_NOCD = 2,
+    VAL_VALID_GOG = 1,
     VAL_VALID_COMPAT = 3,
-    VAL_VALID_REINSTALL = 4,
     VAL_NO_DIR = 5,
     VAL_NO_DATA = 6,
     VAL_NO_EXE = 7,
@@ -91,7 +102,6 @@ struct Texture2D {
 struct ValidationResult {
     ValidationKind kind = VAL_EMPTY;
     bool valid = false;
-    bool using_orig_backup = false;
     std::wstring source_exe;
     std::string sha1_full;
     std::string message;
@@ -99,7 +109,6 @@ struct ValidationResult {
 
 struct ManifestData {
     std::wstring install_dir;
-    bool replaced_sh3 = false;
     std::wstring desktop_lnk;
     std::wstring uninstall_lnk;
     std::vector<std::wstring> files;
@@ -138,7 +147,6 @@ struct AppContext {
     std::string last_validated_path;
     ValidationResult validation;
     bool opt_desktop_shortcut = true;
-    bool opt_keep_original = false;
     std::string setup_notice;
     bool setup_notice_error = false;
 
@@ -153,7 +161,6 @@ struct AppContext {
     std::string worker_error;
     std::wstring installed_launch_exe;
     std::wstring installed_dir;
-    bool installed_replaced_sh3 = false;
     bool installed_desktop_lnk = false;
     double install_start_sec = 0.0;
     float smooth_progress = 0.0f;
@@ -175,7 +182,6 @@ struct AppContext {
     float hover_min_win = 0.0f;
     float hover_close_win = 0.0f;
     float hover_cb_shortcut = 0.0f;
-    float hover_cb_keep = 0.0f;
 };
 
 static AppContext g_app;
@@ -439,12 +445,12 @@ static bool file_exists_w(const std::wstring &p) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
-static ValidationResult validate_sh3_directory(const std::wstring &raw_dir) {
+static ValidationResult validate_sh4_directory(const std::wstring &raw_dir) {
     ValidationResult res;
     std::wstring dir = trim_path(raw_dir);
     if (dir.empty()) {
         res.kind = VAL_EMPTY;
-        res.message = "Select your Silent Hill 3 PC folder containing sh3.exe and data";
+        res.message = "Select your Silent Hill 4 folder (SILENT HILL 4.exe + data)";
         return res;
     }
     if (!dir_exists_w(dir)) {
@@ -452,86 +458,63 @@ static ValidationResult validate_sh3_directory(const std::wstring &raw_dir) {
         res.message = "Selected directory does not exist";
         return res;
     }
-    std::wstring data_dir = dir + L"\\data";
-    if (!dir_exists_w(data_dir)) {
+    if (!dir_exists_w(dir + L"\\data")) {
         res.kind = VAL_NO_DATA;
-        res.message = "Missing data folder - select the root Silent Hill 3 directory";
+        res.message = "Missing data folder - select the root Silent Hill 4 directory";
         return res;
     }
 
-    std::wstring sh3_exe = dir + L"\\sh3.exe";
-    std::wstring sh3_orig = dir + L"\\sh3_orig.exe";
-    std::wstring candidate;
-    bool using_orig = false;
-
+    std::wstring exe = dir + L"\\" + kGameExe;
     uint16_t mach = 0;
     uint64_t fsz = 0;
-    if (file_exists_w(sh3_exe) && read_pe_machine(sh3_exe, mach, fsz) && mach == 0x014Cu) {
-        candidate = sh3_exe;
-    } else if (file_exists_w(sh3_orig) && read_pe_machine(sh3_orig, mach, fsz) && mach == 0x014Cu) {
-        candidate = sh3_orig;
-        using_orig = true;
-    } else if (file_exists_w(sh3_exe)) {
-        res.kind = VAL_BAD_HASH;
-        res.message = "sh3.exe is not a 32-bit Silent Hill 3 PC executable";
-        return res;
-    } else {
+    if (!file_exists_w(exe)) {
         res.kind = VAL_NO_EXE;
-        res.message = "sh3.exe not found in selected directory";
+        res.message = "SILENT HILL 4.exe not found in selected directory";
         return res;
     }
-
-    if (fsz != kExpectedSh3Size) {
+    if (!read_pe_machine(exe, mach, fsz) || mach != 0x014Cu) {
         res.kind = VAL_BAD_HASH;
-        res.message = "Unsupported sh3.exe size (expected 2003 PC build)";
+        res.message = "SILENT HILL 4.exe is not the 32-bit PC executable";
+        return res;
+    }
+    if (fsz != kExpectedSh4Size) {
+        res.kind = VAL_BAD_HASH;
+        res.message = "Unsupported SILENT HILL 4.exe (expected the GOG PC release)";
         return res;
     }
 
     std::string full_sha1;
     std::string tail_sha1;
-    if (!compute_sha1_range(candidate, 0, 0, full_sha1) ||
-        !compute_sha1_range(candidate, kCanonOffset, kCanonLength, tail_sha1)) {
+    if (!compute_sha1_range(exe, 0, 0, full_sha1) ||
+        !compute_sha1_range(exe, kCanonOffset, kCanonLength, tail_sha1)) {
         res.kind = VAL_BAD_HASH;
-        res.message = "Unable to read sh3.exe for SHA-1 verification";
+        res.message = "Unable to read SILENT HILL 4.exe for SHA-1 verification";
         return res;
     }
-
-    res.source_exe = candidate;
+    res.source_exe = exe;
     res.sha1_full = full_sha1;
-    res.using_orig_backup = using_orig;
 
-    if (full_sha1 == kSha1Retail) {
+    if (full_sha1 == kSha1Gog) {
         res.valid = true;
-        res.kind = using_orig ? VAL_VALID_REINSTALL : VAL_VALID_RETAIL;
-        res.message = using_orig
-            ? "Valid Silent Hill 3 PC installation detected (sh3_orig.exe + data)"
-            : "Valid Silent Hill 3 PC installation detected (sh3.exe + data)";
-        return res;
-    }
-    if (full_sha1 == kSha1Duck) {
-        res.valid = true;
-        res.kind = using_orig ? VAL_VALID_REINSTALL : VAL_VALID_NOCD;
-        res.message = using_orig
-            ? "Valid Silent Hill 3 PC installation detected (sh3_orig.exe + data)"
-            : "Valid Silent Hill 3 PC installation detected (sh3.exe + data)";
+        res.kind = VAL_VALID_GOG;
+        res.message = "Valid Silent Hill 4 (GOG) installation detected";
         return res;
     }
     if (tail_sha1 == kSha1Tail) {
         res.valid = true;
-        res.kind = using_orig ? VAL_VALID_REINSTALL : VAL_VALID_COMPAT;
-        res.message = "Valid Silent Hill 3 PC installation detected (compatible build)";
+        res.kind = VAL_VALID_COMPAT;
+        res.message = "Valid Silent Hill 4 installation detected (compatible build)";
         return res;
     }
-
     res.kind = VAL_BAD_HASH;
-    res.message = "Unsupported sh3.exe SHA-1 (expected Retail or DucK PC build)";
+    res.message = "Unsupported SILENT HILL 4.exe SHA-1 (expected the GOG PC release)";
     return res;
 }
 
-static std::wstring detect_default_sh3_dir() {
-    auto try_reg = [](HKEY root, const wchar_t *subkey, const wchar_t *val) -> std::wstring {
+static std::wstring detect_default_sh4_dir() {
+    auto try_reg = [](HKEY root, const wchar_t *subkey, const wchar_t *val, REGSAM extra) -> std::wstring {
         HKEY hk = nullptr;
-        if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hk) != ERROR_SUCCESS) return {};
+        if (RegOpenKeyExW(root, subkey, 0, KEY_READ | extra, &hk) != ERROR_SUCCESS) return {};
         wchar_t buf[MAX_PATH] = {};
         DWORD sz = sizeof(buf);
         DWORD type = 0;
@@ -550,28 +533,32 @@ static std::wstring detect_default_sh3_dir() {
         std::filesystem::path p(exe_path);
         candidates.push_back(p.parent_path().wstring());
     }
+    // GOG.com registers its games under the 32-bit registry view.
     const wchar_t *reg_keys[] = {
-        L"SOFTWARE\\WOW6432Node\\Konami\\SILENT HILL 3",
-        L"SOFTWARE\\Konami\\SILENT HILL 3",
+        L"SOFTWARE\\WOW6432Node\\GOG.com\\Games\\1141086411",
+        L"SOFTWARE\\GOG.com\\Games\\1141086411",
     };
-    const wchar_t *reg_vals[] = { L"InstallDir", L"Path", L"InstallPath" };
+    const wchar_t *reg_vals[] = { L"path", L"PATH", L"workingDir" };
     for (const wchar_t *k : reg_keys) {
         for (const wchar_t *v : reg_vals) {
-            std::wstring p1 = try_reg(HKEY_LOCAL_MACHINE, k, v);
+            std::wstring p1 = try_reg(HKEY_LOCAL_MACHINE, k, v, 0);
             if (!p1.empty()) candidates.push_back(p1);
-            std::wstring p2 = try_reg(HKEY_CURRENT_USER, k, v);
+            std::wstring p2 = try_reg(HKEY_LOCAL_MACHINE, k, v, KEY_WOW64_32KEY);
             if (!p2.empty()) candidates.push_back(p2);
+            std::wstring p3 = try_reg(HKEY_CURRENT_USER, k, v, 0);
+            if (!p3.empty()) candidates.push_back(p3);
         }
     }
-    candidates.push_back(L"C:\\Program Files (x86)\\Konami\\SILENT HILL 3");
-    candidates.push_back(L"C:\\Program Files\\Konami\\SILENT HILL 3");
-    candidates.push_back(L"C:\\Games\\Silent Hill 3");
-    candidates.push_back(L"D:\\Games\\Silent Hill 3");
-    candidates.push_back(L"F:\\Games\\Silent Hill 3");
+    candidates.push_back(L"C:\\Program Files (x86)\\GOG Galaxy\\Games\\Silent Hill 4");
+    candidates.push_back(L"C:\\GOG Games\\Silent Hill 4");
+    candidates.push_back(L"D:\\Silent Hill 4");
+    candidates.push_back(L"C:\\Games\\Silent Hill 4");
+    candidates.push_back(L"D:\\Games\\Silent Hill 4");
+    candidates.push_back(L"D:\\GOG Games\\Silent Hill 4");
 
     for (const auto &c : candidates) {
         if (c.empty()) continue;
-        ValidationResult r = validate_sh3_directory(c);
+        ValidationResult r = validate_sh4_directory(c);
         if (r.valid) return trim_path(c);
     }
     return {};
@@ -586,7 +573,7 @@ static bool browse_for_folder(HWND owner, const std::wstring &initial_dir, std::
     if (SUCCEEDED(dlg->GetOptions(&opts))) {
         dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
     }
-    dlg->SetTitle(L"Select Silent Hill 3 (2003 PC) Directory");
+    dlg->SetTitle(L"Select your Silent Hill 4 folder (contains SILENT HILL 4.exe)");
 
     if (!initial_dir.empty() && dir_exists_w(initial_dir)) {
         IShellItem *init_item = nullptr;
@@ -648,6 +635,7 @@ static std::wstring get_desktop_folder() {
     return out;
 }
 
+// Paths that belong to the original game (or to the user) and must never be written or deleted.
 static bool is_protected_rel_path(const std::wstring &rel) {
     std::wstring low = to_lower_w(rel);
     for (wchar_t &c : low) {
@@ -655,16 +643,32 @@ static bool is_protected_rel_path(const std::wstring &rel) {
     }
     if (low.empty()) return true;
     if (low.find(L"..") != std::wstring::npos) return true;
-    if (low == L"data" || low.rfind(L"data\\", 0) == 0) return true;
-    if (low == L"savedata" || low.rfind(L"savedata\\", 0) == 0) return true;
-    if (low == L"sh3_orig.exe") return true;
+    if (low.find(L':') != std::wstring::npos) return true;
+    if (low[0] == L'\\') return true;
+    static const wchar_t *kDirs[] = {
+        L"data", L"save", L"movie", L"sound", L"demo", L"languages", L"remaster",
+    };
+    for (const wchar_t *d : kDirs) {
+        std::wstring dd(d);
+        if (low == dd || low.rfind(dd + L"\\", 0) == 0) return true;
+    }
+    static const wchar_t *kFiles[] = {
+        L"silent hill 4.exe", L"silent hill 4_orig.exe",
+        L"d3d8.dll", L"dinput8.dll", L"d3dcompiler_47.dll", L"checkdx.dll", L"checkspec.dll",
+        L"drc.dll", L"dsetup.dll", L"dxcfg.exe", L"dxcfg.ini", L"dixi.ini", L"input.ini",
+        L"sh4check.exe", L"sh4config.exe", L"unins000.exe", L"unins000.dat",
+    };
+    for (const wchar_t *f : kFiles) {
+        if (low == f) return true;
+    }
+    if (low.rfind(L"goggame-", 0) == 0) return true;
     return false;
 }
 
 static bool read_manifest(const std::wstring &install_dir, ManifestData &out) {
     out = ManifestData{};
     out.install_dir = trim_path(install_dir);
-    std::wstring mpath = out.install_dir + L"\\sh3de_manifest.txt";
+    std::wstring mpath = out.install_dir + L"\\" + kManifestName;
     std::ifstream f(std::filesystem::path(mpath), std::ios::binary);
     if (!f.is_open()) return false;
     std::string line;
@@ -675,9 +679,7 @@ static bool read_manifest(const std::wstring &install_dir, ManifestData &out) {
         if (eq == std::string::npos) continue;
         std::string key = line.substr(0, eq);
         std::string val = line.substr(eq + 1);
-        if (key == "REPLACED_SH3") {
-            out.replaced_sh3 = (val == "1");
-        } else if (key == "DESKTOP_LNK") {
+        if (key == "DESKTOP_LNK") {
             out.desktop_lnk = utf8_to_wide(val);
         } else if (key == "UNINSTALL_LNK") {
             out.uninstall_lnk = utf8_to_wide(val);
@@ -688,12 +690,49 @@ static bool read_manifest(const std::wstring &install_dir, ManifestData &out) {
     return true;
 }
 
+// Files the installer may have created; used when the manifest is missing.
+static const wchar_t *kKnownRemasterFiles[] = {
+    L"SH4_Remaster.exe",
+    L"SH4R_Uninstall.exe",
+    L"sh4_remaster.ini",
+    L"SH4R_LICENSE.txt",
+    L"sl.interposer.dll",
+    L"sl.common.dll",
+    L"sl.dlss.dll",
+    L"sl.dlss_g.dll",
+    L"sl.reflex.dll",
+    L"sl.pcl.dll",
+    L"nvngx_dlss.dll",
+    L"nvngx_dlssg.dll",
+    L"amd_fidelityfx_loader_dx12.dll",
+    L"amd_fidelityfx_upscaler_dx12.dll",
+    L"amd_fidelityfx_framegeneration_dx12.dll",
+    L"msvcp140.dll",
+    L"vcruntime140.dll",
+    L"vcruntime140_1.dll",
+    L"assets\\controller_ps.png",
+    L"assets\\controller_xbox.png",
+    L"assets\\options_bg.png",
+    L"assets\\save_overlay.png",
+    L"assets\\save_bg.jpg",
+    L"assets\\sh4r_logo.png",
+    L"assets\\sh4r_splash_4k.png",
+    L"assets\\title_bg.png",
+    L"assets\\warning_bg.png",
+};
+
+// Logs written by the remaster at runtime (never by the original game).
+static const wchar_t *kRuntimeGeneratedFiles[] = {
+    L"sh4r.log",
+    L"sl.log",
+};
+
 static bool perform_uninstall(const std::wstring &raw_dir, std::string &out_summary, bool &out_self_delete) {
     out_summary.clear();
     out_self_delete = false;
     std::wstring dir = trim_path(raw_dir);
     if (dir.empty() || !dir_exists_w(dir)) {
-        out_summary = "Target Silent Hill 3 directory was not found.";
+        out_summary = "Target Silent Hill 4 directory was not found.";
         return false;
     }
 
@@ -703,47 +742,23 @@ static bool perform_uninstall(const std::wstring &raw_dir, std::string &out_summ
 
     ManifestData manifest;
     bool has_manifest = read_manifest(dir, manifest);
+    if (!has_manifest && !file_exists_w(dir + L"\\" + kRemasterExe)) {
+        out_summary = "No Silent Hill 4 Remaster installation was found in this folder.";
+        return false;
+    }
 
     std::vector<std::wstring> files_to_remove;
     if (has_manifest) {
         files_to_remove = manifest.files;
     } else {
-        const wchar_t *known_files[] = {
-            L"SH3_Definitive.exe",
-            L"sh3_definitive.ini",
-            L"SH3DE_Uninstall.exe",
-            L"Uninstall_SH3DE.lnk",
-            L"sl.interposer.dll",
-            L"sl.common.dll",
-            L"sl.dlss.dll",
-            L"sl.dlss_g.dll",
-            L"sl.reflex.dll",
-            L"sl.pcl.dll",
-            L"nvngx_dlss.dll",
-            L"nvngx_dlssg.dll",
-            L"amd_fidelityfx_loader_dx12.dll",
-            L"amd_fidelityfx_upscaler_dx12.dll",
-            L"amd_fidelityfx_framegeneration_dx12.dll",
-            L"assets\\controller_ps.png",
-            L"assets\\controller_xbox.png",
-            L"assets\\kcet_4k.png",
-            L"assets\\konami_4k.png",
-            L"assets\\options_bg.png",
-            L"assets\\save_overlay.png",
-            L"assets\\save_bg.jpg",
-            L"assets\\sh4r_logo.png",
-            L"assets\\sh4r_splash_4k.png",
-            L"assets\\title_bg.png",
-            L"assets\\warning_bg.png",
-        };
-        for (const wchar_t *kf : known_files) files_to_remove.emplace_back(kf);
+        for (const wchar_t *kf : kKnownRemasterFiles) files_to_remove.emplace_back(kf);
     }
+    for (const wchar_t *rf : kRuntimeGeneratedFiles) files_to_remove.emplace_back(rf);
 
     int removed_count = 0;
+    int failed_count = 0;
     for (const auto &rel : files_to_remove) {
         if (is_protected_rel_path(rel)) continue;
-        std::wstring low = to_lower_w(rel);
-        if (low == L"sh3.exe") continue;
         std::wstring full = dir + L"\\" + rel;
         if (to_lower_w(full) == self_low) {
             out_self_delete = true;
@@ -751,60 +766,48 @@ static bool perform_uninstall(const std::wstring &raw_dir, std::string &out_summ
         }
         if (file_exists_w(full)) {
             if (DeleteFileW(full.c_str())) removed_count++;
+            else failed_count++;
         }
     }
 
-    if ((has_manifest && manifest.replaced_sh3) || (!has_manifest && file_exists_w(dir + L"\\sh3_orig.exe"))) {
-        std::wstring sh3_orig = dir + L"\\sh3_orig.exe";
-        std::wstring sh3_exe = dir + L"\\sh3.exe";
-        uint16_t orig_mach = 0;
-        uint64_t orig_sz = 0;
-        if (file_exists_w(sh3_orig) && read_pe_machine(sh3_orig, orig_mach, orig_sz) && orig_mach == 0x014Cu) {
-            if (MoveFileExW(sh3_orig.c_str(), sh3_exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                removed_count++;
-            }
-        }
-    }
-
-    if (!manifest.desktop_lnk.empty() && file_exists_w(manifest.desktop_lnk)) {
-        if (DeleteFileW(manifest.desktop_lnk.c_str())) removed_count++;
+    if (!manifest.desktop_lnk.empty()) {
+        if (file_exists_w(manifest.desktop_lnk) && DeleteFileW(manifest.desktop_lnk.c_str())) removed_count++;
     } else {
         std::wstring dsk = get_desktop_folder();
         if (!dsk.empty()) {
-            std::wstring lnk = dsk + L"\\Silent Hill 3 Definitive Edition.lnk";
-            if (file_exists_w(lnk)) {
-                if (DeleteFileW(lnk.c_str())) removed_count++;
-            }
+            std::wstring lnk = dsk + L"\\" + kDesktopLnkName;
+            if (file_exists_w(lnk) && DeleteFileW(lnk.c_str())) removed_count++;
         }
     }
 
-    std::wstring u_lnk = manifest.uninstall_lnk.empty() ? (dir + L"\\Uninstall_SH3DE.lnk") : manifest.uninstall_lnk;
-    if (file_exists_w(u_lnk)) {
-        if (DeleteFileW(u_lnk.c_str())) removed_count++;
-    }
+    std::wstring u_lnk = manifest.uninstall_lnk.empty() ? (dir + L"\\" + kUninstallLnk) : manifest.uninstall_lnk;
+    if (file_exists_w(u_lnk) && DeleteFileW(u_lnk.c_str())) removed_count++;
 
-    std::wstring mpath = dir + L"\\sh3de_manifest.txt";
-    if (file_exists_w(mpath)) {
-        DeleteFileW(mpath.c_str());
-    }
+    std::wstring mpath = dir + L"\\" + kManifestName;
+    if (file_exists_w(mpath)) DeleteFileW(mpath.c_str());
 
     std::wstring assets_dir = dir + L"\\assets";
-    if (dir_exists_w(assets_dir)) {
-        RemoveDirectoryW(assets_dir.c_str());
-    }
+    if (dir_exists_w(assets_dir)) RemoveDirectoryW(assets_dir.c_str());   // only if now empty
 
-    std::wstring tmp_dir = dir + L"\\.sh3de_tmp";
+    std::wstring tmp_dir = dir + L"\\" + kTmpDirName;
     if (dir_exists_w(tmp_dir)) {
         std::error_code ec;
         std::filesystem::remove_all(std::filesystem::path(tmp_dir), ec);
     }
 
-    char msg[256] = {};
-    snprintf(msg, sizeof(msg),
-             "Removed %d Definitive Edition files. Original sh3.exe, data and savedata are untouched.",
-             removed_count);
+    char msg[320] = {};
+    if (failed_count > 0) {
+        snprintf(msg, sizeof(msg),
+                 "Removed %d Remaster files; %d could not be deleted (close the game and retry). "
+                 "SILENT HILL 4.exe, data and save are untouched.",
+                 removed_count, failed_count);
+    } else {
+        snprintf(msg, sizeof(msg),
+                 "Removed %d Remaster files. SILENT HILL 4.exe, data and save are untouched.",
+                 removed_count);
+    }
     out_summary = msg;
-    return true;
+    return failed_count == 0;
 }
 
 static void launch_self_delete() {
@@ -824,7 +827,7 @@ static void launch_self_delete() {
     }
 }
 
-#ifndef SH3DE_UNINSTALLER_ONLY
+#ifndef SH4R_UNINSTALLER_ONLY
 
 static void set_live_status(int step, float progress, const std::string &step_label, const std::string &detail) {
     g_app.worker_step.store(step);
@@ -960,10 +963,9 @@ static bool run_xdelta3_patch(const std::wstring &xdelta_exe,
 }
 
 static bool execute_install_pipeline(const std::wstring &target_dir_raw,
-                                     bool create_desktop_lnk,
-                                     bool keep_original_sh3) {
+                                     bool create_desktop_lnk) {
     std::wstring dir = trim_path(target_dir_raw);
-    std::wstring tmp_dir = dir + L"\\.sh3de_tmp";
+    std::wstring tmp_dir = dir + L"\\" + kTmpDirName;
     std::vector<std::wstring> created_files_rel;
     std::vector<std::wstring> session_new_abs;
     std::wstring desktop_lnk_path;
@@ -991,15 +993,15 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         return false;
     };
 
-    set_live_status(0, 0.03f, "Verifying Silent Hill 3 installation...", "Checking sh3.exe SHA-1 and data folder");
-    ValidationResult val = validate_sh3_directory(dir);
+    set_live_status(0, 0.03f, "Verifying Silent Hill 4 installation...", "Checking SILENT HILL 4.exe SHA-1 and data folder");
+    ValidationResult val = validate_sh4_directory(dir);
     if (!val.valid) return fail_with(val.message);
     if (g_app.cancel_requested.load()) return fail_with("Cancelled");
 
     const uint8_t *zip_mem = nullptr;
     size_t zip_size = 0;
     if (!get_embedded_rcdata(IDR_PAYLOAD_ZIP, &zip_mem, &zip_size)) {
-        return fail_with("Embedded installation payload was not found inside SH3DE_Setup.exe.");
+        return fail_with("Embedded installation payload was not found inside SH4R_Setup.exe.");
     }
 
     mz_zip_archive zip{};
@@ -1011,26 +1013,27 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
 
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(tmp_dir), ec);
-    if (ec) {
+    if (ec || !dir_exists_w(tmp_dir)) {
         close_zip();
-        return fail_with("Cannot write to target directory. Check folder permissions.");
+        return fail_with("Cannot write to the game folder. Run Setup as administrator or check folder permissions.");
     }
-    set_live_status(0, 0.08f, "Verifying Silent Hill 3 installation...", "Verified Silent Hill 3 PC files");
+    SetFileAttributesW(tmp_dir.c_str(), FILE_ATTRIBUTE_HIDDEN);
+    set_live_status(0, 0.08f, "Verifying Silent Hill 4 installation...", "Verified Silent Hill 4 PC files");
 
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
-    set_live_status(1, 0.12f, "Patching executable (SH3_Definitive.exe)...", "Preparing xdelta3 patcher");
-    int idx_xdelta = mz_zip_reader_locate_file(&zip, "xdelta3.exe", nullptr, 0);
-    int idx_patch  = mz_zip_reader_locate_file(&zip, "sh3de.xdelta", nullptr, 0);
+    set_live_status(1, 0.12f, "Building SH4_Remaster.exe...", "Preparing xdelta3 patcher");
+    int idx_xdelta = mz_zip_reader_locate_file(&zip, kXdeltaEntry, nullptr, 0);
+    int idx_patch  = mz_zip_reader_locate_file(&zip, kPatchEntry, nullptr, 0);
     if (idx_xdelta < 0 || idx_patch < 0) {
         close_zip();
-        return fail_with("Payload is missing xdelta3.exe or sh3de.xdelta.");
+        return fail_with("Payload is missing xdelta3.exe or sh4r.xdelta.");
     }
 
     std::wstring tmp_xdelta = tmp_dir + L"\\xdelta3.exe";
-    std::wstring tmp_patch  = tmp_dir + L"\\sh3de.xdelta";
-    std::wstring tmp_canon  = tmp_dir + L"\\sh3_canon.bin";
-    std::wstring tmp_outexe = tmp_dir + L"\\SH3_Definitive.exe";
+    std::wstring tmp_patch  = tmp_dir + L"\\sh4r.xdelta";
+    std::wstring tmp_canon  = tmp_dir + L"\\sh4_canon.bin";
+    std::wstring tmp_outexe = tmp_dir + L"\\" + kRemasterExe;
 
     if (!extract_zip_entry_to_file(&zip, idx_xdelta, tmp_xdelta) ||
         !extract_zip_entry_to_file(&zip, idx_patch, tmp_patch)) {
@@ -1039,14 +1042,14 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
     }
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
-    set_live_status(1, 0.19f, "Patching executable (SH3_Definitive.exe)...", "Normalizing local sh3.exe source");
+    set_live_status(1, 0.19f, "Building SH4_Remaster.exe...", "Reading your SILENT HILL 4.exe (read-only)");
     if (!write_canonical_slice(val.source_exe, tmp_canon)) {
         close_zip();
-        return fail_with("Failed to read source sh3.exe sections.");
+        return fail_with("Failed to read SILENT HILL 4.exe.");
     }
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
-    set_live_status(1, 0.24f, "Patching executable (SH3_Definitive.exe)...", "Applying xdelta3 binary patch");
+    set_live_status(1, 0.24f, "Building SH4_Remaster.exe...", "Applying xdelta3 binary patch");
     std::string xd_err;
     if (!run_xdelta3_patch(tmp_xdelta, tmp_canon, tmp_patch, tmp_outexe, tmp_dir, xd_err)) {
         close_zip();
@@ -1057,20 +1060,20 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
     uint64_t out_sz = 0;
     if (!read_pe_machine(tmp_outexe, out_mach, out_sz) || out_mach != 0x8664u || out_sz < 1024ull * 1024ull) {
         close_zip();
-        return fail_with("Patched SH3_Definitive.exe failed PE64 integrity verification.");
+        return fail_with("Patched SH4_Remaster.exe failed PE64 integrity verification.");
     }
 
-    std::wstring final_de_exe = dir + L"\\SH3_Definitive.exe";
-    bool had_de_exe = file_exists_w(final_de_exe);
-    if (!MoveFileExW(tmp_outexe.c_str(), final_de_exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    std::wstring final_exe = dir + L"\\" + kRemasterExe;
+    bool had_exe = file_exists_w(final_exe);
+    if (!MoveFileExW(tmp_outexe.c_str(), final_exe.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
         close_zip();
-        return fail_with("Failed to write SH3_Definitive.exe (close the game if it is running).");
+        return fail_with("Failed to write SH4_Remaster.exe (close the game if it is running).");
     }
-    if (!had_de_exe) session_new_abs.push_back(final_de_exe);
-    created_files_rel.push_back(L"SH3_Definitive.exe");
+    if (!had_exe) session_new_abs.push_back(final_exe);
+    created_files_rel.push_back(kRemasterExe);
 
     std::filesystem::remove_all(std::filesystem::path(tmp_dir), ec);
-    set_live_status(1, 0.34f, "Patching executable (SH3_Definitive.exe)...", "Patched SH3_Definitive.exe");
+    set_live_status(1, 0.34f, "Building SH4_Remaster.exe...", "Built SH4_Remaster.exe");
 
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
@@ -1082,7 +1085,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         mz_zip_archive_file_stat st{};
         if (!mz_zip_reader_file_stat(&zip, i, &st)) continue;
         std::string name(st.m_filename);
-        if (name == "xdelta3.exe" || name == "sh3de.xdelta") continue;
+        if (name == kXdeltaEntry || name == kPatchEntry) continue;
         if (name.find("..") != std::string::npos) continue;
         if (name.rfind("assets/", 0) == 0 || name.rfind("assets\\", 0) == 0) {
             asset_indices.push_back(static_cast<int>(i));
@@ -1091,7 +1094,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         }
     }
 
-    set_live_status(2, 0.36f, "Extracting HD UI & Splash Assets...", "Installing 4K splash and menu textures");
+    set_live_status(2, 0.36f, "Extracting HD UI assets...", "Installing title, options and save screen art");
     for (size_t k = 0; k < asset_indices.size(); k++) {
         if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
         mz_zip_archive_file_stat st{};
@@ -1099,9 +1102,10 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         std::string rel_u8(st.m_filename);
         for (char &c : rel_u8) if (c == '/') c = '\\';
         std::wstring rel_w = utf8_to_wide(rel_u8);
+        if (is_protected_rel_path(rel_w)) continue;
         std::wstring dst = dir + L"\\" + rel_w;
         float frac = asset_indices.empty() ? 1.0f : static_cast<float>(k + 1) / static_cast<float>(asset_indices.size());
-        set_live_status(2, 0.36f + frac * 0.20f, "Extracting HD UI & Splash Assets...", "Extracting " + rel_u8);
+        set_live_status(2, 0.36f + frac * 0.20f, "Extracting HD UI assets...", "Extracting " + rel_u8);
         bool existed = file_exists_w(dst);
         if (!extract_zip_entry_to_file(&zip, asset_indices[k], dst)) {
             close_zip();
@@ -1111,7 +1115,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         created_files_rel.push_back(rel_w);
     }
 
-    set_live_status(3, 0.58f, "Installing DirectX 12 & Upscaling Libraries...", "Extracting Streamline & FidelityFX libraries");
+    set_live_status(3, 0.58f, "Installing DirectX 12 & upscaling libraries...", "Extracting Streamline, FidelityFX and VC++ runtime");
     for (size_t k = 0; k < runtime_indices.size(); k++) {
         if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
         mz_zip_archive_file_stat st{};
@@ -1119,13 +1123,13 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         std::string rel_u8(st.m_filename);
         for (char &c : rel_u8) if (c == '/') c = '\\';
         std::wstring rel_w = utf8_to_wide(rel_u8);
-        if (is_protected_rel_path(rel_w) || to_lower_w(rel_w) == L"sh3.exe") continue;
+        if (is_protected_rel_path(rel_w)) continue;   // never overwrite an original game file
         std::wstring dst = dir + L"\\" + rel_w;
         float frac = runtime_indices.empty() ? 1.0f : static_cast<float>(k + 1) / static_cast<float>(runtime_indices.size());
-        set_live_status(3, 0.58f + frac * 0.32f, "Installing DirectX 12 & Upscaling Libraries...", "Installing " + rel_u8);
+        set_live_status(3, 0.58f + frac * 0.32f, "Installing DirectX 12 & upscaling libraries...", "Installing " + rel_u8);
         bool existed = file_exists_w(dst);
-        if (to_lower_w(rel_w) == L"sh3_definitive.ini" && existed) {
-            created_files_rel.push_back(rel_w);
+        if (to_lower_w(rel_w) == to_lower_w(kIniName) && existed) {
+            created_files_rel.push_back(rel_w);   // keep the player's settings on reinstall
             continue;
         }
         if (!extract_zip_entry_to_file(&zip, runtime_indices[k], dst)) {
@@ -1140,65 +1144,54 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
 
     if (g_app.cancel_requested.load()) return fail_with("Cancelled");
 
-    set_live_status(4, 0.92f, "Creating Shortcuts...", "Finalizing executable and shortcuts");
+    set_live_status(4, 0.92f, "Creating shortcuts...", "Writing shortcuts and uninstall manifest");
 
-    bool replaced_sh3 = false;
-    std::wstring launch_exe = final_de_exe;
-    if (!keep_original_sh3) {
-        std::wstring sh3_exe = dir + L"\\sh3.exe";
-        std::wstring sh3_orig = dir + L"\\sh3_orig.exe";
-        if (!file_exists_w(sh3_orig)) {
-            if (!MoveFileExW(sh3_exe.c_str(), sh3_orig.c_str(), 0)) {
-                return fail_with("Failed to back up original sh3.exe to sh3_orig.exe.");
-            }
-        }
-        if (!MoveFileExW(final_de_exe.c_str(), sh3_exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            return fail_with("Failed to install SH3 Definitive Edition as sh3.exe.");
-        }
-        replaced_sh3 = true;
-        launch_exe = sh3_exe;
-    }
-
-    std::wstring icon_target = file_exists_w(dir + L"\\SH3DE_Uninstall.exe") ? (dir + L"\\SH3DE_Uninstall.exe") : launch_exe;
+    std::wstring uninst_exe = dir + L"\\" + kUninstallExe;
+    std::wstring icon_target = file_exists_w(uninst_exe) ? uninst_exe : final_exe;
+    // The remaster finds the game from its own folder, but pass it explicitly too.
+    std::wstring launch_args = L"\"" + dir + L"\"";
 
     if (create_desktop_lnk) {
         std::wstring desktop = get_desktop_folder();
         if (!desktop.empty()) {
-            desktop_lnk_path = desktop + L"\\Silent Hill 3 Definitive Edition.lnk";
-            create_shortcut_lnk(desktop_lnk_path, launch_exe, L"", dir, icon_target, L"Silent Hill 3: Definitive Edition");
+            desktop_lnk_path = desktop + L"\\" + kDesktopLnkName;
+            if (!create_shortcut_lnk(desktop_lnk_path, final_exe, launch_args, dir, icon_target,
+                                     L"Silent Hill 4: The Room - Remaster")) {
+                desktop_lnk_path.clear();
+            }
         }
     }
 
-    std::wstring uninst_exe = dir + L"\\SH3DE_Uninstall.exe";
-    uninstall_lnk_path = dir + L"\\Uninstall_SH3DE.lnk";
+    uninstall_lnk_path = dir + L"\\" + kUninstallLnk;
+    std::wstring uargs = L"/uninstall /dir=\"" + dir + L"\"";
     if (file_exists_w(uninst_exe)) {
-        std::wstring uargs = L"--uninstall \"" + dir + L"\"";
-        create_shortcut_lnk(uninstall_lnk_path, uninst_exe, uargs, dir, uninst_exe, L"Uninstall Silent Hill 3: Definitive Edition");
+        create_shortcut_lnk(uninstall_lnk_path, uninst_exe, uargs, dir, uninst_exe, L"Uninstall Silent Hill 4: The Room - Remaster");
     } else {
         wchar_t self_exe[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, self_exe, MAX_PATH);
-        std::wstring uargs = L"--uninstall \"" + dir + L"\"";
-        create_shortcut_lnk(uninstall_lnk_path, self_exe, uargs, dir, self_exe, L"Uninstall Silent Hill 3: Definitive Edition");
+        create_shortcut_lnk(uninstall_lnk_path, self_exe, uargs, dir, self_exe, L"Uninstall Silent Hill 4: The Room - Remaster");
     }
 
     std::string manifest_txt;
+    manifest_txt += "PRODUCT=Silent Hill 4: The Room - Remaster\n";
     manifest_txt += "INSTALL_DIR=" + wide_to_utf8(dir) + "\n";
-    manifest_txt += std::string("REPLACED_SH3=") + (replaced_sh3 ? "1\n" : "0\n");
+    manifest_txt += "SOURCE_SHA1=" + val.sha1_full + "\n";
     if (!desktop_lnk_path.empty()) manifest_txt += "DESKTOP_LNK=" + wide_to_utf8(desktop_lnk_path) + "\n";
     manifest_txt += "UNINSTALL_LNK=" + wide_to_utf8(uninstall_lnk_path) + "\n";
     for (const auto &rel : created_files_rel) {
         manifest_txt += "FILE=" + wide_to_utf8(rel) + "\n";
     }
-    write_file_bytes(dir + L"\\sh3de_manifest.txt", manifest_txt.data(), manifest_txt.size());
+    if (!write_file_bytes(dir + L"\\" + kManifestName, manifest_txt.data(), manifest_txt.size())) {
+        return fail_with("Failed to write the uninstall manifest.");
+    }
 
     {
         std::lock_guard<std::mutex> lk(g_app.status_mtx);
-        g_app.installed_launch_exe = launch_exe;
+        g_app.installed_launch_exe = final_exe;
         g_app.installed_dir = dir;
-        g_app.installed_replaced_sh3 = replaced_sh3;
         g_app.installed_desktop_lnk = !desktop_lnk_path.empty();
     }
-    set_live_status(5, 1.0f, "Installation complete.", "Silent Hill 3: Definitive Edition is ready");
+    set_live_status(5, 1.0f, "Installation complete.", "Silent Hill 4: The Room - Remaster is ready");
     g_app.worker_outcome.store(1);
     return true;
 }
@@ -1220,18 +1213,51 @@ static void start_install_worker() {
 
     std::wstring dir = utf8_to_wide(g_app.path_utf8);
     bool desktop = g_app.opt_desktop_shortcut;
-    bool keep_orig = g_app.opt_keep_original;
 
     g_app.worker_running.store(true);
-    g_app.worker_thread = std::thread([dir, desktop, keep_orig]() {
+    g_app.worker_thread = std::thread([dir, desktop]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        execute_install_pipeline(dir, desktop, keep_orig);
+        execute_install_pipeline(dir, desktop);
         CoUninitialize();
         g_app.worker_running.store(false);
     });
 }
 
 #endif
+
+static bool dir_is_writable(const std::wstring &raw_dir) {
+    std::wstring dir = trim_path(raw_dir);
+    std::wstring probe = dir + L"\\.sh4r_write_test";
+    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
+}
+
+static bool process_is_elevated() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+    TOKEN_ELEVATION el{};
+    DWORD cb = 0;
+    bool elevated = GetTokenInformation(tok, TokenElevation, &el, sizeof(el), &cb) && el.TokenIsElevated;
+    CloseHandle(tok);
+    return elevated;
+}
+
+// Folders under Program Files need admin rights: restart this exe elevated with the same target.
+static bool relaunch_elevated(const std::wstring &args) {
+    wchar_t self_exe[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, self_exe, MAX_PATH) == 0) return false;
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOASYNC;
+    sei.lpVerb = L"runas";
+    sei.lpFile = self_exe;
+    sei.lpParameters = args.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&sei) != FALSE;
+}
 
 static void request_cancel_install() {
     g_app.cancel_requested.store(true);
@@ -1360,7 +1386,7 @@ static bool draw_text_button(ImDrawList *dl, const char *id, const char *label,
     return enabled && clicked;
 }
 
-static bool draw_sh3_checkbox(ImDrawList *dl, const char *id, const char *label,
+static bool draw_sh4_checkbox(ImDrawList *dl, const char *id, const char *label,
                               float lx, float ly, bool &value, float &hover_anim, float alpha, float dt) {
     float s = g_app.dpi_scale;
     float box = 14.0f * s;
@@ -1581,8 +1607,8 @@ static void draw_card_background(ImDrawList *dl, float card_alpha) {
     }
 
     const char *sub = (g_app.state == STATE_UNINSTALL || g_app.state == STATE_UNINSTALL_DONE)
-        ? "DEFINITIVE EDITION   -   UNINSTALL"
-        : "DEFINITIVE EDITION   -   SETUP";
+        ? "THE ROOM  -  REMASTER   -   UNINSTALL"
+        : "THE ROOM  -  REMASTER   -   SETUP";
     draw_tracked_text(dl, g_app.font_sans_sm, 11.2f * s,
                       ImVec2(48.0f * s, 126.0f * s),
                       rgba_u32(158, 136, 122, 0.82f * card_alpha), sub, 1.7f * s);
@@ -1687,7 +1713,7 @@ static void show_transparent_logo_splash(HINSTANCE hInstance, float dpi_scale, c
     swc.lpfnWndProc = splash_wnd_proc;
     swc.hInstance = hInstance;
     swc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    swc.lpszClassName = L"SH3DE_Splash_WndClass";
+    swc.lpszClassName = L"SH4R_Splash_WndClass";
     RegisterClassExW(&swc);
 
     int sx = work_area.left + ((work_area.right - work_area.left) - dst_w) / 2;
@@ -1737,7 +1763,7 @@ static void refresh_validation_if_needed() {
     std::string cur(g_app.path_utf8);
     if (cur != g_app.last_validated_path) {
         g_app.last_validated_path = cur;
-        g_app.validation = validate_sh3_directory(utf8_to_wide(cur));
+        g_app.validation = validate_sh4_directory(utf8_to_wide(cur));
     }
 }
 
@@ -1748,7 +1774,7 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
     draw_tracked_text(dl, g_app.font_sans_sm, 11.0f * s,
                       ImVec2(48.0f * s, 168.0f * s),
                       rgba_u32(158, 138, 126, 0.84f * alpha),
-                      "SILENT HILL 3 (2003 PC) DIRECTORY", 1.25f * s);
+                      "SILENT HILL 4: THE ROOM (PC) FOLDER", 1.25f * s);
 
     ImGui::SetCursorScreenPos(ImVec2(48.0f * s, 190.0f * s));
     ImGui::PushFont(g_app.font_sans);
@@ -1761,7 +1787,7 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 1.5f * s);
     ImGui::SetNextItemWidth(338.0f * s);
-    ImGui::InputTextWithHint("##sh3_dir", "F:\\Games\\Silent Hill 3", g_app.path_utf8, sizeof(g_app.path_utf8));
+    ImGui::InputTextWithHint("##sh4_dir", "C:\\GOG Games\\Silent Hill 4", g_app.path_utf8, sizeof(g_app.path_utf8));
     bool input_active = ImGui::IsItemActive();
     bool input_hovered = ImGui::IsItemHovered();
     ImGui::PopStyleVar(3);
@@ -1804,16 +1830,15 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
                                               : rgba_u32(236, 128, 108, 0.94f * alpha));
     dl->AddText(g_app.font_sans, 14.0f * s, ImVec2(66.0f * s, 232.0f * s), status_txt_col, g_app.validation.message.c_str());
 
-    draw_sh3_checkbox(dl, "##cb_shortcut", "Create Desktop Shortcut", 48.0f, 282.0f,
+    draw_sh4_checkbox(dl, "##cb_shortcut", "Create Desktop Shortcut", 48.0f, 282.0f,
                       g_app.opt_desktop_shortcut, g_app.hover_cb_shortcut, alpha, dt);
-    draw_sh3_checkbox(dl, "##cb_keep", "Keep original sh3.exe untouched", 48.0f, 314.0f,
-                      g_app.opt_keep_original, g_app.hover_cb_keep, alpha, dt);
 
-    const char *desc = g_app.opt_keep_original
-        ? "Patches your local sh3.exe into SH3_Definitive.exe (DX12 + HD UI)."
-        : "Backs up sh3.exe to sh3_orig.exe and installs as sh3.exe (Medal.tv compatible).";
-    dl->AddText(g_app.font_sans, 13.5f * s, ImVec2(48.0f * s, 362.0f * s),
-                rgba_u32(142, 124, 114, 0.86f * alpha), desc);
+    dl->AddText(g_app.font_sans, 13.5f * s, ImVec2(48.0f * s, 330.0f * s),
+                rgba_u32(142, 124, 114, 0.86f * alpha),
+                "Builds SH4_Remaster.exe from your own SILENT HILL 4.exe (DX12 + HD UI).");
+    dl->AddText(g_app.font_sans, 13.5f * s, ImVec2(48.0f * s, 352.0f * s),
+                rgba_u32(142, 124, 114, 0.86f * alpha),
+                "SILENT HILL 4.exe, data and save are never modified.");
 
     if (!g_app.setup_notice.empty()) {
         ImU32 ncol = g_app.setup_notice_error
@@ -1822,10 +1847,20 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
         dl->AddText(g_app.font_sans, 13.5f * s, ImVec2(48.0f * s, 392.0f * s), ncol, g_app.setup_notice.c_str());
     }
 
-#ifndef SH3DE_UNINSTALLER_ONLY
+#ifndef SH4R_UNINSTALLER_ONLY
     if (draw_primary_button(dl, "##install_btn", "INSTALL", 48.0f, 434.0f, 154.0f, 40.0f,
                             g_app.validation.valid, g_app.hover_install, alpha, dt)) {
-        start_install_worker();
+        std::wstring target = trim_path(utf8_to_wide(g_app.path_utf8));
+        if (!dir_is_writable(target) && !process_is_elevated()) {
+            if (relaunch_elevated(L"/skipintro /dir=\"" + target + L"\"")) {
+                g_app.should_close = true;
+            } else {
+                g_app.setup_notice = "This folder needs administrator rights. Run SH4R_Setup.exe as administrator.";
+                g_app.setup_notice_error = true;
+            }
+        } else {
+            start_install_worker();
+        }
     }
 #endif
 
@@ -1836,6 +1871,13 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
                          true, g_app.hover_cancel, alpha, dt)) {
         g_app.should_close = true;
     }
+
+    dl->AddText(g_app.font_sans_sm, 11.5f * s, ImVec2(48.0f * s, 496.0f * s),
+                rgba_u32(128, 112, 104, 0.80f * alpha),
+                "By Draco (github.com/Drgwan). Based on Silent Hill 3: Definitive Edition by kuriimusoftcake (GPL-3.0).");
+    dl->AddText(g_app.font_sans_sm, 11.5f * s, ImVec2(48.0f * s, 512.0f * s),
+                rgba_u32(128, 112, 104, 0.70f * alpha),
+                "Fan project, not affiliated with Konami. Requires your own copy of Silent Hill 4: The Room.");
 }
 
 static void render_state_installing(ImDrawList *dl, float alpha, float dt, double now_sec) {
@@ -1880,7 +1922,7 @@ static void render_state_installing(ImDrawList *dl, float alpha, float dt, doubl
     int cur_step = g_app.worker_step.load();
 
     dl->AddText(g_app.font_serif_lg, 25.0f * s, ImVec2(48.0f * s, 174.0f * s),
-                rgba_u32(242, 233, 224, alpha), "Installing Definitive Edition...");
+                rgba_u32(242, 233, 224, alpha), "Installing the Remaster...");
 
     dl->AddText(g_app.font_sans, 14.5f * s, ImVec2(48.0f * s, 212.0f * s),
                 rgba_u32(188, 168, 154, 0.92f * alpha), step_label.c_str());
@@ -1900,16 +1942,16 @@ static void render_state_installing(ImDrawList *dl, float alpha, float dt, doubl
                 rgba_u32(150, 132, 120, 0.88f * alpha), elap_buf);
 
     static const char *kStepsActive[5] = {
-        "Verifying Silent Hill 3 installation...",
-        "Patching game executable...",
-        "Extracting HD UI & Splash Assets...",
-        "Installing DirectX 12 & Upscaling Libraries...",
-        "Creating Shortcuts...",
+        "Verifying Silent Hill 4 installation...",
+        "Building SH4_Remaster.exe...",
+        "Extracting HD UI assets...",
+        "Installing DirectX 12 & upscaling libraries...",
+        "Creating shortcuts...",
     };
     static const char *kStepsDone[5] = {
-        "Verified Silent Hill 3 PC files",
-        "Patched game executable via xdelta3",
-        "Extracted HD UI & splash assets",
+        "Verified Silent Hill 4 PC files",
+        "Built SH4_Remaster.exe via xdelta3",
+        "Extracted HD UI assets",
         "Installed DirectX 12 & upscaling libraries",
         "Created shortcuts & uninstall manifest",
     };
@@ -1954,19 +1996,17 @@ static void render_state_complete(ImDrawList *dl, float alpha, float dt, double 
     draw_checkmark(dl, 58.0f * s, 192.0f * s, 11.0f * s, rgba_u32(118, 232, 146, alpha));
 
     dl->AddText(g_app.font_serif_lg, 24.0f * s, ImVec2(80.0f * s, 179.0f * s),
-                rgba_u32(246, 238, 228, alpha), "Silent Hill 3: Definitive Edition is ready.");
+                rgba_u32(246, 238, 228, alpha), "Silent Hill 4: The Room - Remaster is ready.");
 
     draw_chevron_progress(dl, 48.0f, 224.0f, 420.0f, 18.0f, 1.0f, alpha * 0.92f, now_sec, false);
 
     std::wstring dir;
     std::wstring exe;
-    bool replaced = false;
     bool dsk = false;
     {
         std::lock_guard<std::mutex> lk(g_app.status_mtx);
         dir = g_app.installed_dir;
         exe = g_app.installed_launch_exe;
-        replaced = g_app.installed_replaced_sh3;
         dsk = g_app.installed_desktop_lnk;
     }
 
@@ -1976,22 +2016,21 @@ static void render_state_complete(ImDrawList *dl, float alpha, float dt, double 
     dl->AddText(g_app.font_sans, 14.5f * s, ImVec2(48.0f * s, 284.0f * s),
                 rgba_u32(228, 216, 204, 0.95f * alpha), dir_u8.c_str());
 
-    const char *note1 = replaced
-        ? "Original sh3.exe was backed up safely as sh3_orig.exe."
-        : "Original sh3.exe, data and savedata remain completely untouched.";
+    const char *note1 = "SH4_Remaster.exe installed. SILENT HILL 4.exe, data and save are untouched.";
     dl->AddText(g_app.font_sans, 13.8f * s, ImVec2(48.0f * s, 326.0f * s),
                 rgba_u32(170, 152, 140, 0.88f * alpha), note1);
 
     const char *note2 = dsk
-        ? "Desktop shortcut and Uninstall_SH3DE.lnk have been created."
-        : "Uninstall_SH3DE.lnk has been created in your game directory.";
+        ? "Desktop shortcut and \"Uninstall SH4 Remaster\" shortcut have been created."
+        : "\"Uninstall SH4 Remaster\" shortcut has been created in your game folder.";
     dl->AddText(g_app.font_sans, 13.8f * s, ImVec2(48.0f * s, 350.0f * s),
                 rgba_u32(152, 136, 126, 0.82f * alpha), note2);
 
     if (draw_primary_button(dl, "##launch_btn", "LAUNCH GAME", 48.0f, 434.0f, 198.0f, 40.0f,
                             true, g_app.hover_launch, alpha, dt)) {
         if (!exe.empty()) {
-            ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+            std::wstring largs = L"\"" + dir + L"\"";
+            ShellExecuteW(nullptr, L"open", exe.c_str(), largs.c_str(), dir.c_str(), SW_SHOWNORMAL);
         }
         g_app.should_close = true;
     }
@@ -2009,7 +2048,7 @@ static void render_state_uninstall(ImDrawList *dl, float alpha, float dt) {
     float s = g_app.dpi_scale;
 
     dl->AddText(g_app.font_serif_lg, 24.5f * s, ImVec2(48.0f * s, 176.0f * s),
-                rgba_u32(244, 234, 224, alpha), "Uninstall Definitive Edition");
+                rgba_u32(244, 234, 224, alpha), "Uninstall the Remaster");
 
     draw_tracked_text(dl, g_app.font_sans_sm, 11.0f * s,
                       ImVec2(48.0f * s, 222.0f * s),
@@ -2046,18 +2085,23 @@ static void render_state_uninstall(ImDrawList *dl, float alpha, float dt) {
 
     dl->AddText(g_app.font_sans, 14.0f * s, ImVec2(48.0f * s, 304.0f * s),
                 rgba_u32(188, 170, 158, 0.90f * alpha),
-                "Removes only Silent Hill 3: Definitive Edition files and shortcuts.");
+                "Removes only Silent Hill 4: The Room - Remaster files and shortcuts.");
     dl->AddText(g_app.font_sans, 13.8f * s, ImVec2(48.0f * s, 328.0f * s),
                 rgba_u32(154, 186, 152, 0.86f * alpha),
-                "Your original sh3.exe, data folder, and savedata will never be deleted.");
+                "SILENT HILL 4.exe, data and save are never deleted.");
 
     bool has_dir = dir_exists_w(utf8_to_wide(g_app.path_utf8));
     if (draw_primary_button(dl, "##uninst_go", "UNINSTALL", 48.0f, 434.0f, 174.0f, 40.0f,
                             has_dir, g_app.hover_install, alpha, dt)) {
-        g_app.uninstall_dir = utf8_to_wide(g_app.path_utf8);
-        g_app.uninstall_ok = perform_uninstall(g_app.uninstall_dir, g_app.uninstall_summary, g_app.schedule_self_delete);
-        g_app.state = STATE_UNINSTALL_DONE;
-        g_app.state_fade = 0.0f;
+        g_app.uninstall_dir = trim_path(utf8_to_wide(g_app.path_utf8));
+        if (!dir_is_writable(g_app.uninstall_dir) && !process_is_elevated() &&
+            relaunch_elevated(L"/uninstall /dir=\"" + g_app.uninstall_dir + L"\"")) {
+            g_app.should_close = true;
+        } else {
+            g_app.uninstall_ok = perform_uninstall(g_app.uninstall_dir, g_app.uninstall_summary, g_app.schedule_self_delete);
+            g_app.state = STATE_UNINSTALL_DONE;
+            g_app.state_fade = 0.0f;
+        }
     }
 
     if (draw_text_button(dl, "##cancel_uninst", "Cancel", g_app.font_serif_btn, 17.5f,
@@ -2071,7 +2115,7 @@ static void render_state_uninstall(ImDrawList *dl, float alpha, float dt) {
 
 static void render_state_uninstall_done(ImDrawList *dl, float alpha, float dt) {
     float s = g_app.dpi_scale;
-    const char *title = g_app.uninstall_ok ? "Definitive Edition has been removed." : "Uninstall could not complete.";
+    const char *title = g_app.uninstall_ok ? "The Remaster has been removed." : "Uninstall could not complete.";
     dl->AddText(g_app.font_serif_lg, 24.0f * s, ImVec2(48.0f * s, 184.0f * s),
                 rgba_u32(244, 234, 224, alpha), title);
     dl->AddText(g_app.font_sans, 14.2f * s, ImVec2(48.0f * s, 234.0f * s),
@@ -2212,54 +2256,102 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
     bool cli_uninstall_ui = false;
-    bool cli_uninstall_silent = false;
+    bool cli_silent = false;
     bool cli_auto_install = false;
     bool cli_no_shortcut = false;
-    bool cli_replace_sh3 = false;
     bool cli_skip_intro = false;
     std::wstring cli_target_dir;
+    std::wstring cli_log_path;
 
-#ifdef SH3DE_UNINSTALLER_ONLY
+#ifdef SH4R_UNINSTALLER_ONLY
     cli_uninstall_ui = true;
     cli_skip_intro = true;
 #endif
 
+    // Accepts "/flag", "-flag" and "--flag"; values as "/dir=<path>" or "/dir <path>".
     for (int i = 1; i < argc; i++) {
-        std::wstring a = to_lower_w(argv[i]);
-        if (a == L"--uninstall") {
+        std::wstring raw = argv[i];
+        std::wstring a = to_lower_w(raw);
+        std::wstring val;
+        bool is_flag = !a.empty() && (a[0] == L'/' || a[0] == L'-');
+        if (is_flag) {
+            while (!a.empty() && (a[0] == L'/' || a[0] == L'-')) { a.erase(a.begin()); raw.erase(raw.begin()); }
+            size_t eq = a.find(L'=');
+            if (eq != std::wstring::npos) {
+                val = trim_path(raw.substr(eq + 1));
+                a = a.substr(0, eq);
+            }
+        }
+        auto take_value = [&](std::wstring &dst) {
+            if (!val.empty()) dst = val;
+            else if (i + 1 < argc && argv[i + 1][0] != L'-' && argv[i + 1][0] != L'/') dst = trim_path(argv[++i]);
+        };
+        if (!is_flag) {
+            if (cli_target_dir.empty()) cli_target_dir = trim_path(argv[i]);
+        } else if (a == L"uninstall") {
             cli_uninstall_ui = true;
             cli_skip_intro = true;
-            if (i + 1 < argc && argv[i + 1][0] != L'-') cli_target_dir = trim_path(argv[++i]);
-        } else if (a == L"--uninstall-silent") {
-            cli_uninstall_silent = true;
-            if (i + 1 < argc && argv[i + 1][0] != L'-') cli_target_dir = trim_path(argv[++i]);
-        } else if (a == L"--auto-install") {
+            take_value(cli_target_dir);
+        } else if (a == L"uninstall-silent") {
+            cli_uninstall_ui = true;
+            cli_silent = true;
+            take_value(cli_target_dir);
+        } else if (a == L"silent" || a == L"s" || a == L"verysilent") {
+            cli_silent = true;
+        } else if (a == L"auto-install") {
             cli_auto_install = true;
-            if (i + 1 < argc && argv[i + 1][0] != L'-') cli_target_dir = trim_path(argv[++i]);
-        } else if (a == L"--no-shortcut") {
+            take_value(cli_target_dir);
+        } else if (a == L"dir" || a == L"d") {
+            take_value(cli_target_dir);
+        } else if (a == L"log") {
+            take_value(cli_log_path);
+        } else if (a == L"no-shortcut" || a == L"noshortcut" || a == L"nodesktop") {
             cli_no_shortcut = true;
-        } else if (a == L"--replace-sh3") {
-            cli_replace_sh3 = true;
-        } else if (a == L"--skip-intro") {
+        } else if (a == L"skip-intro" || a == L"skipintro") {
             cli_skip_intro = true;
-        } else if (argv[i][0] != L'-' && cli_target_dir.empty()) {
-            cli_target_dir = trim_path(argv[i]);
         }
     }
     if (argv) LocalFree(argv);
 
-    if (cli_uninstall_silent) {
+    auto write_cli_log = [&](bool ok, const std::string &text) {
+        if (cli_log_path.empty()) return;
+        std::string body = std::string(ok ? "OK: " : "ERROR: ") + text + "\n";
+        HANDLE h = CreateFileW(cli_log_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        DWORD wr = 0;
+        WriteFile(h, body.data(), static_cast<DWORD>(body.size()), &wr, nullptr);
+        CloseHandle(h);
+    };
+
+    // Silent uninstall: SH4R_Uninstall.exe /silent /dir=<game folder>
+    //                   SH4R_Setup.exe /uninstall /silent /dir=<game folder>
+    if (cli_silent && cli_uninstall_ui) {
+        if (cli_target_dir.empty()) {
+            wchar_t self_buf[MAX_PATH] = {};
+            if (GetModuleFileNameW(nullptr, self_buf, MAX_PATH) > 0) {
+                cli_target_dir = std::filesystem::path(self_buf).parent_path().wstring();
+            }
+        }
         std::string summary;
         bool self_del = false;
         bool ok = perform_uninstall(cli_target_dir, summary, self_del);
+        write_cli_log(ok, summary);
         CoUninitialize();
         if (self_del) launch_self_delete();
         return ok ? 0 : 1;
     }
 
-#ifndef SH3DE_UNINSTALLER_ONLY
-    if (cli_auto_install) {
-        bool ok = execute_install_pipeline(cli_target_dir, !cli_no_shortcut, !cli_replace_sh3);
+#ifndef SH4R_UNINSTALLER_ONLY
+    // Silent install: SH4R_Setup.exe /silent /dir=<game folder> [/noshortcut] [/log=<file>]
+    if (cli_auto_install || cli_silent) {
+        if (cli_target_dir.empty()) cli_target_dir = detect_default_sh4_dir();
+        bool ok = execute_install_pipeline(cli_target_dir, !cli_no_shortcut);
+        std::string msg;
+        {
+            std::lock_guard<std::mutex> lk(g_app.status_mtx);
+            msg = ok ? ("Installed to " + wide_to_utf8(trim_path(cli_target_dir))) : g_app.worker_error;
+        }
+        write_cli_log(ok, msg);
         CoUninitialize();
         return ok ? 0 : 1;
     }
@@ -2279,7 +2371,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     } else {
         g_app.state = STATE_SETUP;
         g_app.intro_active = !cli_skip_intro;
-        std::wstring initial = cli_target_dir.empty() ? detect_default_sh3_dir() : cli_target_dir;
+        std::wstring initial = cli_target_dir.empty() ? detect_default_sh4_dir() : cli_target_dir;
         std::string u8 = wide_to_utf8(initial);
         snprintf(g_app.path_utf8, sizeof(g_app.path_utf8), "%s", u8.c_str());
         refresh_validation_if_needed();
@@ -2311,12 +2403,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
     wc.hIconSm = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
-    wc.lpszClassName = L"SH3DE_Setup_WndClass";
+    wc.lpszClassName = L"SH4R_Setup_WndClass";
     RegisterClassExW(&wc);
 
     const wchar_t *win_title = cli_uninstall_ui
-        ? L"Silent Hill 3: Definitive Edition — Uninstall"
-        : L"Silent Hill 3: Definitive Edition — Setup";
+        ? L"Silent Hill 4: The Room \u2014 Remaster \u2014 Uninstall"
+        : L"Silent Hill 4: The Room \u2014 Remaster \u2014 Setup";
 
     g_app.hwnd = CreateWindowExW(
         0, wc.lpszClassName, win_title,
@@ -2404,7 +2496,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.015f, 0.015f, 1.0f));
-        ImGui::Begin("##sh3de_root", nullptr,
+        ImGui::Begin("##sh4r_root", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
