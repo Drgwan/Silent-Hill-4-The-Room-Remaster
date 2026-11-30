@@ -12,16 +12,27 @@
 #include "game_addrs.h"
 #include "definitive_edition.h"
 #include "definitive_ui.h"
+#include "sh4_options.h"
 
 #include <windows.h>
 
 static bool g_in_options_menu = false;
 bool game_in_options_menu(void) { return g_in_options_menu; }
 
-// Lifted functions replaced by hand-written C++ (hooks). None yet for SH4.
+// Lifted functions replaced by hand-written code (src/recomp/manual_overrides.c).
+extern "C" void sub_00413880(void);   // FMV open via DirectShow -> skip (see manual_overrides.c)
+
 extern "C" recomp_func_t recomp_lookup_manual(uint32_t va) {
-    (void)va;
-    return nullptr;
+    switch (va) {
+    case 0x00413880u: return sub_00413880;
+    default: return nullptr;
+    }
+}
+
+extern "C" void sh4_movie_open_skipped(uint32_t player_va, uint32_t path_va) {
+    const char *path = path_va ? GSTR(path_va) : "?";
+    rt_log("FMV skipped (DirectShow playback not implemented yet): player=0x%08X path=%s", player_va, path);
+    rt_show_toast("Cutscene movie skipped - FMV playback coming soon");
 }
 
 void game_init(void) {
@@ -43,8 +54,8 @@ bool modern_keys_active(void) { return false; }        // modern KB/M scheme
 bool modern_is_aiming(void) { return false; }
 bool modern_pad_sprint_active(void) { return false; }
 bool modern_want_2d_movement(void) { return false; }   // analog 2D movement
-bool modern_hud_wants_frame(void) { return false; }
-void modern_render_hud(float, float, float, float) {}
+bool modern_hud_wants_frame(void) { return sh4_hud_wants_frame(); }   // options menu, toasts, hint
+void modern_render_hud(float x, float y, float w, float h) { sh4_hud_render(x, y, w, h); }
 
 // Menus / overlays (definitive_ui.h)
 bool modern_title_active(void) { return false; }

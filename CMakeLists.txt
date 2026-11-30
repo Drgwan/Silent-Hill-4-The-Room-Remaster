@@ -75,6 +75,7 @@ set(SH3_APP_SOURCES
     src/d3d12/d3d12_aa.cpp
     src/game/sh4_game.cpp
     src/game/input_names.cpp
+    src/game/sh4_options.cpp
 )
 
 find_program(DXC_EXECUTABLE dxc REQUIRED)

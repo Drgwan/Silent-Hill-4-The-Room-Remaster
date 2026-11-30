@@ -2,6 +2,7 @@
 #include "../game/game_config.h"
 #include "../game/definitive_ui.h"
 #include "../game/game_addrs.h"
+#include "../game/sh4_options.h"
 
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
@@ -494,6 +495,11 @@ void rt_pump_events(void) {
         } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             g_prompt_mouse_accum = 0.0f;
             set_detected_input_device(classify_gamepad_prompt_style(e.gbutton.which));
+            // Back/View + Start opens/closes the Remaster options menu.
+            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START) {
+                SDL_Gamepad *gp = SDL_GetGamepadFromID(e.gbutton.which);
+                if (gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)) sh4_options_toggle();
+            }
         } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
             if (e.gaxis.value > 11000 || e.gaxis.value < -11000) {
                 g_prompt_mouse_accum = 0.0f;
@@ -511,21 +517,10 @@ void rt_pump_events(void) {
             g_prompt_mouse_accum = 0.0f;
             set_detected_input_device(PROMPT_KEYBOARD);
             bool no_mods = (e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL | SDL_KMOD_GUI)) == 0;
-            if (no_mods && e.key.scancode == SDL_SCANCODE_F2) {
-                g_sh3_config.camera_mode = (g_sh3_config.camera_mode == CAM_ORIGINAL) ? CAM_OTS : CAM_ORIGINAL;
-                rt_show_toast(g_sh3_config.camera_mode == CAM_OTS
-                                  ? "Camera: Over-the-Shoulder [F2]"
-                                  : "Camera: Original Classic [F2]");
-                sh3_save_config();
-            } else if (no_mods && e.key.scancode == SDL_SCANCODE_F3) {
-                bool next = !g_sh3_config.modern_mode;
-                sh3_apply_modern_preset(next);
-                rt_show_toast(next ? "UI Style: Definitive [F3]" : "UI Style: Classic [F3]");
-                sh3_save_config();
-            } else if (no_mods && e.key.scancode == SDL_SCANCODE_F4) {
-                g_sh3_config.modern_hud = !g_sh3_config.modern_hud;
-                rt_show_toast(g_sh3_config.modern_hud ? "Aim Crosshair: ON [F4]" : "Aim Crosshair: OFF [F4]");
-                sh3_save_config();
+            // SH3's F2/F3/F4 quick toggles (camera / UI style / crosshair) return with
+            // those features; for now F1 opens the Remaster options menu.
+            if (no_mods && e.key.scancode == SDL_SCANCODE_F1) {
+                sh4_options_toggle();
             } else if ((no_mods && e.key.scancode == SDL_SCANCODE_F11) ||
                        (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
                 int next = (g_sh3_config.screen_mode == SCREEN_WINDOWED) ? SCREEN_BORDERLESS : SCREEN_WINDOWED;
