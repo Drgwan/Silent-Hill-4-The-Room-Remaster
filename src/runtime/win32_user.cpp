@@ -181,6 +181,8 @@ bool rt_get_ui_mouse_norm(float *out_nx, float *out_ny, bool *out_lmb, bool *out
         return true;
     }
     if (!rt_window || getenv("SH3_HEADLESS")) return false;
+    static const bool scripted = getenv("SH3_KEYS") != nullptr;   // scripted runs ignore the real mouse
+    if (scripted) return false;
     int ww = 0, wh = 0;
     SDL_GetWindowSize(rt_window, &ww, &wh);
     if (ww <= 0 || wh <= 0) return false;

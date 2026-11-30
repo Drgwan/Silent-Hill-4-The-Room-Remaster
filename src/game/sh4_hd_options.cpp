@@ -968,7 +968,7 @@ static void build_opt_rows_for_tab(int tab) {
             push(OPT_CONTROL_SCHEME, OPT_KIND_ENUM,    "Control Scheme",    "Select Keyboard & Mouse, Xbox Controller, or PlayStation Controller layout.");
             push(OPT_BUTTON_PROMPTS, OPT_KIND_ENUM,    "Button Prompts",    "Choose Auto live device detection or force Keyboard, Xbox, or PlayStation icons.");
             push(OPT_HDR_CAMERA,     OPT_KIND_HEADER,  "CAMERA & AIM",      "");
-            push(OPT_CAM_MODE,       OPT_KIND_ENUM,    "Camera Mode",       "Choose Modern Over-the-Shoulder camera or Original fixed angles.");
+            push(OPT_CAM_MODE,       OPT_KIND_ENUM,    "Camera Mode",       "Over-the-Shoulder: modern mouse/stick camera in third-person areas. Original: SH4's fixed angles.");
             if (g_sh3_config.control_scheme == SCHEME_KB_MOUSE) {
                 push(OPT_MOUSE_SENS, OPT_KIND_SLIDER,  "Mouse Sensitivity",      "Adjusts mouse camera look and free-aim sensitivity.");
             } else {
@@ -1046,11 +1046,7 @@ static const char *sh4_locked_reason(OptId id) {
         return st.dxr_supported ? "Coming soon: SH4's reversed depth buffer still needs RT shader support. "
                                   "Your GPU supports DXR ray tracing."
                                 : "Ray tracing needs a DXR-capable GPU.";
-    case OPT_CAM_MODE:
-        return "Coming soon: the over-the-shoulder camera needs the SH4 camera hook.";
-    case OPT_MOUSE_SENS:
     case OPT_PAD_SENS:
-    case OPT_INVERT_Y:
     case OPT_AIM_CROSSHAIR:
         return "Coming soon: arrives together with the over-the-shoulder camera.";
     case OPT_VIBRATION:

@@ -14,6 +14,7 @@
 #include "definitive_edition.h"
 #include "definitive_ui.h"
 #include "sh4_options.h"
+#include "sh4_controls.h"
 bool dx_is_scene_3d_eligible(void);   // d3d12_shader.cpp
 
 #include <windows.h>
@@ -108,6 +109,71 @@ static uint32_t sh4_wanted_fps(void) {
     return g_sh3_config.game_fps == 60 ? 60u : 30u;
 }
 
+// ---- Player control probes (dev, SH4_LOG_CTRL=1) ------------------------------------
+extern "C" void sub_0052D710_gen(void);
+extern "C" void sub_0052DBD0_gen(void);
+extern "C" void sub_00534590_gen(void);
+extern "C" void sub_00534620_gen(void);
+static int s_ctrl_calls[4];
+extern "C" void sub_004F7080_gen(void);
+extern "C" void sub_004F7080(void) { sub_004F7080_gen(); sh4_ots_after_camera_publish(); }
+extern "C" void sub_0052F260_gen(void);
+extern "C" void sub_0052F260(void) { sub_0052F260_gen(); sh4_ots_after_cam_heading(); }
+extern "C" void sub_0052D710(void) { s_ctrl_calls[0]++; sh4_controls_note_tp_turn(); sub_0052D710_gen(); }
+extern "C" void sub_0052DBD0(void) { s_ctrl_calls[1]++; sub_0052DBD0_gen(); }
+extern "C" void sub_00534590(void) { s_ctrl_calls[2]++; sh4_controls_note_tp_turn(); sub_00534590_gen(); }
+extern "C" void sub_00534620(void) { s_ctrl_calls[3]++; sh4_controls_note_tp_turn(); sub_00534620_gen(); }
+static void sh4_ctrl_probe_tick(void) {
+    static const bool on = getenv("SH4_LOG_CTRL") != nullptr;
+    if (!on) return;
+    static Uint64 next = 0;
+    Uint64 now = SDL_GetTicks();
+    if (now < next) return;
+    next = now + 1000u;
+    rt_log("SH4CTRL t=%.1f world=%u state=%u player=%08X calls=%d,%d,%d,%d pitch=%.3f yaw=%.3f", now * 0.001,
+           MEM32(0x00FD5A90u), MEM32(0x01236D4Cu), MEM32(0x00FD5BA0u), s_ctrl_calls[0], s_ctrl_calls[1],
+           s_ctrl_calls[2], s_ctrl_calls[3], MEMF(0x01083510u), MEMF(0x01083514u));
+    uint32_t pl = MEM32(0x00FD5BA0u);
+    if (pl) rt_log("SH4CTRL   player yaw=%.3f pitch=%.3f pos=(%.1f %.1f) active=%d", MEMF(pl + 0x84u), MEMF(pl + 0x80u), MEMF(pl + 0x40u), MEMF(pl + 0x48u),
+                   sh4_player_control_active() ? 1 : 0);
+    s_ctrl_calls[0] = s_ctrl_calls[1] = s_ctrl_calls[2] = s_ctrl_calls[3] = 0;
+}
+
+// Dev aid: SH4_WARP="world,entry" asks SH4 to change world exactly like a door/hole does
+// (0x004F72B0(world, entry) -> requested world 0x00FD5AA0, entry 0x00FD5AA4), a few seconds after
+// the player first has control in Room 302 (world 1, o_3ldk). Worlds (0x0062FF08 table): 1 Room 302,
+// 2 subway, 3 forest, 4 water prison, 5 building, 6 home, 7 hospital. Logs every world/room change.
+extern "C" void sub_004F72B0(void);
+static void sh4_dev_warp_tick(void) {
+    static uint32_t last_world = 0xFFFFFFFFu, last_room = 0xFFFFFFFFu;
+    uint32_t world = MEM32(0x00FD5A90u), room = MEM32(0x00FD5A94u);
+    if (world != last_world || room != last_room) {
+        rt_log("SH4WORLD f=%d world=%u room=%u", rt_frame, world, room);
+        last_world = world; last_room = room;
+    }
+    static int warp_world = -2, warp_entry = 0;
+    if (warp_world == -2) {
+        warp_world = -1;
+        if (const char *e = getenv("SH4_WARP")) {
+            if (sscanf(e, "%d,%d", &warp_world, &warp_entry) < 1) warp_world = -1;
+        }
+    }
+    if (warp_world < 0) return;
+    static Uint64 ready_ms = 0;
+    bool in_play = MEM32(0x01236D4Cu) == 6u && world == 1u && MEM32(0x00FD5AA0u) == 0u;
+    if (!in_play) { ready_ms = 0; return; }
+    Uint64 now = SDL_GetTicks();
+    if (!ready_ms) ready_ms = now;
+    if (now - ready_ms < 3000u) return;
+    rt_log("SH4WARP request world=%d entry=%d", warp_world, warp_entry);
+    g_esp -= 4u; MEM32(g_esp) = static_cast<uint32_t>(warp_entry);
+    g_esp -= 4u; MEM32(g_esp) = static_cast<uint32_t>(warp_world);
+    g_esp -= 4u; MEM32(g_esp) = 0u;
+    sub_004F72B0();
+    g_esp += 8u;
+    warp_world = -1;   // once
+}
+
 extern "C" void sub_0055ABF0(void) {
     sub_0055ABF0_gen();
     uint32_t want = sh4_wanted_fps();
@@ -119,6 +185,9 @@ extern "C" void sub_0055ABF0(void) {
     }
     MEM32(0x005D5248u) = want;
     MEM32(0x00610DDCu) = static_cast<uint32_t>(freq / want);
+    sh4_dev_warp_tick();
+    sh4_ctrl_probe_tick();
+    sh4_controls_frame();
     static const char *log_cam_env = getenv("SH4_LOG_CAM");
     static const bool log_cam = log_cam_env != nullptr;
     static const bool log_every = log_cam && log_cam_env[0] == '2';

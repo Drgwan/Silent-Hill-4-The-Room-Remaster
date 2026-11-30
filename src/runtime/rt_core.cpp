@@ -564,6 +564,8 @@ void sh3_save_config(void) {
     fprintf(f, "vsync=%d\n", g_sh3_config.vsync ? 1 : 0);
     fprintf(f, "fps_cap=%d\n", g_sh3_config.fps_cap);
     fprintf(f, "game_fps=%d\n", g_sh3_config.game_fps);
+    fprintf(f, "modern_mkb=%d\n", g_sh3_config.sh4_modern_mkb ? 1 : 0);
+    fprintf(f, "sh4_cfg_rev=2\n");
     fprintf(f, "widescreen_fix=%d\n", g_sh3_config.widescreen_fix ? 1 : 0);
     fprintf(f, "modern_ui_widescreen=%d\n", g_sh3_config.modern_ui_widescreen ? 1 : 0);
     fprintf(f, "stretch_fill=%d\n", g_sh3_config.widescreen_override ? 1 : 0);
@@ -667,6 +669,7 @@ static void read_ini(void) {
 
     char cfg_path[MAX_PATH];
     bool loaded_primary = false;
+    int cfg_rev = 0;
     build_config_path(cfg_path, sizeof(cfg_path), "sh4_remaster.ini");
     FILE *ini = fopen(cfg_path, "r");
     if (ini) {
@@ -699,6 +702,8 @@ static void read_ini(void) {
         }
         if (sscanf(line, " vsync = %u", &a) == 1) g_sh3_config.vsync = (a != 0);
         if (sscanf(line, " fps_cap = %u", &a) == 1 && a <= 4) g_sh3_config.fps_cap = static_cast<int>(a);
+        if (sscanf(line, " modern_mkb = %u", &a) == 1) g_sh3_config.sh4_modern_mkb = (a != 0);
+        if (sscanf(line, " sh4_cfg_rev = %u", &a) == 1) cfg_rev = static_cast<int>(a);
         if (sscanf(line, " game_fps = %u", &a) == 1) g_sh3_config.game_fps = (a == 60u) ? 60 : 30;
         if (sscanf(line, " widescreen_fix = %u", &a) == 1) g_sh3_config.widescreen_fix = (a != 0);
         if (sscanf(line, " modern_ui_widescreen = %u", &a) == 1) g_sh3_config.modern_ui_widescreen = (a != 0);
@@ -790,6 +795,12 @@ static void read_ini(void) {
         }
     }
     if (ini) fclose(ini);
+    // rev 2: the over-the-shoulder camera became available; turn it on once for older configs
+    // (they could only ever store "Original" while the option was locked).
+    if (cfg_rev < 2) {
+        g_sh3_config.camera_mode = CAM_OTS;
+        if (loaded_primary) sh3_save_config();
+    }
     if (!loaded_primary) sh3_save_config();
     g_sh3_config.show_overlay = false;
     if (getenv("SH3_WINDOWED")) g_sh3_config.screen_mode = SCREEN_WINDOWED;

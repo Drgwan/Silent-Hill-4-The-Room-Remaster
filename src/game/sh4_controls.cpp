@@ -1,0 +1,375 @@
+// Silent Hill 4: The Room - modern mouse & keyboard controls.
+//
+// Mouse turning is applied inside SH4's own turn steps (0x00534590 / 0x00534620 / 0x0052D710, wrapped
+// in sh4_game.cpp), right before SH4 adds the keyboard/pad turn to the player yaw [player+0x84]. That
+// gives zero-latency turning and means the mouse only turns Henry while SH4 itself accepts turning
+// (never in cutscenes, menus or scripted moves).
+//
+// First person (Room 302, world 1): SH4 builds the view (0x005007B0) from the player rotation, pitch
+// [player+0x80] / yaw [player+0x84]; the mouse adds to both (view pitch clamped to +-1.0 rad).
+//
+// Modern key layout (gameplay only): A/D strafe (SH4 Q/E), Q/E turn (SH4 A/D), LMB = Action/attack
+// (Space), RMB = ready weapon (B). Classic keeps SH4's layout.
+#include "sh4_controls.h"
+#include "game_config.h"
+#include "definitive_ui.h"
+#include "sh4_options.h"
+#include "../runtime/rt.h"
+
+void dinput_get_right_stick(float *out_x, float *out_y);
+
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+
+constexpr uint32_t kWorld        = 0x00FD5A90u;   // 1 = Room 302 (first person)
+constexpr uint32_t kStateTop     = 0x01236D4Cu;   // 6 = in game
+constexpr uint32_t kPlayerPtr    = 0x00FD5BA0u;
+constexpr uint32_t kAbsTurnFlag  = 0x00FD5BA4u;   // nonzero: turn input is an absolute heading
+constexpr uint32_t kViewPitch    = 0x01083510u;   // first-person view pitch (+ = look up)
+constexpr float kPitchMin = -1.0f, kPitchMax = 1.0f;
+constexpr float kRadPerCount = 0.0022f;          // at sensitivity 1.0
+
+float s_yaw = 0.0f, s_pitch = 0.0f;             // pending mouse turn (radians)
+float s_fp_pitch = 0.0f;                       // pending first-person look pitch
+float s_ots_dyaw = 0.0f, s_ots_dpitch = 0.0f;   // pending OTS camera rotation
+int s_tp_ctrl_frame = -100;                      // last frame a third-person turn step ran
+bool s_captured = false;
+bool s_kb_move = false;          // OTS: a WASD key is held
+float s_kb_move_angle = 0.0f;    // OTS: input angle relative to the camera (0 = forward, +pi/2 = right)
+
+struct TestMouse { float t0, dur, dxps, dyps; };
+TestMouse s_test[8];
+int s_test_n = -1;
+
+void load_test_mouse(void) {
+    s_test_n = 0;
+    const char *e = getenv("SH4_TEST_MOUSE");   // dev: "t0:dur:dx_per_s:dy_per_s;..." (SDL seconds)
+    if (!e) return;
+    while (*e && s_test_n < 8) {
+        TestMouse t{};
+        if (sscanf(e, "%f:%f:%f:%f", &t.t0, &t.dur, &t.dxps, &t.dyps) == 4) s_test[s_test_n++] = t;
+        const char *n = strchr(e, ';');
+        if (!n) break;
+        e = n + 1;
+    }
+}
+
+bool menus_open(void) {
+    return sh4_options_open() || modern_pause_menu_active() || modern_title_active() ||
+           modern_boot_splash_active();
+}
+
+}  // namespace
+
+bool sh4_modern_mkb(void) { return g_sh3_config.sh4_modern_mkb; }
+
+bool sh4_first_person(void) { return MEM32(kWorld) == 1u; }
+
+bool sh4_player_control_active(void) {
+    if (MEM32(kStateTop) != 6u || menus_open()) return false;
+    if (sh4_first_person()) return MEM32(kWorld) == 1u && MEM32(0x00FD5AA0u) == 0u;
+    return rt_frame - s_tp_ctrl_frame <= 3;
+}
+
+void sh4_controls_note_tp_turn(void) {
+    // Called right before SH4 adds this frame's key/stick turn to the player yaw [player+0x84].
+    // First person builds its camera from the same rotation: pitch [player+0x80], yaw [player+0x84].
+    if (!sh4_first_person()) { s_tp_ctrl_frame = rt_frame; s_yaw = 0.0f; }
+    uint32_t p = MEM32(kPlayerPtr);
+    if (!p || !sh4_modern_mkb() || MEM32(kAbsTurnFlag) != 0u) { s_yaw = s_fp_pitch = 0.0f; return; }
+    MEMF(p + 0x84u) += s_yaw;
+    s_yaw = 0.0f;
+    if (sh4_first_person() && s_fp_pitch != 0.0f) {
+        // The view pitch (0x01083510) accumulates this; clamp against it so the look stops at
+        // a comfortable up/down limit instead of flipping over.
+        float cur = MEMF(kViewPitch);
+        float want = std::clamp(cur + s_fp_pitch, kPitchMin, kPitchMax);
+        MEMF(p + 0x80u) += want - cur;
+    }
+    s_fp_pitch = 0.0f;
+}
+
+void sh4_controls_frame(void) {
+    if (s_test_n < 0) load_test_mouse();
+    bool active = sh4_modern_mkb() && sh4_player_control_active();
+
+    bool want_capture = active && s_test_n == 0;
+    if (want_capture != s_captured) {
+        rt_set_mouse_capture(want_capture);
+        s_captured = want_capture && rt_is_mouse_captured();
+    }
+    float dx = 0.0f, dy = 0.0f;
+    rt_consume_mouse_delta(&dx, &dy);
+    static const bool scripted = getenv("SH3_KEYS") != nullptr;   // scripted runs ignore the real mouse
+    if (scripted) dx = dy = 0.0f;
+    if (s_test_n > 0) {   // synthetic mouse for scripted tests
+        float t = static_cast<float>(SDL_GetTicks()) * 0.001f;
+        float frame_dt = 1.0f / static_cast<float>(std::max<uint32_t>(static_cast<uint32_t>(MEM32(0x005D5248u)), 1u));
+        for (int i = 0; i < s_test_n; i++) {
+            if (t >= s_test[i].t0 && t < s_test[i].t0 + s_test[i].dur) {
+                dx += s_test[i].dxps * frame_dt;
+                dy += s_test[i].dyps * frame_dt;
+            }
+        }
+    }
+    if ((dx != 0.0f || dy != 0.0f) && getenv("SH4_LOG_CTRL")) {
+        static int n = 0;
+        if (n++ % 15 == 0) rt_log("SH4MOUSE f=%d dx=%.2f dy=%.2f active=%d fp=%d", rt_frame, dx, dy, active ? 1 : 0, sh4_first_person() ? 1 : 0);
+    }
+    if (!active) { s_yaw = s_pitch = s_fp_pitch = s_ots_dyaw = s_ots_dpitch = 0.0f; return; }
+
+    float k = kRadPerCount * std::clamp(g_sh3_config.mouse_sensitivity, 0.1f, 5.0f);
+    float yaw = dx * k;
+    float pitch = dy * k * (g_sh3_config.invert_y ? -1.0f : 1.0f);
+    if (sh4_first_person()) {
+        s_yaw = std::clamp(s_yaw + yaw, -1.5f, 1.5f);  // applied in the next turn step
+        s_fp_pitch = std::clamp(s_fp_pitch - pitch, -1.0f, 1.0f);   // mouse up = look up (+pitch)
+    } else {
+        s_ots_dyaw += yaw;                              // third person: the OTS camera
+        s_ots_dpitch -= pitch;
+    }
+}
+
+float sh4_controls_take_cam_pitch(void) {
+    float p = s_pitch;
+    s_pitch = 0.0f;
+    return p;
+}
+
+void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
+    if (!sh4_modern_mkb() || size < 0xD1u || !sh4_player_control_active()) { s_kb_move = false; return; }
+    uint8_t a = k[0x1E], d = k[0x20], q = k[0x10], e = k[0x12], w = k[0x11], sk = k[0x1F];
+    if (sh4_ots_active()) {
+        // Over-the-shoulder: WASD move relative to the camera (SH3:DE style). SH4 gets "forward" and
+        // the heading is set to camera yaw + input angle after 0x0052EEA0.
+        float fx = ((w & 0x80u) ? 1.0f : 0.0f) - ((sk & 0x80u) ? 1.0f : 0.0f);
+        float sx = ((d & 0x80u) ? 1.0f : 0.0f) - ((a & 0x80u) ? 1.0f : 0.0f);
+        s_kb_move = (fx != 0.0f || sx != 0.0f);
+        s_kb_move_angle = s_kb_move ? atan2f(sx, fx) : 0.0f;
+        k[0x11] = s_kb_move ? 0x80u : 0u;
+        k[0x1F] = k[0x1E] = k[0x20] = k[0x10] = k[0x12] = 0u;
+    } else {
+        // Physical A/D strafe, Q/E turn (SH4: Q/E strafe, A/D turn).
+        s_kb_move = false;
+        k[0x10] = a; k[0x12] = d; k[0x1E] = q; k[0x20] = e;
+    }
+    float mx = 0.0f, my = 0.0f;
+    bool lmb = false, rmb = false;
+    SDL_MouseButtonFlags mb = (rt_is_mouse_captured() && rt_window_focused()) ? SDL_GetMouseState(&mx, &my) : 0u;
+    lmb = (mb & SDL_BUTTON_LMASK) != 0u;
+    rmb = (mb & SDL_BUTTON_RMASK) != 0u;
+    if (lmb) k[0x39] = 0x80u;   // Action / attack
+    if (rmb) k[0x30] = 0x80u;   // ready weapon (Pose)
+}
+
+// ---- Over-the-shoulder camera (third-person areas) -----------------------------------------
+//
+// Every SH4 camera mode publishes its result through 0x004F7080(mat) -> camera world matrix
+// 0x00FD5B00 (rows: right, down-ish "up", forward, eye; Y points down). The render camera is
+// taken from there later in the frame, so replacing it right after each publish moves the view.
+// Movement: 0x00502040 turns the stick into a world vector with the game's camera and stores the
+// heading atan2(x, z) at 0x010A1918 (magnitude 0x010A1910); we rotate that heading by the
+// difference between our camera and the game's so W always walks away from the camera.
+namespace {
+constexpr uint32_t kCamWorld   = 0x00FD5B00u;
+constexpr uint32_t kCamFov     = 0x00FD5B80u;
+constexpr uint32_t kMoveMag    = 0x010A1910u;
+constexpr uint32_t kMoveHead   = 0x010A1918u;
+constexpr uint32_t kCtrlType   = 0x00BCC1A8u;   // SH4 option: 0 = 3D (tank), else 2D (camera relative)
+constexpr float kEyeH = 300.0f;                 // SH4: eye = feet - 300 (Y down)
+
+struct Ots {
+    bool active = false;
+    int frame = -1;
+    float yaw = 0.0f, pitch = 0.08f;
+    float game_yaw = 0.0f;
+    float dist = 0.0f, shoulder = -1.0f;
+    float mat[16];
+    Uint64 last_perf = 0;
+    uint32_t world = 0, room = 0;
+    float last_pos[3] = {};
+} g_ots;
+
+float wrap_pi(float a) {
+    while (a > 3.14159265f) a -= 6.28318531f;
+    while (a < -3.14159265f) a += 6.28318531f;
+    return a;
+}
+
+struct CamGuestGuard {   // keep the interrupted guest state intact around our own guest calls
+    uint32_t eax, ebx, ecx, edx, esi, edi, ebp, seh_ebp, fp_top, fp_cc;
+    double fp[8];
+    int fp_cmp, df;
+    CamGuestGuard() {
+        eax = g_eax; ebx = g_ebx; ecx = g_ecx; edx = g_edx; esi = g_esi; edi = g_edi; ebp = g_ebp;
+        seh_ebp = g_seh_ebp; memcpy(fp, g_fp_stack, sizeof(fp));
+        fp_top = g_fp_top; fp_cmp = g_fp_cmp; fp_cc = g_fp_cc; df = g_df;
+    }
+    ~CamGuestGuard() {
+        g_eax = eax; g_ebx = ebx; g_ecx = ecx; g_edx = edx; g_esi = esi; g_edi = edi; g_ebp = ebp;
+        g_seh_ebp = seh_ebp; memcpy(g_fp_stack, fp, sizeof(fp));
+        g_fp_top = fp_top; g_fp_cmp = fp_cmp; g_fp_cc = fp_cc; g_df = df;
+    }
+};
+
+// SH4's own segment cast against the room collision mesh: 0x00561CD0(seg[2] vec4, out vec4) -> 1 on hit.
+// Returns the hit fraction along a->b (1 = clear).
+uint32_t s_seg_va = 0;
+int s_cast_count = 0, s_cast_hits = 0;
+float cast_seg(const float a[3], const float b[3]) {
+    if (MEM32(0x012F6D78u) == 0u) return 1.0f;
+    if (!s_seg_va) s_seg_va = galloc(64);
+    if (!s_seg_va) return 1.0f;
+    float *f = static_cast<float *>(GPTR(s_seg_va));
+    f[0] = a[0]; f[1] = a[1]; f[2] = a[2]; f[3] = 1.0f;
+    f[4] = b[0]; f[5] = b[1]; f[6] = b[2]; f[7] = 1.0f;
+    uint32_t args[2] = {s_seg_va, s_seg_va + 32u};
+    uint32_t hit;
+    {
+        CamGuestGuard guard;
+        hit = guest_call(0x00561CD0u, 2, args, 0);
+    }
+    s_cast_count++;
+    if (!hit) return 1.0f;
+    s_cast_hits++;
+    if (getenv("SH4_LOG_CTRL") && (s_cast_hits % 997) == 0)
+        rt_log("SH4CAST a=(%.0f %.0f %.0f) b=(%.0f %.0f %.0f) hit=(%.0f %.0f %.0f %.2f)", a[0], a[1], a[2], b[0], b[1], b[2],
+               f[8], f[9], f[10], f[11]);
+    // The result is the plane that was hit: normal xyz + distance w. Find where a->b crosses it.
+    float nx = f[8], ny = f[9], nz = f[10], w = f[11];
+    float na = nx * a[0] + ny * a[1] + nz * a[2], nb = nx * b[0] + ny * b[1] + nz * b[2];
+    for (float sgn : {1.0f, -1.0f}) {
+        float da = na + sgn * w, db = nb + sgn * w;
+        if ((da > 0.0f) != (db > 0.0f) && fabsf(da - db) > 1e-4f) return std::clamp(da / (da - db), 0.0f, 1.0f);
+    }
+    return 1.0f;
+}
+
+bool ots_wanted(void) {
+    return sh4_modern_mkb() && g_sh3_config.camera_mode == CAM_OTS && !sh4_first_person() &&
+           MEM32(kPlayerPtr) != 0u && sh4_player_control_active();
+}
+}  // namespace
+
+bool sh4_ots_active(void) { return g_ots.active; }
+
+void sh4_ots_after_camera_publish(void) {
+    if (!ots_wanted()) {
+        if (g_ots.active) rt_log("SH4OTS off");
+        g_ots.active = false;
+        return;
+    }
+    // Remember the game's own camera heading (for camera-relative movement).
+    float gf_x = MEMF(kCamWorld + 0x20u), gf_z = MEMF(kCamWorld + 0x28u);
+    if (gf_x * gf_x + gf_z * gf_z > 1e-6f) g_ots.game_yaw = atan2f(gf_x, gf_z);
+
+    if (g_ots.frame == rt_frame && g_ots.active) {   // already computed this frame: republish
+        memcpy(GPTR(kCamWorld), g_ots.mat, sizeof(g_ots.mat));
+        return;
+    }
+    uint32_t p = MEM32(kPlayerPtr);
+    float px = MEMF(p + 0x40u), py = MEMF(p + 0x44u), pz = MEMF(p + 0x48u);
+    uint32_t world = MEM32(kWorld), room = MEM32(0x00FD5A94u);
+    float tdx = px - g_ots.last_pos[0], tdz = pz - g_ots.last_pos[2];
+    bool reset = !g_ots.active || world != g_ots.world || room != g_ots.room || tdx * tdx + tdz * tdz > 600.0f * 600.0f;
+    if (reset) {
+        g_ots.yaw = wrap_pi(MEMF(p + 0x84u));
+        g_ots.pitch = -0.16f;
+        g_ots.dist = 0.0f;
+        g_ots.shoulder = -1.0f;
+        g_ots.world = world; g_ots.room = room;
+        s_ots_dyaw = s_ots_dpitch = 0.0f;
+        rt_log("SH4OTS on world=%u room=%u yaw=%.2f ctrl_type=%u", world, room, g_ots.yaw, MEM8(kCtrlType));
+    }
+    g_ots.active = true;
+    g_ots.frame = rt_frame;
+    g_ots.last_pos[0] = px; g_ots.last_pos[1] = py; g_ots.last_pos[2] = pz;
+
+    Uint64 now = SDL_GetPerformanceCounter();
+    float dt = 1.0f / 30.0f;
+    if (g_ots.last_perf) dt = std::clamp(static_cast<float>(now - g_ots.last_perf) / static_cast<float>(SDL_GetPerformanceFrequency()), 0.001f, 0.1f);
+    g_ots.last_perf = now;
+
+    // Controller: right stick turns the camera.
+    float rsx = 0.0f, rsy = 0.0f;
+    dinput_get_right_stick(&rsx, &rsy);
+    float c_sens = std::clamp(g_sh3_config.controller_sensitivity, 0.1f, 5.0f);
+    s_ots_dyaw += rsx * 2.4f * c_sens * dt;
+    s_ots_dpitch -= rsy * 1.8f * c_sens * dt * (g_sh3_config.invert_y ? -1.0f : 1.0f);
+
+    g_ots.yaw = wrap_pi(g_ots.yaw + s_ots_dyaw);
+    g_ots.pitch = std::clamp(g_ots.pitch + s_ots_dpitch, -0.9f, 0.75f);
+    s_ots_dyaw = s_ots_dpitch = 0.0f;
+
+    float sy = sinf(g_ots.yaw), cy = cosf(g_ots.yaw), sp = sinf(g_ots.pitch), cp = cosf(g_ots.pitch);
+    float fwd[3] = {sy * cp, -sp, cy * cp};
+    float right[3] = {cy, 0.0f, -sy};
+    float up[3] = {fwd[1] * right[2] - fwd[2] * right[1], fwd[2] * right[0] - fwd[0] * right[2],
+                   fwd[0] * right[1] - fwd[1] * right[0]};
+
+    // Framing: Henry on the left third, head just under the top third (SH3:DE proportions).
+    const float want_shoulder = 150.0f, pivot_h = 255.0f, want_dist = 640.0f;
+    const float pad = 45.0f;
+    float alpha = 1.0f - expf(-8.0f * dt);
+    float ease_out = 1.0f - expf(-4.0f * dt);
+    float spine[3] = {px, py - pivot_h, pz};
+
+    // Shoulder offset: never push the pivot through a wall to Henry's right.
+    float sh_end[3] = {spine[0] + right[0] * (want_shoulder + pad), spine[1], spine[2] + right[2] * (want_shoulder + pad)};
+    float sh_t = cast_seg(spine, sh_end);
+    float tgt_sh = std::clamp(sh_t * (want_shoulder + pad) - pad, 0.0f, want_shoulder);
+    if (g_ots.shoulder < 0.0f || tgt_sh < g_ots.shoulder) g_ots.shoulder = tgt_sh;
+    else g_ots.shoulder += (tgt_sh - g_ots.shoulder) * ease_out;
+    // Keep Henry in frame when the boom is short: scale the shoulder offset with the boom.
+    float sh_eff = g_ots.shoulder * std::clamp(g_ots.dist / 420.0f, 0.25f, 1.0f);
+    float pivot[3] = {spine[0] + right[0] * sh_eff, spine[1], spine[2] + right[2] * sh_eff};
+
+    // Boom: pull in instantly when something is between Henry and the camera, ease back out.
+    float tgt_dist = want_dist;
+    static const float kOff[5][2] = {{0, 0}, {40, 0}, {-40, 0}, {0, 30}, {0, -30}};
+    for (int i = 0; i < 5; i++) {
+        float o[3] = {right[0] * kOff[i][0] + up[0] * kOff[i][1], right[1] * kOff[i][0] + up[1] * kOff[i][1],
+                      right[2] * kOff[i][0] + up[2] * kOff[i][1]};
+        float reach = want_dist + pad;
+        float end_p[3] = {pivot[0] - fwd[0] * reach + o[0], pivot[1] - fwd[1] * reach + o[1], pivot[2] - fwd[2] * reach + o[2]};
+        float t = cast_seg(pivot, end_p);
+        if (t < 1.0f) tgt_dist = std::min(tgt_dist, std::max(40.0f, t * reach - pad));
+    }
+    if (g_ots.dist <= 0.0f || tgt_dist < g_ots.dist) g_ots.dist = tgt_dist;
+    else g_ots.dist += (tgt_dist - g_ots.dist) * ease_out;
+    (void)alpha;
+    float eye[3] = {pivot[0] - fwd[0] * g_ots.dist, pivot[1] - fwd[1] * g_ots.dist, pivot[2] - fwd[2] * g_ots.dist};
+    if (getenv("SH4_LOG_CTRL") && rt_frame % 30 == 0)
+        rt_log("SH4OTS f=%d yaw=%.2f pitch=%.2f dist=%.0f sh=%.0f casts=%d hits=%d head=%.2f",
+               rt_frame, g_ots.yaw, g_ots.pitch, g_ots.dist, g_ots.shoulder, s_cast_count, s_cast_hits, MEMF(kMoveHead));
+
+    float *m = g_ots.mat;
+    m[0] = right[0]; m[1] = right[1]; m[2] = right[2]; m[3] = 0.0f;
+    m[4] = up[0];    m[5] = up[1];    m[6] = up[2];    m[7] = 0.0f;
+    m[8] = fwd[0];   m[9] = fwd[1];   m[10] = fwd[2];  m[11] = 0.0f;
+    m[12] = eye[0];  m[13] = eye[1];  m[14] = eye[2];  m[15] = 1.0f;
+    memcpy(GPTR(kCamWorld), m, sizeof(g_ots.mat));
+}
+
+void sh4_ots_after_cam_heading(void) {
+    // 0x0052F260 returns the 2D movement input (+0 magnitude, +8 absolute heading taken from the
+    // render camera = our OTS camera); the turn steps then set the player yaw from +8.
+    uint32_t in = g_eax;
+    uint32_t p = MEM32(kPlayerPtr);
+    if (!g_ots.active || in < 0x00400000u || !p) return;
+    float target = s_kb_move ? wrap_pi(g_ots.yaw + s_kb_move_angle) : MEMF(in + 8u);
+    if (!s_kb_move && MEMF(in) <= 0.0f) return;
+    // Turn the body toward the wanted direction quickly but not instantly (no 1-frame snaps).
+    float frame_dt = 1.0f / static_cast<float>(std::max<uint32_t>(static_cast<uint32_t>(MEM32(0x005D5248u)), 1u));
+    float cur = MEMF(p + 0x84u);
+    float diff = wrap_pi(target - cur);
+    float step = 11.0f * frame_dt;
+    MEMF(in + 8u) = wrap_pi(cur + std::clamp(diff, -step, step));
+}
+

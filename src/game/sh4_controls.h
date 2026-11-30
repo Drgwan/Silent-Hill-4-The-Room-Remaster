@@ -1,0 +1,14 @@
+#pragma once
+#include <cstdint>
+// Silent Hill 4 modern mouse & keyboard controls (sh4_controls.cpp).
+
+bool sh4_modern_mkb(void);                 // Modern layout + mouse look (option "Mouse & Keyboard")
+bool sh4_first_person(void);               // Room 302 (world 1)
+bool sh4_player_control_active(void);      // in game, player has control, no menus
+void sh4_controls_frame(void);             // once per frame (end of frame)
+void sh4_controls_note_tp_turn(void);
+float sh4_controls_take_cam_pitch(void);   // third-person mouse pitch for the camera
+void sh4_controls_remap_keyboard(uint8_t *keys, uint32_t size);
+bool sh4_ots_active(void);                 // over-the-shoulder camera in control this frame
+void sh4_ots_after_camera_publish(void);   // after 0x004F7080 (camera matrix published)
+void sh4_ots_after_cam_heading(void);      // after 0x0052F260 (2D movement input / heading)

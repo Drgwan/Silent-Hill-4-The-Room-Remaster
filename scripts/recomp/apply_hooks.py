@@ -15,6 +15,12 @@ GEN_DIR = ROOT / "src" / "recomp" / "gen"
 HOOKED_FUNCS = [
     "sub_00528A50",  # title main-menu tick -> HD title input; "Options" opens the HD options menu
     "sub_0055ABF0",  # end of frame -> game frame rate (30 / 60)
+    "sub_004F7080",  # camera matrix publish (OTS camera)
+    "sub_0052F260",  # 2D movement input -> heading struct (OTS 8-way keys)
+    "sub_0052D710",  # player turn controller (mouse look / probes)
+    "sub_0052DBD0",  # player controller
+    "sub_00534590",  # turn, other control mode
+    "sub_00534620",  # turn, other control mode
     "sub_00518E30",  # boot splash -> HD warning screen (warning_bg)
     "sub_0052A760",  # title state -> HD title screen visibility and fades
     "sub_004F8E90",  # in-game pause tick -> HD pause menu drives SH4's pause actions
@@ -67,6 +73,11 @@ def main() -> int:
             continue
         text = p.read_text(encoding="utf-8", errors="ignore")
         new_text = patch_frame_steps(text, stepped)
+        # Undo renames of functions that are no longer wrapped (keeps the link clean).
+        for m in re.finditer(r"^void (sub_[0-9A-F]{8})_gen\(void\)", new_text, re.M):
+            if m.group(1) not in HOOKED_FUNCS:
+                new_text = new_text.replace(f"void {m.group(1)}_gen(void)", f"void {m.group(1)}(void)", 1)
+                print(f"  hooks: unwrapped {m.group(1)}")
         for fn in HOOKED_FUNCS:
             pat = re.compile(rf"^void {fn}\(void\)", re.M)
             if pat.search(new_text):

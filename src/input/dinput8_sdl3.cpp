@@ -1,3 +1,4 @@
+#include "../game/sh4_controls.h"
 #include "../runtime/rt.h"
 #include "../game/game_config.h"
 #include "../game/definitive_edition.h"
@@ -670,6 +671,7 @@ SH3_METHOD(di_dev_GetDeviceState, 3) {
                 }
                 *static_cast<uint8_t *>(GPTR(out + d)) = 0x80u;
             }
+            sh4_controls_remap_keyboard(static_cast<uint8_t *>(GPTR(out)), size);   // SH4 modern layout
             auto inject_dik = [&](uint8_t target) {
                 if (target < size) *static_cast<uint8_t *>(GPTR(out + target)) = 0x80u;
             };

@@ -165,9 +165,10 @@ struct Sh3Config {
 
     int screen_mode = SCREEN_BORDERLESS;
     int fps_cap = FPS_CAP_60;
+    bool sh4_modern_mkb = true;   // SH4: modern mouse & keyboard (mouse look, A/D strafe)
     int game_fps = 30;          // SH4 game logic rate: 30 (original) or 60 (experimental)
 
-    int camera_mode = CAM_ORIGINAL;
+    int camera_mode = CAM_OTS;
     bool free_aim = true;
     bool modern_hud = true;
     float mouse_sensitivity = 1.0f;
