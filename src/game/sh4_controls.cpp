@@ -41,6 +41,7 @@ float s_ots_dyaw = 0.0f, s_ots_dpitch = 0.0f;   // pending OTS camera rotation
 int s_tp_ctrl_frame = -100;                      // last frame a third-person turn step ran
 bool s_captured = false;
 bool s_kb_move = false;          // OTS: a WASD key is held
+bool s_pose_held = false;        // weapon readied (RMB / Pose key)
 float s_kb_move_angle = 0.0f;    // OTS: input angle relative to the camera (0 = forward, +pi/2 = right)
 
 struct TestMouse { float t0, dur, dxps, dyps; };
@@ -143,7 +144,7 @@ float sh4_controls_take_cam_pitch(void) {
 }
 
 void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
-    if (!sh4_modern_mkb() || size < 0xD1u || !sh4_player_control_active()) { s_kb_move = false; return; }
+    if (!sh4_modern_mkb() || size < 0xD1u || !sh4_player_control_active()) { s_kb_move = s_pose_held = false; return; }
     uint8_t a = k[0x1E], d = k[0x20], q = k[0x10], e = k[0x12], w = k[0x11], sk = k[0x1F];
     if (sh4_ots_active()) {
         // Over-the-shoulder: WASD move relative to the camera (SH3:DE style). SH4 gets "forward" and
@@ -166,6 +167,7 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
     rmb = (mb & SDL_BUTTON_RMASK) != 0u;
     if (lmb) k[0x39] = 0x80u;   // Action / attack
     if (rmb) k[0x30] = 0x80u;   // ready weapon (Pose)
+    s_pose_held = (k[0x30] & 0x80u) != 0u;
 }
 
 // ---- Over-the-shoulder camera (third-person areas) -----------------------------------------
@@ -363,8 +365,11 @@ void sh4_ots_after_cam_heading(void) {
     uint32_t in = g_eax;
     uint32_t p = MEM32(kPlayerPtr);
     if (!g_ots.active || in < 0x00400000u || !p) return;
-    float target = s_kb_move ? wrap_pi(g_ots.yaw + s_kb_move_angle) : MEMF(in + 8u);
-    if (!s_kb_move && MEMF(in) <= 0.0f) return;
+    float target;
+    if (s_kb_move) target = wrap_pi(g_ots.yaw + s_kb_move_angle);
+    else if (s_pose_held) target = g_ots.yaw;      // weapon readied: face where the camera looks
+    else if (MEMF(in) > 0.0f) target = MEMF(in + 8u);
+    else return;
     // Turn the body toward the wanted direction quickly but not instantly (no 1-frame snaps).
     float frame_dt = 1.0f / static_cast<float>(std::max<uint32_t>(static_cast<uint32_t>(MEM32(0x005D5248u)), 1u));
     float cur = MEMF(p + 0x84u);
