@@ -78,6 +78,7 @@ set(SH3_APP_SOURCES
     src/game/sh4_options.cpp
     src/game/sh4_hd_options.cpp
     src/game/sh4_controls.cpp
+    src/game/sh4_movie.cpp
 )
 
 find_program(DXC_EXECUTABLE dxc REQUIRED)

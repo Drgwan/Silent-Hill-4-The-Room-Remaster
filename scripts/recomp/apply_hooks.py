@@ -16,6 +16,14 @@ HOOKED_FUNCS = [
     "sub_00528A50",  # title main-menu tick -> HD title input; "Options" opens the HD options menu
     "sub_0055ABF0",  # end of frame -> game frame rate (30 / 60)
     "sub_004F7080",  # camera matrix publish (OTS camera)
+    "sub_00413090",  # FMV player: run (sh4_movie.cpp)
+    "sub_004130A0",  # FMV player: stop
+    "sub_00413110",  # FMV player: ended
+    "sub_00413130",  # FMV player: volume
+    "sub_00413150",  # FMV player: position
+    "sub_00413170",  # FMV player: ready texture
+    "sub_004131C0",  # FMV player: set textures
+    "sub_00413B10",  # FMV player: release
     "sub_0052F260",  # 2D movement input -> heading struct (OTS 8-way keys)
     "sub_0052D710",  # player turn controller (mouse look / probes)
     "sub_0052DBD0",  # player controller

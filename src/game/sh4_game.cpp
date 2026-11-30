@@ -26,7 +26,7 @@ static bool g_in_options_menu = false;
 bool game_in_options_menu(void) { return g_in_options_menu; }
 
 // Lifted functions replaced by hand-written code (src/recomp/manual_overrides.c).
-extern "C" void sub_00413880(void);   // FMV open via DirectShow -> skip (see manual_overrides.c)
+extern "C" void sub_00413880(void);   // FMV open -> native playback (sh4_movie.cpp)
 
 extern "C" recomp_func_t recomp_lookup_manual(uint32_t va) {
     switch (va) {
@@ -420,11 +420,6 @@ extern "C" void sub_004F8E90(void) {
     g_esp += 4u;   // ret
 }
 
-extern "C" void sh4_movie_open_skipped(uint32_t player_va, uint32_t path_va) {
-    const char *path = path_va ? GSTR(path_va) : "?";
-    rt_log("FMV skipped (DirectShow playback not implemented yet): player=0x%08X path=%s", player_va, path);
-    rt_show_toast("Cutscene movie skipped - FMV playback coming soon");
-}
 
 // SH4's internal render size: two constants in .data (1024x768 in the shipped exe), only ever
 // read. The backbuffer, scene buffers, viewports and 2D scaling are all derived from them, so

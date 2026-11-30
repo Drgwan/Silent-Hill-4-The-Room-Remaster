@@ -31,8 +31,13 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   Shown as "Coming Soon" (reason in the footer): UI style, resolution, FPS, widescreen, DLSS/DLAA/FSR/Frame
   Gen/Reflex, ray tracing, OTS camera + sensitivity, keybinds, SH4-native volumes/subtitles.
   GENERAL → **Original Game Options** (title only) opens SH4's own options screen.
-- FMV: the DirectShow movie open (`0x00413880`) reports failure, so the game skips cutscene movies instead
-  of crashing (real FMV playback still to do).
+- **FMV playback (native).** SH4 played `movie\m_00..13.pac` (MPEG-1 PS, 640x480 29.97 fps, MPEG-1 **Layer I**
+  48 kHz audio) through DirectShow with a renderer writing into two 640x480 textures (`0x00ECB190/94`); the movie
+  loop `0x00412CA0` asks for the ready texture, draws it and checks position/skip (SkipDemo = Escape). The player
+  class (object `0x00ECB1AC`) is replaced in `src/game/sh4_movie.cpp`: open `0x00413880` (manual override), run
+  `0x00413090`, stop `0x004130A0`, ended `0x00413110`, volume `0x00413130`, position `0x00413150` (ST0),
+  ready texture `0x00413170` (-1 paces the loop like the original renderer), texture bits `0x004131C0`, release
+  `0x00413B10`. Video: pl_mpeg; audio: minimp3 (pl_mpeg only decodes Layer II) through an SDL3 stream.
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
 - **Game frame rate 30 / 60 (60 = Experimental, Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its rate
   from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the main
@@ -78,6 +83,18 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
     `0x005D524C/50`; the per-frame loop resets the device when they differ. The HD menu's Resolution row drives it.
   - Dev logging: `SH4_LOG_STATE=1`, `SH4_LOG_STATS=N`, `SH4_LOG_XF=N` (D3D calls during frame N).
   - Not yet: MSAA, ray tracing (shaders assume standard depth), HUD-less input for DLSS (HUD is in the same buffer).
+
+- **Modern mouse & keyboard + OTS camera** (`src/game/sh4_controls.cpp`, option Camera Mode, on by default).
+  - Room 302 (world `0x00FD5A90` = 1, first person): mouse yaw/pitch go into the player rotation (`[player+0x84]`
+    yaw, `[player+0x80]` pitch; player `0x00FD5BA0`) inside SH4's own turn step, pitch clamped against the view
+    pitch `0x01083510`. A/D strafe, Q/E turn, LMB = action, RMB = ready weapon.
+  - Third-person worlds: every camera publishes through `0x004F7080(mat)` -> camera world matrix `0x00FD5B00`
+    (rows right / up (Y down) / forward / eye); the render camera is built from it later, so the OTS matrix is
+    written right after each publish. Collision uses SH4's segment cast `0x00561CD0(seg, out)` (returns the hit
+    plane n.xyz + w). Movement is natively relative to the render camera (2D-type input `0x0052F260` returns the
+    heading struct read by the turn steps `0x00534590/0x00534620`); WASD sets an 8-way heading there, with smooth
+    body turning, and readying the weapon turns Henry to the camera direction. Right stick turns the camera.
+  - Dev: `SH4_LOG_CTRL=1`, `SH4_TEST_MOUSE="t0:dur:dx/s:dy/s;..."`, `SH4_WARP=world,entry` (2 = subway).
 
 ## Engine ↔ game addresses
 All 85 SH3 memory references in the engine (renderer, upscaler, RT, input, Win32 layer) now go through

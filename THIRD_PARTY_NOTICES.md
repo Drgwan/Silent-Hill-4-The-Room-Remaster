@@ -88,6 +88,17 @@ Silent Hill 3: Definitive Edition compiles against or integrates with the follow
 
 ---
 
+### 10. PL_MPEG (`src/third_party/pl_mpeg/pl_mpeg.h`, vendored)
+- **Upstream:** <https://github.com/phoboslab/pl_mpeg>
+- **License:** MIT License
+- **Copyright:** Copyright (c) 2019 Dominic Szablewski
+- **Usage:** MPEG-1 program-stream demuxing and MPEG-1 video decoding for Silent Hill 4's cutscene movies (`src/game/sh4_movie.cpp`).
+
+### 11. minimp3 (`src/third_party/minimp3/minimp3.h`, vendored)
+- **Upstream:** <https://github.com/lieff/minimp3>
+- **License:** CC0 1.0 Universal (public domain dedication)
+- **Usage:** MPEG-1 Layer I audio decoding for Silent Hill 4's cutscene movies.
+
 ## GPL-3.0 Notice for Optional Vendor Runtime DLLs
 
 Silent Hill 3: Definitive Edition dynamically discovers and loads optional vendor upscaling/frame-generation DLLs (NVIDIA Streamline / DLSS and AMD FidelityFX / FSR) at runtime. Those vendor binaries are independent third-party modules distributed under their respective vendor licenses and are not required to compile or run the core GPL-3.0 codebase when upscaling backends are absent or disabled.
