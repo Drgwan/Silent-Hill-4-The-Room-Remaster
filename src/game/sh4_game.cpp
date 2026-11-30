@@ -83,6 +83,16 @@ static void guest_cdecl1(void (*fn)(void), uint32_t arg) {
 }
 
 
+// HD boot warning: boot splash 0x00518E30, slide 0x0108FA90 (2 = warning), fade 0x0108F990 (0..128).
+extern "C" void sub_00518E30_gen(void);
+extern "C" void sub_00518E30(void) {
+    sub_00518E30_gen();
+    if (sh4_hd_pause_enabled() && MEM32(0x0108FA90u) == 2u) {
+        float f = MEMF(0x0108F990u) / 128.0f;
+        sh4_boot_warning_frame(f >= 0.0f ? f : 0.0f);
+    }
+}
+
 // HD title: SH4's title state 0x0052A760 (sub-state 2 fade-in, 3 menu, 4 attract, 100 fade-out)
 // calls the menu tick 0x00528A50 (sub-state 0 build, 1 main list, 2 New Game difficulty list).
 // With UI Style = Definitive the HD title (sh4_hd_options.cpp) draws over the native title and
@@ -139,6 +149,7 @@ static void title_set_cursor(int idx, bool main_list) {
 }
 
 extern "C" void sub_00528A10(void);   // title background idle? (menu accepts input)
+extern "C" void sub_005288B0(void);   // title background: skip to idle
 static int s_title_pending = 0;
 static int s_title_pending_frames = 0;
 
@@ -187,7 +198,12 @@ extern "C" void sub_00528A50(void) {
         int idx = sel;
         bool input = false;
         int act = sh4_title_menu_input(static_cast<int>(sub), count, labels, enabled, sel, &idx, &input);
-        if (input) MEM32(kTitleIdleTimer) = MEM32(kFrameRate) * 60u;   // same reset SH4 does on input
+        if (input || s_title_pending || act == 2 || act == 3) {
+            // What SH4's title state does on any key: reset the idle timer and, if the background
+            // is playing one of its animations, skip it so the menu accepts the choice.
+            MEM32(kTitleIdleTimer) = MEM32(kFrameRate) * 60u;
+            if (guest_call0(sub_00528A10) == 0u) guest_call0(sub_005288B0);
+        }
         if (act == 1 && idx >= 0 && idx < count) {
             title_set_cursor(idx, sub == 1u);
             guest_cdecl1(sub_0056CC40, 0x9C40u);
@@ -401,7 +417,6 @@ bool modern_hud_wants_frame(void) {
 void modern_render_hud(float x, float y, float w, float h) { sh4_hud_render(x, y, w, h); }
 
 // Menus / overlays (definitive_ui.h)
-bool modern_boot_splash_active(void) { return false; }
 // modern_options_active(): sh4_hd_options.cpp (HD options menu)
 bool classic_options_overlay_active(void) { return false; }
 bool classic_definitive_options_active(void) { return false; }

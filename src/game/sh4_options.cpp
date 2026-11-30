@@ -85,12 +85,13 @@ bool sh4_hud_wants_frame(void) {
         dev_open_checked = true;
         if (getenv("SH4_OPEN_OPTIONS")) sh4_options_toggle();
     }
-    if (g_open || modern_pause_menu_active() || modern_title_active()) return true;
+    if (g_open || modern_pause_menu_active() || modern_title_active() || modern_boot_splash_active()) return true;
     char tmp[8];
     return rt_get_toast(tmp, sizeof(tmp), nullptr);
 }
 
 void sh4_hud_render(float vp_x, float vp_y, float vp_w, float vp_h) {
+    modern_render_boot_splash(vp_x, vp_y, vp_w, vp_h);  // HD boot warning
     modern_render_title_menu(vp_x, vp_y, vp_w, vp_h);   // HD title (hidden while options are open)
     modern_render_pause_menu(vp_x, vp_y, vp_w, vp_h);   // HD pause (hidden while options are open)
     if (g_open) {

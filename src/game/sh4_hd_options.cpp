@@ -3818,11 +3818,17 @@ int sh4_title_menu_input(int mode, int count, const char *const *labels, const b
     if (has_mouse && (moved || click)) {
         for (int i = 0; i < g_t4.count; i++) {
             const NormRect &r = g_t4.rects[i];
-            if (mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) { target = i; hit_click = click; }
+            if (g_t4.enabled[i] && mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) { target = i; hit_click = click; }
         }
     }
-    if (up_t && g_t4.count > 0) target = (selected + g_t4.count - 1) % g_t4.count;
-    if (down_t && g_t4.count > 0) target = (selected + 1) % g_t4.count;
+    if ((up_t || down_t) && g_t4.count > 0) {   // wrap, skipping greyed items (Continue without a save)
+        int dir = up_t ? -1 : 1, t = selected;
+        for (int k = 0; k < g_t4.count; k++) {
+            t = (t + dir + g_t4.count) % g_t4.count;
+            if (g_t4.enabled[t]) break;
+        }
+        target = t;
+    }
     if (target != selected) { *out_idx = target; return 1; }
     if (confirm_t || hit_click) return 2;
     return 0;
@@ -4020,4 +4026,65 @@ void modern_render_title_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
         if (black > 0.004f)
             dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(0, 0, 0, static_cast<int>(black * 255.0f + 0.5f)));
     }
+}
+
+
+// ======================================================================================
+// SH4 HD boot warning ("Some parts of this game may be considered violent or cruel.").
+// SH4's boot splash 0x00518E30 shows slide 0x0108FA90 (0 Konami, 1 KCET, 2 warning) with
+// the fade level 0x0108F990 (0..128). For the warning slide the HD version draws
+// assets/warning_bg.png and the text in the Definitive style (SH3:DE boot disclaimer look).
+// ======================================================================================
+namespace {
+struct Sh4WarnUi {
+    int last_frame = -1000;
+    float fade = 1.0f;        // 1 = black
+    Uint64 open_ms = 0;
+};
+Sh4WarnUi g_w4;
+}  // namespace
+
+void sh4_boot_warning_frame(float native_black) {
+    if (rt_frame - g_w4.last_frame > 4) g_w4.open_ms = SDL_GetTicks();
+    g_w4.last_frame = rt_frame;
+    g_w4.fade = clamp_f(native_black, 0.0f, 1.0f);
+}
+
+bool modern_boot_splash_active(void) {
+    return g_sh3_config.modern_mode && (rt_frame - g_w4.last_frame) <= 3;
+}
+
+void modern_render_boot_splash(float vp_x, float vp_y, float vp_w, float vp_h) {
+    if (!modern_boot_splash_active()) return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl || vp_w < 64.0f || vp_h < 64.0f) return;
+    ImFont *serif = d3d12_get_serif_font();
+    if (!serif) serif = ImGui::GetFont();
+    const ImGuiIO &io = ImGui::GetIO();
+    dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(io.DisplaySize.x, io.DisplaySize.y), IM_COL32(0, 0, 0, 255));
+    const float scale = clamp_f(vp_h / 1080.0f, 0.55f, 2.2f);
+    const float cx = vp_x + vp_w * 0.5f;
+
+    uint32_t ww = 0, wh = 0;
+    uint64_t wtex = d3d12_get_warning_bg_tex(&ww, &wh);
+    if (wtex && ww && wh) {
+        float src = static_cast<float>(ww) / static_cast<float>(wh), dst = vp_w / vp_h;
+        float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+        if (dst > src) { float k = src / dst; v0 = (1.0f - k) * 0.5f; v1 = 1.0f - v0; }
+        else if (dst < src) { float k = dst / src; u0 = (1.0f - k) * 0.5f; u1 = 1.0f - u0; }
+        dl->AddImage(static_cast<ImTextureID>(wtex), ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h),
+                     ImVec2(u0, v0), ImVec2(u1, v1), IM_COL32(255, 255, 255, 255));
+    }
+    static const char *kLines[2] = {"Some parts of this game may be", "considered violent or cruel."};
+    float sz = 39.0f * scale, tr = 1.45f * scale, step = sz * 1.34f;
+    float top = vp_y + vp_h * 0.50f - step;
+    float maxw = std::max(measure_tracked_text(serif, sz, tr, kLines[0]), measure_tracked_text(serif, sz, tr, kLines[1]));
+    draw_smooth_radial_glow(dl, cx, top + step, std::max(maxw * 0.64f + 120.0f * scale, vp_w * 0.30f),
+                            step * 1.45f + 78.0f * scale, 8, 4, 4, 195);
+    for (int i = 0; i < 2; i++)
+        draw_tracked_text_centered(dl, serif, sz, cx, top + static_cast<float>(i) * step, tr,
+                                   IM_COL32(236, 228, 216, 250), IM_COL32(0, 0, 0, 230), 2.0f * scale, kLines[i]);
+    if (g_w4.fade > 0.004f)
+        dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(io.DisplaySize.x, io.DisplaySize.y),
+                          IM_COL32(0, 0, 0, static_cast<int>(g_w4.fade * 255.0f + 0.5f)));
 }

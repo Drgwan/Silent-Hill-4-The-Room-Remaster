@@ -34,12 +34,18 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
 - FMV: the DirectShow movie open (`0x00413880`) reports failure, so the game skips cutscene movies instead
   of crashing (real FMV playback still to do).
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
+- **HD boot warning.** Boot splash `0x00518E30` (wrapped): slide `0x0108FA90` (0 Konami, 1 KCET, 2 warning), sub-states
+  1 fade-in / 2 hold / 3 fade-out, fade `0x0108F990` (0..128). Slide 2 is drawn as `assets/warning_bg.png` + the
+  warning text (SH3:DE disclaimer style) under SH4's own fade; skipping still works natively.
+- **Save/Load screen (not yet HD).** `0x00571B40` (title Load = state 4 -> 7): slot cursor `0x013D1A0C`, slot table
+  from `0x004FBCE0(0)` (0x30 bytes/slot, `+0x20`==7 = loadable), list input `0x00570F30`, confirm sub-state 100,
+  error/cancel 999. Saves live in `save\sh4.sav` (one container, 10 slots).
 - **HD title screen.** Title state `0x0052A760` (sub-state 2 fade-in, 3 menu, 4 leaving, 100/101 fade-out; next
   state `0x00655280`, fade `0x0109289C` 0..128) calls menu tick `0x00528A50` (sub-state 0 build, 1 main list from
   `0x00655138`, 2 New Game difficulty Easy/Normal/Hard). Both wrapped. With UI Style = Definitive the HD title
   (`assets/title_bg.png`, logo, "press any key", glow menu, prompts) draws over SH4's title and drives SH4's own
-  menu: cursor via `0x00552490(menu 0x01092920, idx)`, confirm/cancel as synthesized presses, held pending until
-  `0x00528A10` reports the background idle. Continue is greyed when no save exists (`0x013D1A30`).
+  menu: cursor via `0x00552490(menu 0x01092920, idx)`, confirm/cancel as synthesized presses; like SH4 on any key,
+  a background animation is skipped first (`0x00528A10` idle check, `0x005288B0` skip). Continue is greyed when no save exists (`0x013D1A30`).
 - **HD pause menu (Escape / Start in game).** SH4's in-game menu dispatcher `0x004F9110` runs screen 2 (pause)
   as tick `0x004F8E90` + draw `0x004F8A30` (wrapped). Cursor `0x0107BF68` (0 Resume, 1 Options, 2 Map,
   3 Scrap Book, 4 Quit To Title), screen `0x0107BF54`, play mode `0x00FD5C20` (2 = paused). With UI Style =

@@ -24,3 +24,4 @@ void sh4_title_state_frame(uint32_t sub, float native_black, bool attract);
 int sh4_title_menu_input(int mode, int count, const char *const *labels, const bool *enabled, int selected,
                          int *out_idx, bool *out_input);
 void sh4_title_note_options_open(void);
+void sh4_boot_warning_frame(float native_black);   // HD boot warning (slide 2 of 0x00518E30)
