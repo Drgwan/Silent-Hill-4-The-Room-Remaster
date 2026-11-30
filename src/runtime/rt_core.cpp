@@ -507,21 +507,22 @@ void sh3_apply_modern_preset(bool enable) {
 }
 
 void sh3_reset_default_keybinds(void) {
-    g_sh3_config.key_forward    = 0x11u;
-    g_sh3_config.key_backward   = 0x1Fu;
-    g_sh3_config.key_left       = 0x1Eu;
-    g_sh3_config.key_right      = 0x20u;
-    g_sh3_config.key_aim        = kBindMouseRMB;
-    g_sh3_config.key_fire       = kBindMouseLMB;
-    g_sh3_config.key_interact   = 0x12u;
-    g_sh3_config.key_flashlight = 0x21u;
-    g_sh3_config.key_inventory  = 0x0Fu;
-    g_sh3_config.key_reload     = 0x13u;
-    g_sh3_config.key_run        = 0x2Au;
-    g_sh3_config.key_map        = 0x32u;
-    g_sh3_config.key_free_look  = 0x38u;
-    g_sh3_config.key_quicksave  = 0x3Fu;
-    g_sh3_config.key_quickload  = 0x43u;
+    // Silent Hill 4 meaning of the slots (see sh4_controls.cpp kSh4Binds).
+    g_sh3_config.key_forward    = 0x11u;           // Move Forward      W
+    g_sh3_config.key_backward   = 0x1Fu;           // Move Backward     S
+    g_sh3_config.key_left       = 0x1Eu;           // Strafe Left       A
+    g_sh3_config.key_right      = 0x20u;           // Strafe Right      D
+    g_sh3_config.key_free_look  = 0x10u;           // Turn Left         Q
+    g_sh3_config.key_reload     = 0x12u;           // Turn Right        E
+    g_sh3_config.key_fire       = kBindMouseLMB;   // Attack / Action   LMB
+    g_sh3_config.key_interact   = 0x39u;           // Action            Space
+    g_sh3_config.key_aim        = kBindMouseRMB;   // Ready Weapon      RMB
+    g_sh3_config.key_run        = 0x2Au;           // Run               LShift
+    g_sh3_config.key_flashlight = 0x3Au;           // Evade             CapsLock
+    g_sh3_config.key_inventory  = 0x0Fu;           // Items             Tab
+    g_sh3_config.key_map        = 0x32u;           // Map               M
+    g_sh3_config.key_quicksave  = 0x13u;           // Look Behind       R
+    g_sh3_config.key_quickload  = 0x16u;           // Memos (Scrapbook) U
 }
 
 void sh3_reset_default_pad_binds(void) {
@@ -605,6 +606,7 @@ void sh3_save_config(void) {
     fprintf(f, "master_volume=%.3f\n", g_sh3_config.master_volume);
     fprintf(f, "control_scheme=%d\n", g_sh3_config.control_scheme);
     fprintf(f, "button_prompts=%d\n", g_sh3_config.button_prompts);
+    fprintf(f, "sh4_keybinds=1\n");
     fprintf(f, "key_forward=%u\n", static_cast<unsigned>(g_sh3_config.key_forward));
     fprintf(f, "key_backward=%u\n", static_cast<unsigned>(g_sh3_config.key_backward));
     fprintf(f, "key_left=%u\n", static_cast<unsigned>(g_sh3_config.key_left));
@@ -678,6 +680,7 @@ static void read_ini(void) {
     }
     char line[128], sval[64];
     unsigned a = 0, b = 0;
+    bool sh4_binds_seen = false;
     while (ini && fgets(line, sizeof(line), ini)) {
         if (sscanf(line, " resolution = %ux%u", &a, &b) == 2 && a >= 640 && b >= 480 && a <= 3840 && b <= 2160) {
             rt_res_w = a;
@@ -745,6 +748,7 @@ static void read_ini(void) {
         if (sscanf(line, " master_volume = %f", &fv) == 1 && fv >= 0.0f && fv <= 1.0f) g_sh3_config.master_volume = fv;
         if (sscanf(line, " control_scheme = %u", &a) == 1 && a <= 2) g_sh3_config.control_scheme = static_cast<int>(a);
         if (sscanf(line, " button_prompts = %u", &a) == 1 && a <= 3) g_sh3_config.button_prompts = static_cast<int>(a);
+        if (sscanf(line, " sh4_keybinds = %u", &a) == 1 && a == 1u) sh4_binds_seen = true;
         auto valid_kb = [](unsigned v) { return (v >= 2u && v <= 0xD3u) || (v >= kBindMouseLMB && v <= kBindMouseX2); };
         if (sscanf(line, " key_forward = %u", &a) == 1 && valid_kb(a)) g_sh3_config.key_forward = static_cast<uint8_t>(a);
         if (sscanf(line, " key_backward = %u", &a) == 1 && valid_kb(a)) g_sh3_config.key_backward = static_cast<uint8_t>(a);
@@ -803,6 +807,7 @@ static void read_ini(void) {
     }
     if (!loaded_primary) sh3_save_config();
     g_sh3_config.show_overlay = false;
+    if (!sh4_binds_seen) sh3_reset_default_keybinds();   // ini from before the SH4 keybindings: use SH4 defaults
     if (getenv("SH3_WINDOWED")) g_sh3_config.screen_mode = SCREEN_WINDOWED;
     if (const char *ef = getenv("SH3_FPS_CAP")) {
         int fc = atoi(ef);

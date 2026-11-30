@@ -65,6 +65,13 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   - SH4's own menu-mouse flags (`0x005FF270/74`, rect hit tests `0x00405760`) are muted around the list/prompt input
     while the HD screen is up; clicks are sent as Return/Escape taps. Saves live in `save\sh4.sav` (encrypted).
   - Dev: `SH4_DEV_SAVE=<seconds>` runs the Room 302 notebook save event (`0x004CCDC0`), `SH4_LOG_SAVE=1` logs phases.
+- **Rebindable controls (Modern Controls = On).** Keyboard/mouse: the 15 SH3:DE binding slots carry SH4
+  actions (forward, back, strafe L/R, turn L/R, attack/action, action, ready weapon, run, evade, items, map,
+  look behind, memos); `sh4_controls_remap_keyboard` translates them to SH4's own `input.ini` KB_* keys each
+  poll (the ini key `sh4_keybinds=1` marks SH4 defaults; older inis get them once). Controller: the 11 pad
+  slots map to SH4's DirectInput buttons (`input.ini` Pad_* = 0x3n80 -> button n) in `sh4_controls_remap_pad`;
+  in first person the left stick strafes (SH4 MoveLeft/Right buttons) and the right stick turns/looks through
+  the same path as the mouse; Run is click-to-toggle. Modern Controls = Off restores SH4's original input.
 - **SH4 settings in the HD menu.** SH4's options live at `0x01091AD0` (system data of `sh4.sav`, loaded by
   `0x00524470`, applied by `0x00524320`): BGM `0x01091ADD` / SE `0x01091ADE` (0..10, applied with
   `0x0056D3A0` / `0x0056C470`(vol*0.1)), Sound `0x01091ADF`, language `0x01091AE1` (1 = English), subtitles

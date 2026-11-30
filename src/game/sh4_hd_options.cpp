@@ -589,6 +589,7 @@ enum OptId : int {
     OPT_SFX_VOL,
     OPT_SOUND_OUT,
     OPT_CONTROL_SCHEME,
+    OPT_MODERN_CONTROLS,
     OPT_BUTTON_PROMPTS,
     OPT_CAM_MODE,
     OPT_MOUSE_SENS,
@@ -759,19 +760,19 @@ static uint8_t *keybind_ptr_for_id(OptId id, uint8_t *out_default = nullptr) {
     switch (id) {
     case OPT_KEY_FWD:        if (out_default) *out_default = 0x11u;         return &g_sh3_config.key_forward;
     case OPT_KEY_BACK:       if (out_default) *out_default = 0x1Fu;         return &g_sh3_config.key_backward;
-    case OPT_KEY_LEFT:       if (out_default) *out_default = 0x1Eu;         return &g_sh3_config.key_left;
-    case OPT_KEY_RIGHT:      if (out_default) *out_default = 0x20u;         return &g_sh3_config.key_right;
-    case OPT_KEY_AIM:        if (out_default) *out_default = kBindMouseRMB; return &g_sh3_config.key_aim;
-    case OPT_KEY_FIRE:       if (out_default) *out_default = kBindMouseLMB; return &g_sh3_config.key_fire;
-    case OPT_KEY_INTERACT:   if (out_default) *out_default = 0x12u;         return &g_sh3_config.key_interact;
-    case OPT_KEY_FLASHLIGHT: if (out_default) *out_default = 0x21u;         return &g_sh3_config.key_flashlight;
-    case OPT_KEY_INVENTORY:  if (out_default) *out_default = 0x0Fu;         return &g_sh3_config.key_inventory;
-    case OPT_KEY_RELOAD:     if (out_default) *out_default = 0x13u;         return &g_sh3_config.key_reload;
-    case OPT_KEY_RUN:        if (out_default) *out_default = 0x2Au;         return &g_sh3_config.key_run;
-    case OPT_KEY_MAP:        if (out_default) *out_default = 0x32u;         return &g_sh3_config.key_map;
-    case OPT_KEY_FREELOOK:   if (out_default) *out_default = 0x38u;         return &g_sh3_config.key_free_look;
-    case OPT_KEY_QSAVE:      if (out_default) *out_default = 0x3Fu;         return &g_sh3_config.key_quicksave;
-    case OPT_KEY_QLOAD:      if (out_default) *out_default = 0x43u;         return &g_sh3_config.key_quickload;
+    case OPT_KEY_LEFT:       if (out_default) *out_default = 0x1Eu;         return &g_sh3_config.key_left;        // Strafe Left
+    case OPT_KEY_RIGHT:      if (out_default) *out_default = 0x20u;         return &g_sh3_config.key_right;       // Strafe Right
+    case OPT_KEY_AIM:        if (out_default) *out_default = kBindMouseRMB; return &g_sh3_config.key_aim;         // Ready Weapon
+    case OPT_KEY_FIRE:       if (out_default) *out_default = kBindMouseLMB; return &g_sh3_config.key_fire;        // Attack / Action
+    case OPT_KEY_INTERACT:   if (out_default) *out_default = 0x39u;         return &g_sh3_config.key_interact;    // Action
+    case OPT_KEY_FLASHLIGHT: if (out_default) *out_default = 0x3Au;         return &g_sh3_config.key_flashlight;  // Evade
+    case OPT_KEY_INVENTORY:  if (out_default) *out_default = 0x0Fu;         return &g_sh3_config.key_inventory;   // Items
+    case OPT_KEY_RELOAD:     if (out_default) *out_default = 0x12u;         return &g_sh3_config.key_reload;      // Turn Right
+    case OPT_KEY_RUN:        if (out_default) *out_default = 0x2Au;         return &g_sh3_config.key_run;         // Run
+    case OPT_KEY_MAP:        if (out_default) *out_default = 0x32u;         return &g_sh3_config.key_map;         // Map
+    case OPT_KEY_FREELOOK:   if (out_default) *out_default = 0x10u;         return &g_sh3_config.key_free_look;   // Turn Left
+    case OPT_KEY_QSAVE:      if (out_default) *out_default = 0x13u;         return &g_sh3_config.key_quicksave;   // Look Behind
+    case OPT_KEY_QLOAD:      if (out_default) *out_default = 0x16u;         return &g_sh3_config.key_quickload;   // Memos
     default: return nullptr;
     }
 }
@@ -938,39 +939,42 @@ static void build_opt_rows_for_tab(int tab) {
     case OPT_TAB_CONTROLS:
         if (g_opt.in_keybinds_screen) {
             if (g_sh3_config.control_scheme == SCHEME_KB_MOUSE) {
-                push(OPT_KEY_FWD,        OPT_KIND_KEY,    "Move Forward",      "Rebind the Move Forward key or mouse button.");
-                push(OPT_KEY_BACK,       OPT_KIND_KEY,    "Move Backward",     "Rebind the Move Backward key or mouse button.");
-                push(OPT_KEY_LEFT,       OPT_KIND_KEY,    "Move Left",         "Rebind the Move Left / Strafe Left key or mouse button.");
-                push(OPT_KEY_RIGHT,      OPT_KIND_KEY,    "Move Right",        "Rebind the Move Right / Strafe Right key or mouse button.");
-                push(OPT_KEY_AIM,        OPT_KIND_KEY,    "Aim Weapon",        "Hold to raise and aim Henry's equipped weapon.");
-                push(OPT_KEY_FIRE,       OPT_KIND_KEY,    "Fire / Attack",     "Fire an aimed firearm or swing a melee weapon.");
-                push(OPT_KEY_RELOAD,     OPT_KIND_KEY,    "Reload Weapon",     "Reload Henry's currently equipped firearm.");
-                push(OPT_KEY_INTERACT,   OPT_KIND_KEY,    "Interact / Action", "Examine objects, open doors, and pick up items.");
-                push(OPT_KEY_RUN,        OPT_KIND_KEY,    "Run / Dash",        "Hold to sprint or guard during movement.");
-                push(OPT_KEY_FREELOOK,   OPT_KIND_KEY,    "Free Look",         "Hold to look around freely without turning Henry's body.");
-                push(OPT_KEY_FLASHLIGHT, OPT_KIND_KEY,    "Flashlight",        "Toggle Henry's pocket flashlight on or off.");
-                push(OPT_KEY_INVENTORY,  OPT_KIND_KEY,    "Inventory",         "Open Henry's status, items, weapons, and supplies.");
-                push(OPT_KEY_MAP,        OPT_KIND_KEY,    "Map",               "Open the current area map directly.");
-                push(OPT_KEY_QSAVE,      OPT_KIND_KEY,    "Quick Save",        "Quickly save progress at supported locations.");
-                push(OPT_KEY_QLOAD,      OPT_KIND_KEY,    "Quick Load",        "Quickly reload the most recent quick save.");
+                push(OPT_KEY_FWD,        OPT_KIND_KEY,    "Move Forward",      "Walk forward (third person: toward the camera direction).");
+                push(OPT_KEY_BACK,       OPT_KIND_KEY,    "Move Backward",     "Walk backward.");
+                push(OPT_KEY_LEFT,       OPT_KIND_KEY,    "Strafe Left",       "Side-step left.");
+                push(OPT_KEY_RIGHT,      OPT_KIND_KEY,    "Strafe Right",      "Side-step right.");
+                push(OPT_KEY_FREELOOK,   OPT_KIND_KEY,    "Turn Left",         "Turn Henry left (the mouse also turns him).");
+                push(OPT_KEY_RELOAD,     OPT_KIND_KEY,    "Turn Right",        "Turn Henry right (the mouse also turns him).");
+                push(OPT_KEY_FIRE,       OPT_KIND_KEY,    "Attack / Action",   "Attack with the readied weapon, otherwise examine, open and pick up.");
+                push(OPT_KEY_INTERACT,   OPT_KIND_KEY,    "Action",            "Examine objects, open doors and pick up items.");
+                push(OPT_KEY_AIM,        OPT_KIND_KEY,    "Ready Weapon",      "Hold to ready Henry's equipped weapon.");
+                push(OPT_KEY_RUN,        OPT_KIND_KEY,    "Run",               "Hold to run.");
+                push(OPT_KEY_FLASHLIGHT, OPT_KIND_KEY,    "Evade",             "Silent Hill 4's Evade action.");
+                push(OPT_KEY_INVENTORY,  OPT_KIND_KEY,    "Items",             "Open the item screen.");
+                push(OPT_KEY_MAP,        OPT_KIND_KEY,    "Map",               "Open the map.");
+                push(OPT_KEY_QSAVE,      OPT_KIND_KEY,    "Look Behind",       "Hold to look behind Henry (rear camera).");
+                push(OPT_KEY_QLOAD,      OPT_KIND_KEY,    "Memos",             "Open the scrapbook of memos.");
+
                 push(OPT_RESET_KB_BINDS, OPT_KIND_ACTION, "Reset to Defaults", "Restore all Keyboard & Mouse bindings to their defaults.");
             } else {
-                push(OPT_PAD_AIM,         OPT_KIND_PAD_KEY, "Aim Weapon",        "Hold to raise and aim Henry's equipped weapon.");
-                push(OPT_PAD_FIRE,        OPT_KIND_PAD_KEY, "Fire / Attack",     "Fire an aimed firearm or swing a melee weapon.");
-                push(OPT_PAD_INTERACT,    OPT_KIND_PAD_KEY, "Interact / Action", "Examine objects, open doors, and pick up items.");
-                push(OPT_PAD_RUN,         OPT_KIND_PAD_KEY, "Run / Dash",        "Click or hold L3 to sprint while moving (rebindable to any button).");
-                push(OPT_PAD_RELOAD,      OPT_KIND_PAD_KEY, "Reload Weapon",     "Reload Henry's currently equipped firearm.");
-                push(OPT_PAD_FLASHLIGHT,  OPT_KIND_PAD_KEY, "Flashlight",        "Toggle Henry's pocket flashlight on or off.");
-                push(OPT_PAD_INVENTORY,   OPT_KIND_PAD_KEY, "Inventory",         "Open Henry's status, items, weapons, and supplies.");
-                push(OPT_PAD_MAP,         OPT_KIND_PAD_KEY, "Map",               "Open the current area map directly.");
-                push(OPT_PAD_PAUSE,       OPT_KIND_PAD_KEY, "Pause Menu",        "Pause gameplay and open the pause menu.");
-                push(OPT_PAD_FREELOOK,    OPT_KIND_PAD_KEY, "Free Look",         "Hold to look around freely without turning Henry's body.");
-                push(OPT_PAD_CANCEL,      OPT_KIND_PAD_KEY, "Cancel / Back",     "Cancel actions or step back in menus.");
+                push(OPT_PAD_INTERACT,    OPT_KIND_PAD_KEY, "Action / Confirm",  "Examine, open doors, pick up items and confirm in menus.");
+                push(OPT_PAD_FIRE,        OPT_KIND_PAD_KEY, "Attack",            "Attack with the readied weapon (also works as Action).");
+                push(OPT_PAD_AIM,         OPT_KIND_PAD_KEY, "Ready Weapon",      "Hold to ready Henry's equipped weapon.");
+                push(OPT_PAD_RUN,         OPT_KIND_PAD_KEY, "Run",               "Click to start running; Henry stops running when you let go of the stick.");
+                push(OPT_PAD_RELOAD,      OPT_KIND_PAD_KEY, "Evade",             "Silent Hill 4's Evade action.");
+                push(OPT_PAD_INVENTORY,   OPT_KIND_PAD_KEY, "Items",             "Open the item screen (LB shows item info there).");
+                push(OPT_PAD_FLASHLIGHT,  OPT_KIND_PAD_KEY, "Memos",             "Open the scrapbook of memos.");
+                push(OPT_PAD_MAP,         OPT_KIND_PAD_KEY, "Map",               "Open the map.");
+                push(OPT_PAD_FREELOOK,    OPT_KIND_PAD_KEY, "Look Behind",       "Hold to look behind Henry (rear camera).");
+                push(OPT_PAD_PAUSE,       OPT_KIND_PAD_KEY, "Pause Menu",        "Pause the game and open the pause menu.");
+                push(OPT_PAD_CANCEL,      OPT_KIND_PAD_KEY, "Cancel / Back",     "Cancel or step back in menus.");
+
                 push(OPT_RESET_PAD_BINDS, OPT_KIND_ACTION,  "Reset to Defaults", "Restore all Controller bindings to their defaults.");
             }
         } else {
             push(OPT_HDR_INPUT,      OPT_KIND_HEADER,  "INPUT",             "");
             push(OPT_CONTROL_SCHEME, OPT_KIND_ENUM,    "Control Scheme",    "Select Keyboard & Mouse, Xbox Controller, or PlayStation Controller layout.");
+            push(OPT_MODERN_CONTROLS, OPT_KIND_ENUM,   "Modern Controls",   "On: mouse look, WASD strafe, rebindable keys and buttons, modern stick layout and the over-the-shoulder camera. Off: Silent Hill 4's original controls.");
             push(OPT_BUTTON_PROMPTS, OPT_KIND_ENUM,    "Button Prompts",    "Choose Auto live device detection or force Keyboard, Xbox, or PlayStation icons.");
             push(OPT_HDR_CAMERA,     OPT_KIND_HEADER,  "CAMERA & AIM",      "");
             push(OPT_CAM_MODE,       OPT_KIND_ENUM,    "Camera Mode",       "Over-the-Shoulder: modern mouse/stick camera in third-person areas. Original: SH4's fixed angles.");
@@ -1054,7 +1058,8 @@ static const char *sh4_locked_reason(OptId id) {
     case OPT_AIM_CROSSHAIR:
         return "Silent Hill 4 aims at the nearest enemy automatically, so there is no free-aim reticle to show.";
     case OPT_EDIT_KEYBINDS:
-        return "Coming soon: for now SH4 uses its own original key and button layout.";
+        if (!g_sh3_config.sh4_modern_mkb) return "Turn on Modern Controls to rebind (Classic uses Silent Hill 4's own layout).";
+        return nullptr;
     case OPT_LANGUAGE:
         return "Change it in Original Game Options (Option 3): Silent Hill 4 has to reload its text for a new language.";
     default:
@@ -1220,6 +1225,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%s", kPrompts[bp]);
         break;
     }
+    case OPT_MODERN_CONTROLS: snprintf(buf, cap, "%s", g_sh3_config.sh4_modern_mkb ? "On" : "Off"); break;
     case OPT_CAM_MODE:       snprintf(buf, cap, "%s", g_sh3_config.camera_mode == CAM_OTS ? "Over-the-Shoulder" : "Original"); break;
     case OPT_MOUSE_SENS: {
         float v = clamp_f(g_sh3_config.mouse_sensitivity, 0.2f, 3.0f);
@@ -1651,6 +1657,10 @@ static void step_opt_row(OptId id, int delta) {
         play_opt_sfx(5u);
         sh3_save_config();
         break;
+    case OPT_MODERN_CONTROLS:
+        g_sh3_config.sh4_modern_mkb = !g_sh3_config.sh4_modern_mkb;
+        sh3_save_config();
+        break;
     case OPT_CAM_MODE:
         g_sh3_config.camera_mode = (g_sh3_config.camera_mode == CAM_OTS) ? CAM_ORIGINAL : CAM_OTS;
         play_opt_sfx(5u);
@@ -2035,16 +2045,16 @@ static void draw_controller_diagram(ImDrawList *dl, ImFont *serif, ImFont *sans,
 
     struct LiveBindItem { uint8_t btn; const char *short_lbl; };
     const LiveBindItem live_binds[11] = {
-        {g_sh3_config.pad_aim,        "Aim"},
-        {g_sh3_config.pad_fire,       "Fire / Attack"},
-        {g_sh3_config.pad_interact,   "Interact"},
+        {g_sh3_config.pad_aim,        "Ready Weapon"},
+        {g_sh3_config.pad_fire,       "Attack"},
+        {g_sh3_config.pad_interact,   "Action"},
         {g_sh3_config.pad_run,        "Run"},
-        {g_sh3_config.pad_reload,     "Reload"},
-        {g_sh3_config.pad_flashlight, "Flashlight"},
-        {g_sh3_config.pad_inventory,  "Inventory"},
+        {g_sh3_config.pad_reload,     "Evade"},
+        {g_sh3_config.pad_flashlight, "Memos"},
+        {g_sh3_config.pad_inventory,  "Items"},
         {g_sh3_config.pad_map,        "Map"},
         {g_sh3_config.pad_pause,      "Pause"},
-        {g_sh3_config.pad_free_look,  "Free Look"},
+        {g_sh3_config.pad_free_look,  "Look Behind"},
         {g_sh3_config.pad_cancel,     "Cancel"},
     };
 

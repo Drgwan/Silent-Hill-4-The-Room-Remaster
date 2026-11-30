@@ -313,7 +313,7 @@ static uint32_t map_axis(uint32_t dev, int v) {
     return static_cast<uint32_t>(lo + static_cast<int32_t>((static_cast<int64_t>(v) + 32768) * (hi - lo) / 65535));
 }
 
-static int32_t read_pad_axis(SDL_Gamepad *c, uint32_t dev, int i) {
+[[maybe_unused]] static int32_t read_pad_axis(SDL_Gamepad *c, uint32_t dev, int i) {
     static const SDL_GamepadAxis ax[4] = {
         SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY,
         SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY
@@ -353,6 +353,15 @@ static void fill_pad_state(uint32_t dev, uint32_t out, uint32_t size, bool force
     uint32_t objs = fmt ? MEM32(fmt + 20) : 0;
     static const uint32_t axis_guid[4] = {0xA36D02E0u, 0xA36D02E1u, 0xA36D02E2u, 0xA36D02E3u};
     int next[3] = {0, 0, 0};
+    // Native button / stick states, then the SH4 modern controller layout (sh4_controls.cpp).
+    uint8_t btn[12] = {};
+    int16_t axes[4] = {};
+    for (int b = 0; b < 12; b++) btn[b] = static_cast<uint8_t>(read_pad_button(c, b));
+    if (c) {
+        static const SDL_GamepadAxis kAx[4] = {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY};
+        for (int a = 0; a < 4; a++) axes[a] = SDL_GetGamepadAxis(c, kAx[a]);
+        sh4_controls_remap_pad(btn, axes);
+    }
     for (uint32_t i = 0; i < n; i++) {
         uint32_t o = objs + 16u * i;
         uint32_t guid = MEM32(o) ? MEM32(MEM32(o)) : 0;
@@ -373,8 +382,8 @@ static void fill_pad_state(uint32_t dev, uint32_t out, uint32_t size, bool force
         }
         if (ofs + 4 > size && kind != 1) continue;
         if (ofs >= size) continue;
-        if (kind == 0) MEM32(out + ofs) = (inst < 4) ? static_cast<uint32_t>(read_pad_axis(c, dev, inst)) : map_axis(dev, 0);
-        else if (kind == 1) *static_cast<uint8_t *>(GPTR(out + ofs)) = read_pad_button(c, inst) ? 0x80u : 0u;
+        if (kind == 0) MEM32(out + ofs) = (inst < 4 && c) ? static_cast<uint32_t>(map_axis(dev, axes[inst])) : map_axis(dev, 0);
+        else if (kind == 1) *static_cast<uint8_t *>(GPTR(out + ofs)) = (inst >= 0 && inst < 12 && btn[inst]) ? 0x80u : 0u;
         else MEM32(out + ofs) = (inst == 0) ? read_pad_pov(c) : 0xFFFFFFFFu;
     }
 }

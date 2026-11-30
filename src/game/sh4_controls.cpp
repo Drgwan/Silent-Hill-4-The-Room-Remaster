@@ -128,6 +128,14 @@ void sh4_controls_frame(void) {
     float k = kRadPerCount * std::clamp(g_sh3_config.mouse_sensitivity, 0.1f, 5.0f);
     float yaw = dx * k;
     float pitch = dy * k * (g_sh3_config.invert_y ? -1.0f : 1.0f);
+    if (sh4_first_person()) {   // controller: right stick turns / looks in first person
+        float rsx = 0.0f, rsy = 0.0f;
+        dinput_get_right_stick(&rsx, &rsy);
+        float frame_dt = 1.0f / static_cast<float>(std::max<uint32_t>(static_cast<uint32_t>(MEM32(0x005D5248u)), 1u));
+        float c_sens = std::clamp(g_sh3_config.controller_sensitivity, 0.1f, 5.0f);
+        yaw += rsx * 2.6f * c_sens * frame_dt;
+        pitch += rsy * 1.8f * c_sens * frame_dt * (g_sh3_config.invert_y ? -1.0f : 1.0f);
+    }
     if (sh4_first_person()) {
         s_yaw = std::clamp(s_yaw + yaw, -1.5f, 1.5f);  // applied in the next turn step
         s_fp_pitch = std::clamp(s_fp_pitch - pitch, -1.0f, 1.0f);   // mouse up = look up (+pitch)
@@ -149,36 +157,183 @@ static uint8_t s_tap_dik = 0;
 static int s_tap_frame = -100;
 void sh4_ui_tap_key(uint8_t dik) { s_tap_dik = dik; s_tap_frame = rt_frame; }
 
+// SH4's own keyboard actions (input.ini KB_*; defaults = the shipped input.ini). The remaster's
+// bindings (Options > Controls > Edit Keybindings) are translated to these keys during gameplay.
+struct Sh4Targets {
+    uint8_t fwd = 0x11, back = 0x1F, sl = 0x10, sr = 0x12, tl = 0x1E, tr = 0x20, action = 0x39, pose = 0x30,
+            run = 0x2A, evade = 0x3A, item = 0x9D, map = 0x32, rear = 0x0F, scrap = 0x16;
+};
+static Sh4Targets s_tg;
+static void load_sh4_targets(void) {
+    static bool loaded = false;
+    if (loaded) return;
+    loaded = true;
+    FILE *f = fopen("input.ini", "r");
+    if (!f) return;
+    char line[128];
+    struct { const char *name; uint8_t *dst; } map[] = {
+        {"KB_MoveForward", &s_tg.fwd}, {"KB_MoveBackward", &s_tg.back}, {"KB_MoveLeft", &s_tg.sl},
+        {"KB_MoveRight", &s_tg.sr}, {"KB_TurnLeft", &s_tg.tl}, {"KB_TurnRight", &s_tg.tr}, {"KB_Action", &s_tg.action},
+        {"KB_Pose", &s_tg.pose}, {"KB_Run", &s_tg.run}, {"KB_Evade", &s_tg.evade}, {"KB_Item", &s_tg.item},
+        {"KB_Map", &s_tg.map}, {"KB_RearCamera", &s_tg.rear}, {"KB_ScrapBook", &s_tg.scrap},
+    };
+    while (fgets(line, sizeof(line), f)) {
+        for (auto &m : map) {
+            size_t n = strlen(m.name);
+            unsigned v = 0;
+            if (strncmp(line, m.name, n) == 0 && line[n] == '=' && sscanf(line + n + 1, "%x", &v) == 1 && v > 0u && v < 0xF0u)
+                *m.dst = static_cast<uint8_t>(v);
+        }
+    }
+    fclose(f);
+}
+
 void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
     if (s_tap_dik && rt_frame - s_tap_frame <= 2) {
         if (rt_frame - s_tap_frame >= 1 && s_tap_dik < size) k[s_tap_dik] = 0x80u;
     } else {
         s_tap_dik = 0;
     }
+    if (getenv("SH4_LOG_CTRL")) {
+        static int last = -1000;
+        bool any = false;
+        for (uint32_t i = 0; i < std::min<uint32_t>(size, 0xEEu); i++) any |= (k[i] & 0x80u) != 0u;
+        if (any && rt_frame - last >= 15) {
+            last = rt_frame;
+            rt_log("SH4KB f=%d mkb=%d size=%u active=%d state=%u fd5aa0=%u menus=%d binds L=%02X R=%02X TL=%02X",
+                   rt_frame, sh4_modern_mkb() ? 1 : 0, size, sh4_player_control_active() ? 1 : 0, MEM32(kStateTop),
+                   MEM32(0x00FD5AA0u), menus_open() ? 1 : 0, g_sh3_config.key_left, g_sh3_config.key_right,
+                   g_sh3_config.key_free_look);
+        }
+    }
     if (!sh4_modern_mkb() || size < 0xD1u || !sh4_player_control_active()) { s_kb_move = s_pose_held = false; return; }
-    uint8_t a = k[0x1E], d = k[0x20], q = k[0x10], e = k[0x12], w = k[0x11], sk = k[0x1F];
+    load_sh4_targets();
+    const Sh4Targets &t = s_tg;
+    uint8_t phys[256];
+    memset(phys, 0, sizeof(phys));
+    memcpy(phys, k, std::min<uint32_t>(size, 256u));
+    float mx = 0.0f, my = 0.0f;
+    SDL_MouseButtonFlags mb = (rt_is_mouse_captured() && rt_window_focused()) ? SDL_GetMouseState(&mx, &my) : 0u;
+    auto down = [&](uint8_t code) -> bool {
+        switch (code) {
+        case kBindMouseLMB: return (mb & SDL_BUTTON_LMASK) != 0u;
+        case kBindMouseRMB: return (mb & SDL_BUTTON_RMASK) != 0u;
+        case kBindMouseMMB: return (mb & SDL_BUTTON_MMASK) != 0u;
+        case kBindMouseX1:  return (mb & SDL_BUTTON_X1MASK) != 0u;
+        case kBindMouseX2:  return (mb & SDL_BUTTON_X2MASK) != 0u;
+        default:            return code < 256u && (phys[code] & 0x80u) != 0u;
+        }
+    };
+    const auto &cfg = g_sh3_config;
+    // The player's bindings alone decide SH4's gameplay keys: clear every bound key and every SH4 target.
+    const uint8_t bound[15] = {cfg.key_forward, cfg.key_backward, cfg.key_left, cfg.key_right, cfg.key_free_look,
+                               cfg.key_reload, cfg.key_fire, cfg.key_interact, cfg.key_aim, cfg.key_run,
+                               cfg.key_flashlight, cfg.key_inventory, cfg.key_map, cfg.key_quicksave, cfg.key_quickload};
+    const uint8_t targets[14] = {t.fwd, t.back, t.sl, t.sr, t.tl, t.tr, t.action, t.pose, t.run, t.evade, t.item, t.map, t.rear, t.scrap};
+    for (uint8_t b : bound) if (b < size) k[b] = 0u;
+    for (uint8_t g : targets) if (g < size) k[g] = 0u;
+    auto set = [&](uint8_t target, bool on) { if (on && target < size) k[target] = 0x80u; };
+
+    bool f = down(cfg.key_forward), bk = down(cfg.key_backward), l = down(cfg.key_left), r = down(cfg.key_right);
     if (sh4_ots_active()) {
-        // Over-the-shoulder: WASD move relative to the camera (SH3:DE style). SH4 gets "forward" and
-        // the heading is set to camera yaw + input angle after 0x0052EEA0.
-        float fx = ((w & 0x80u) ? 1.0f : 0.0f) - ((sk & 0x80u) ? 1.0f : 0.0f);
-        float sx = ((d & 0x80u) ? 1.0f : 0.0f) - ((a & 0x80u) ? 1.0f : 0.0f);
+        // Over-the-shoulder: move relative to the camera (SH3:DE style). SH4 gets "forward" and the
+        // heading is set to camera yaw + input angle after 0x0052F260. Turning is the mouse / camera.
+        float fx = (f ? 1.0f : 0.0f) - (bk ? 1.0f : 0.0f);
+        float sx = (r ? 1.0f : 0.0f) - (l ? 1.0f : 0.0f);
         s_kb_move = (fx != 0.0f || sx != 0.0f);
         s_kb_move_angle = s_kb_move ? atan2f(sx, fx) : 0.0f;
-        k[0x11] = s_kb_move ? 0x80u : 0u;
-        k[0x1F] = k[0x1E] = k[0x20] = k[0x10] = k[0x12] = 0u;
+        set(t.fwd, s_kb_move);
     } else {
-        // Physical A/D strafe, Q/E turn (SH4: Q/E strafe, A/D turn).
         s_kb_move = false;
-        k[0x10] = a; k[0x12] = d; k[0x1E] = q; k[0x20] = e;
+        set(t.fwd, f); set(t.back, bk); set(t.sl, l); set(t.sr, r);
+        set(t.tl, down(cfg.key_free_look)); set(t.tr, down(cfg.key_reload));
     }
-    float mx = 0.0f, my = 0.0f;
-    bool lmb = false, rmb = false;
-    SDL_MouseButtonFlags mb = (rt_is_mouse_captured() && rt_window_focused()) ? SDL_GetMouseState(&mx, &my) : 0u;
-    lmb = (mb & SDL_BUTTON_LMASK) != 0u;
-    rmb = (mb & SDL_BUTTON_RMASK) != 0u;
-    if (lmb) k[0x39] = 0x80u;   // Action / attack
-    if (rmb) k[0x30] = 0x80u;   // ready weapon (Pose)
-    s_pose_held = (k[0x30] & 0x80u) != 0u;
+    set(t.action, down(cfg.key_fire) || down(cfg.key_interact));
+    set(t.pose, down(cfg.key_aim));
+    set(t.run, down(cfg.key_run));
+    set(t.evade, down(cfg.key_flashlight));
+    set(t.item, down(cfg.key_inventory));
+    set(t.map, down(cfg.key_map));
+    set(t.rear, down(cfg.key_quicksave));
+    set(t.scrap, down(cfg.key_quickload));
+    s_pose_held = (k[t.pose] & 0x80u) != 0u;
+}
+
+
+// ---- Modern controller layout ----------------------------------------------------------------
+// SH4 reads the pad as DirectInput buttons 0..11 (our order: X/Square, A/Cross, B/Circle, Y/Triangle,
+// LB, RB, LT, RT, Back, Start, L3, R3); input.ini Pad_* = 0x3n80 assigns button n to each action.
+// With Modern Controls the player's controller bindings (Options > Controls) decide which physical
+// button presses each SH4 action, and in first person the sticks work like a modern shooter: left
+// stick moves and strafes, right stick turns and looks (sensitivity = Controller Sensitivity).
+struct Sh4PadTargets {
+    int action = 0, cancel = 1, run = 1, item = 2, scrap = 3, sl = 4, sr = 5, rear = 6, pose = 7, info = 8,
+        pause = 9, evade = 10, map = 11;
+};
+static Sh4PadTargets s_pt;
+static bool s_run_toggle = false;
+static void load_pad_targets(void) {
+    static bool loaded = false;
+    if (loaded) return;
+    loaded = true;
+    FILE *f = fopen("input.ini", "r");
+    if (!f) return;
+    struct { const char *name; int *dst; } map[] = {
+        {"Pad_Action", &s_pt.action}, {"Pad_Cancel", &s_pt.cancel}, {"Pad_Run", &s_pt.run}, {"Pad_Item", &s_pt.item},
+        {"Pad_ScrapBook", &s_pt.scrap}, {"Pad_MoveLeft", &s_pt.sl}, {"Pad_MoveRight", &s_pt.sr},
+        {"Pad_RearCamera", &s_pt.rear}, {"Pad_Pose", &s_pt.pose}, {"Pad_Iteminfo", &s_pt.info},
+        {"Pad_Pause", &s_pt.pause}, {"Pad_Evade", &s_pt.evade}, {"Pad_Map", &s_pt.map},
+    };
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        for (auto &m : map) {
+            size_t n = strlen(m.name);
+            unsigned v = 0;
+            if (strncmp(line, m.name, n) == 0 && line[n] == '=' && sscanf(line + n + 1, "%x", &v) == 1)
+                *m.dst = ((v & 0xF0FFu) == 0x3080u && ((v >> 8) & 0xFu) < 12u) ? static_cast<int>((v >> 8) & 0xFu) : -1;
+        }
+    }
+    fclose(f);
+}
+
+bool dinput_pad_bind_down(uint8_t pad_btn);
+
+// btn[12]: native button states (in/out). axes[4]: raw SDL stick values LX, LY, RX, RY (in/out).
+void sh4_controls_remap_pad(uint8_t *btn, int16_t *axes) {
+    if (!sh4_modern_mkb()) return;
+    load_pad_targets();
+    const auto &cfg = g_sh3_config;
+    const bool gameplay = sh4_player_control_active();
+    for (int i = 0; i < 12; i++) btn[i] = 0u;
+    auto set = [&](int target, bool on) { if (on && target >= 0 && target < 12) btn[target] = 1u; };
+    auto down = [&](uint8_t b) { return dinput_pad_bind_down(b); };
+    set(s_pt.action, down(cfg.pad_interact) || down(cfg.pad_fire));
+    set(s_pt.cancel, down(cfg.pad_cancel));
+    set(s_pt.pose, down(cfg.pad_aim));
+    set(s_pt.evade, down(cfg.pad_reload));
+    set(s_pt.scrap, down(cfg.pad_flashlight));
+    set(s_pt.item, down(cfg.pad_inventory));
+    set(s_pt.map, down(cfg.pad_map));
+    set(s_pt.pause, down(cfg.pad_pause));
+    set(s_pt.rear, down(cfg.pad_free_look));
+    set(s_pt.info, down(PAD_LB) && !gameplay);   // Item info inside the item screen
+    // Run: click the Run button to toggle running; stops when the stick is released.
+    static bool prev_run = false;
+    bool run_btn = down(cfg.pad_run);
+    float lx = static_cast<float>(axes[0]) / 32767.0f, ly = static_cast<float>(axes[1]) / 32767.0f;
+    bool moving = (lx * lx + ly * ly) > 0.06f;
+    if (run_btn && !prev_run) s_run_toggle = !s_run_toggle;
+    prev_run = run_btn;
+    if (!gameplay || !moving) s_run_toggle = s_run_toggle && gameplay && run_btn;
+    if (gameplay) set(s_pt.run, s_run_toggle);
+    if (gameplay && sh4_first_person()) {
+        // Left stick X strafes (SH4 strafes digitally), right stick turns/looks (sh4_controls_frame).
+        set(s_pt.sl, lx < -0.45f);
+        set(s_pt.sr, lx > 0.45f);
+        axes[0] = 0;
+        axes[2] = 0;
+        axes[3] = 0;
+    }
 }
 
 // ---- Over-the-shoulder camera (third-person areas) -----------------------------------------
