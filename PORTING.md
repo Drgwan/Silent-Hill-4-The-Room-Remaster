@@ -72,6 +72,18 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   letters, right-to-left. `scripts/install_arabic.ps1` downloads their official archive into that folder.
   Removed SH3:DE leftovers that wrote SH3 addresses into SH4 memory (`0x00BCC098..A0` gamma,
   `0x00BCC1AA`, the boot-time SH3 option push).
+- **HD texture replacement (`d3d12_texreplace.cpp`).** When the top mip of a 2D texture is uploaded
+  (`upload_subresource`), its rows are hashed (FNV-1a 64 over the converted/BC rows + size + D3D format) into
+  `DxRes::tex_hash`. If `<game>\remaster\textures\<id>.png` exists it is loaded once (WIC -> RGBA8 texture)
+  and drawn instead (`DxRes::hd_srv`, used by `prepare_draw`); UVs are normalised, so any resolution works.
+  `SH4_TEX_DUMP=1` writes every texture >= 64x64 to `remaster\texture_dump\<id>.png` (BC1/2/3 decoded).
+  Verified: a 1024x1024 replacement for the memo background (`5d8962f8856ddc5c`) shows in game.
+  Screen textures found so far: memo screen background `5d8962f8856ddc5c` (one 512x512 image stretched to the
+  screen); map: per-area floor-plan sheet (Subway: `70a0be44ba4f5fc1`, white + lines, tinted paper-coloured when
+  drawn), symbols `a90f15ed9836b883`, font `f80bc0feaddf646c`, film grain `85e7a89a215b2c8c` (post effect).
+  The map is drawn once into a render target and re-presented, so there are no draws while it is open.
+  Dev: `SH4_TEX_LOG=1` logs uploads; `SH4_DRAWTEX_AT=0` logs the textures of every draw for 90 frames after
+  the Map key (M) is pressed.
 - **HD boot warning.** Boot splash `0x00518E30` (wrapped): slide `0x0108FA90` (0 Konami, 1 KCET, 2 warning), sub-states
   1 fade-in / 2 hold / 3 fade-out, fade `0x0108F990` (0..128). Slide 2 is drawn as `assets/warning_bg.png` + the
   warning text (SH3:DE disclaimer style) under SH4's own fade; skipping still works natively.

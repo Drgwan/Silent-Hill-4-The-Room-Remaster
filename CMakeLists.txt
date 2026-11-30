@@ -68,6 +68,7 @@ set(SH3_APP_SOURCES
     src/audio/dsound8_sdl3.cpp
     src/d3d12/d3d12_device.cpp
     src/d3d12/d3d12_resources.cpp
+    src/d3d12/d3d12_texreplace.cpp
     src/d3d12/d3d12_shader.cpp
     src/d3d12/d3d12_draw.cpp
     src/d3d12/d3d12_upscaler.cpp

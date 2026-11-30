@@ -65,6 +65,7 @@
 * **Controllers:** plug-and-play Xbox, PlayStation and KB/M with live button prompts (fixes the dead triggers / right stick of the original PC port).
 * **PC Port Fixes:** restored hauntings, proper widescreen menus, 30 FPS+ cutscenes, crash fixes.
 * **Languages:** English, French, German, Italian and Spanish from Options, plus **Arabic** (community translation, see below) — loaded from its own folder, so the game's files stay untouched.
+* **HD Texture Packs:** put PNGs in `Silent Hill 4\remaster\textures\` named after a texture's id and the game draws them instead (any resolution, originals untouched). Find ids with the dev dump (`SH4_TEX_DUMP=1` writes every texture to `remaster\texture_dump\`).
 * **Config File:** settings save automatically to an `.ini` inside your game folder.
 
 ### Arabic / العربية

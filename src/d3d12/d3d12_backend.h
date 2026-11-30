@@ -130,6 +130,9 @@ struct DxRes {
     D3D12_GPU_VIRTUAL_ADDRESS upload_gpu_va = 0;
     uint32_t upload_gen = 0;
     uint32_t dirty_gen = 1;
+
+    uint64_t tex_hash = 0;   // HD texture replacement id of the top mip (d3d12_texreplace.cpp)
+    int hd_srv = -1;         // replacement SRV slot, -1 = draw the game's own texture
 };
 
 struct D3d8Light {
@@ -423,6 +426,8 @@ void dx_free_rtv_slot(int slot);
 int dx_alloc_dsv_slot(void);
 void dx_free_dsv_slot(int slot);
 int dx_alloc_srv_cpu_slot(void);
+void texrep_on_upload(DxRes *t, DXGI_FORMAT f, const uint8_t *rows, uint32_t row_pitch, uint32_t nrows,
+                      uint32_t row_bytes, uint32_t w, uint32_t h, uint32_t d3d_fmt);
 void dx_free_srv_cpu_slot(int slot);
 D3D12_CPU_DESCRIPTOR_HANDLE dx_rtv_cpu(int slot);
 D3D12_CPU_DESCRIPTOR_HANDLE dx_dsv_cpu(int slot);

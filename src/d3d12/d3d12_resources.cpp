@@ -469,6 +469,15 @@ static void upload_subresource(DxRes *t, DxRes *s) {
             convert_row_to_dxgi(s->fmt, src + y * s->pitch, cpu + y * fp.Footprint.RowPitch, s->w, pal, pal_opaque);
         }
     }
+    if (getenv("SH4_TEX_LOG") && s->level == 0)
+        rt_log("TEXUP kind=%d %ux%u fmt=%u rt=%d levels=%u pool=%u usage=%X", t->kind, s->w, s->h, s->fmt, t->is_rt ? 1 : 0,
+               t->levels, t->pool, t->usage);
+    if (t->kind == RES_TEXTURE && s->level == 0 && s->face == 0 && !t->is_rt) {
+        bool blk = fi->block && t->dxgi_fmt == fi->dxgi;
+        uint32_t rows = blk ? std::min<UINT>(nrows, (s->h + 3u) / 4u) : s->h;
+        uint32_t rbytes = blk ? std::min<UINT>(static_cast<UINT>(row_sz), s->pitch) : s->w * 4u;
+        texrep_on_upload(t, t->dxgi_fmt, cpu, fp.Footprint.RowPitch, rows, rbytes, s->w, s->h, s->fmt);
+    }
 
     dx_transition(t->gpu_res, &t->cur_state, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst_loc{};

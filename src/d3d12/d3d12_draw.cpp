@@ -1,3 +1,5 @@
+#include <SDL3/SDL.h>
+bool dinput_key_down(int sdl_scancode);
 #include "d3d12_backend.h"
 #include "d3d12_upscaler.h"
 #include "d3d12_raytracing.h"
@@ -250,6 +252,18 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
         rhw, g_dev->vs, present, elems, num_elems, map_topology_type(prim_type), rtv_fmt, dsv_fmt,
         g_dx.mvec_rt_bound, mv_info, &cbv_va);
 
+    {   // dev: SH4_DRAWTEX_AT=<seconds> logs the texture id/size of every draw in one frame after that time
+        static const double log_at = getenv("SH4_DRAWTEX_AT") ? atof(getenv("SH4_DRAWTEX_AT")) : -1.0;
+        static int log_frame = -1;
+        if (log_at >= 0.0 && log_frame < 0 && dinput_key_down(SDL_SCANCODE_M)) {   // dev: from the Map key
+            log_frame = rt_frame + 1;
+            rt_log("DRAWTEX trigger at frame %d", log_frame);
+        }
+        if (log_frame >= 0 && rt_frame >= log_frame && rt_frame < log_frame + 90 && bound_tex[0])
+            rt_log("DRAWTEX f=%d rhw=%d tex=%016llx %ux%u fmt=%u", rt_frame, rhw ? 1 : 0,
+                   static_cast<unsigned long long>(bound_tex[0]->tex_hash), bound_tex[0]->w, bound_tex[0]->h,
+                   bound_tex[0]->fmt);
+    }
     uint32_t srv_base = dx_alloc_frame_srv_block(16);
     for (int s = 0; s < 8; s++) {
         int cpu_2d = g_dx.dummy_2d_srv;
@@ -260,7 +274,7 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
             cpu_2d = tex1_srv_override;
         } else if (bound_tex[s] && bound_tex[s]->srv_cpu_slot >= 0) {
             if (bound_tex[s]->kind == RES_CUBE) cpu_cube = bound_tex[s]->srv_cpu_slot;
-            else cpu_2d = bound_tex[s]->srv_cpu_slot;
+            else cpu_2d = bound_tex[s]->hd_srv >= 0 ? bound_tex[s]->hd_srv : bound_tex[s]->srv_cpu_slot;
         }
         g_dx.device->CopyDescriptorsSimple(1, dx_srv_gpu_cpu(srv_base + s), dx_srv_cpu(cpu_2d), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         g_dx.device->CopyDescriptorsSimple(1, dx_srv_gpu_cpu(srv_base + 8 + s), dx_srv_cpu(cpu_cube), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
