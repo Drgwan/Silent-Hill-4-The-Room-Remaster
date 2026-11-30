@@ -219,6 +219,25 @@ extern "C" void sub_00407480(void) {
         sh4_controls_analog_words(reinterpret_cast<int16_t *>(GPTR(a0)), reinterpret_cast<int16_t *>(GPTR(a1)),
                                   reinterpret_cast<int16_t *>(GPTR(a2)), reinterpret_cast<int16_t *>(GPTR(a3)));
 }
+// Skip Intro: the boot state 0x0042CCD0 shows the logos (next state 1) unless 0x00FD5A64 says they
+// already played, then goes to the title (state 3). The logo sequence also applied the saved gamma
+// (0x005212E0(config +0x1C)); with the logos skipped that happens when the title first appears.
+static bool s_intro_skipped = false;
+extern "C" void sub_0042CCD0_gen(void);
+extern "C" void sub_0042CCD0(void) {
+    if (g_sh3_config.sh4_skip_intro && MEM32(0x00FD5A64u) == 0u) {
+        MEM32(0x00FD5A64u) = 1u;
+        s_intro_skipped = true;
+        rt_log("SH4: Skip Intro - booting to the title");
+    }
+    sub_0042CCD0_gen();
+}
+static void sh4_title_apply_gamma_once(void) {
+    if (!s_intro_skipped) return;
+    s_intro_skipped = false;
+    uint32_t gamma = MEM32(0x01091AECu);
+    guest_call(0x005212E0u, 1, &gamma, 0);
+}
 extern "C" void sub_00526BE0_gen(void);
 extern "C" void sub_00526BE0(void) {   // SH4's own options screen tick
     s_sh4_opt_menu_frame = rt_frame;
@@ -500,7 +519,9 @@ static uint32_t child_substate(void) {
     return d + 1u < 15u ? MEM32(kStateStack + (d + 1u) * 4u) : 0u;
 }
 
+static void sh4_title_apply_gamma_once(void);
 extern "C" void sub_0052A760(void) {
+    sh4_title_apply_gamma_once();
     float fade = MEMF(kTitleFade) / 128.0f;
     if (!(fade >= 0.0f)) fade = 0.0f;
     uint32_t sub = child_substate();

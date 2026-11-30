@@ -25,6 +25,7 @@ HOOKED_FUNCS = [
     "sub_004F4870",  # cutscene border sprites (Cutscene Borders option)
     "sub_0056E010",  # sound init (Stereo fix)
     "sub_00407480",  # analog stick words (proportional sticks)
+    "sub_0042CCD0",  # boot state (Skip Intro)
     "sub_00413090",  # FMV player: run (sh4_movie.cpp)
     "sub_004130A0",  # FMV player: stop
     "sub_00413110",  # FMV player: ended

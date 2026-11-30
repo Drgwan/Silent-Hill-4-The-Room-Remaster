@@ -589,6 +589,7 @@ enum OptId : int {
     OPT_SFX_VOL,
     OPT_SOUND_OUT,
     OPT_CONTROL_SCHEME,
+    OPT_SKIP_INTRO,
     OPT_CINEMA_BARS,
     OPT_MODERN_CONTROLS,
     OPT_BUTTON_PROMPTS,
@@ -996,6 +997,7 @@ static void build_opt_rows_for_tab(int tab) {
         break;
 
     case OPT_TAB_GENERAL:
+        push(OPT_SKIP_INTRO,     OPT_KIND_ENUM, "Skip Intro",           "On: the game starts at the title menu, skipping the logos and the boot screens.");
         push(OPT_SUBTITLES,     OPT_KIND_ENUM, "Subtitles",            "Silent Hill 4's subtitles for dialogue and cutscenes (same as Subtitles in the original options).");
         push(OPT_LANGUAGE,      OPT_KIND_ENUM, "Language",             "Selects the in-game text and subtitle language.");
         if (sh4_options_from_title()) {
@@ -1226,6 +1228,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%s", kPrompts[bp]);
         break;
     }
+    case OPT_SKIP_INTRO:     snprintf(buf, cap, "%s", g_sh3_config.sh4_skip_intro ? "On" : "Off"); break;
     case OPT_CINEMA_BARS:    snprintf(buf, cap, "%s", g_sh3_config.sh4_cinema_bars ? "On" : "Off"); break;
     case OPT_MODERN_CONTROLS: snprintf(buf, cap, "%s", g_sh3_config.sh4_modern_mkb ? "On" : "Off"); break;
     case OPT_CAM_MODE:       snprintf(buf, cap, "%s", g_sh3_config.camera_mode == CAM_OTS ? "Over-the-Shoulder" : "Original"); break;
@@ -1657,6 +1660,10 @@ static void step_opt_row(OptId id, int delta) {
     case OPT_BUTTON_PROMPTS:
         g_sh3_config.button_prompts = (g_sh3_config.button_prompts + delta + 4) % 4;
         play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_SKIP_INTRO:
+        g_sh3_config.sh4_skip_intro = !g_sh3_config.sh4_skip_intro;
         sh3_save_config();
         break;
     case OPT_CINEMA_BARS:
