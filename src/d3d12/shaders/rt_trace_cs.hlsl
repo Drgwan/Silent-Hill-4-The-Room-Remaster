@@ -21,6 +21,11 @@ cbuffer RtConstants : register(b0) {
     float4 gStrengths;
 };
 
+// World scale: these distances were tuned for Silent Hill 3 (about 1000 units per metre).
+// Silent Hill 4 uses about 100 units per metre (centimetres).
+static const float kWS = 0.1;
+
+
 RaytracingAccelerationStructure gScene : register(t0);
 Texture2D<float4> gSceneColor : register(t1);
 Texture2D<float> gSceneDepth : register(t2);
@@ -104,6 +109,7 @@ float3 offset_ray(float3 p, float3 n) {
 }
 
 float linearize_depth(float d) {
+    if ((gDimsFlags.w & 4096u) != 0u) d = 1.0 - d;   // reversed-Z (SH4): near = 1, far = 0
     float zn = max(gCamPosNear.w, 0.1);
     float zf = max(gCamUpFar.w, zn + 10.0);
     return (zn * zf) / max(zf - d * (zf - zn), 1e-4);
@@ -131,7 +137,7 @@ float3 reconstruct_world(float2 uv, float depth) {
 float compute_fog_vis(float dist) {
     float mode = gFogColorMode.w;
     if (mode < 0.5) {
-        return saturate(1.0 - smoothstep(4500.0, 18000.0, dist));
+        return saturate(1.0 - smoothstep(4500.0 * kWS, 18000.0 * kWS, dist));
     }
     if (mode > 2.5) {
         float f = (gFogParams.y - dist) / max(gFogParams.y - gFogParams.x, 1.0);
@@ -260,14 +266,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 uvC = (float2(pix) + 0.5) * invDims;
     float dC = load_depth_uv(uvC);
     uint totalTris = gMvecDims.w;
-    if (dC >= 0.99992 || dC <= 0.00001 || totalTris == 0u) {
+    bool depthRev = (gDimsFlags.w & 4096u) != 0u;
+    float dFar = depthRev ? (1.0 - dC) : dC;   // 1 = far plane / sky
+    if (dFar >= 0.99992 || dFar <= 0.00001 || totalTris == 0u) {
         gOutDirect[pix] = float4(1.0, 1.0, 0.0, 1000.0);
         gOutRadiance[pix] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
     float zC = linearize_depth(dC);
-    float zCMeters = min(zC * 0.001, 60000.0);
+    float zCMeters = min(zC * 0.001 / kWS, 60000.0);
     float3 wC = reconstruct_world(uvC, dC);
     float3 toCam = gCamPosNear.xyz - wC;
     float camDist = length(toCam);
@@ -307,7 +315,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float validN = (nLen > 1e-5) ? saturate(1.0 - (edgeDisc - 0.032) / 0.045) : 0.0;
 
     float fogVis = compute_fog_vis(camDist);
-    float worldBias = clamp(zC * 0.0022, 4.0, 22.0);
+    float worldBias = clamp(zC * 0.0022, 4.0 * kWS, 22.0 * kWS);
     float3 rayOrg = offset_ray(wC, N) + N * worldBias;
 
     uint seed = pcg_hash(tid.x * 1973u + tid.y * 9277u + gDimsFlags.z * 26699u + 1337u);
@@ -353,8 +361,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     float aoVis = 1.0;
     if (doAO && fogVis > 0.02 && validN > 0.05) {
-        float aoRad = 420.0;
-        float minHit = max(5.0, worldBias * 0.55);
+        float aoRad = 420.0 * kWS;
+        float minHit = max(5.0 * kWS, worldBias * 0.55);
         float occ = 0.0;
         const int kAoSamples = 2;
         for (int s = 0; s < kAoSamples; s++) {
@@ -376,7 +384,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float floorMask = smoothstep(0.80, 0.94, dot(N, worldUp)) * fogVis * validN;
 
     if (doRefl && floorMask > 0.02) {
-        float wetNoise = fbm2(wC.xz * 0.00115);
+        float wetNoise = fbm2(wC.xz * (0.00115 / kWS));
         float wetness = smoothstep(0.36, 0.74, wetNoise);
         float rough = lerp(0.18, 0.035, wetness);
         float3 R = reflect(-V, N);
@@ -388,7 +396,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if (dot(rDir, N) > 0.02) {
             float ht;
             uint mid;
-            if (trace_closest(rayOrg, rDir, max(8.0, worldBias * 0.8), 11000.0, 0x03u, ht, mid)) {
+            if (trace_closest(rayOrg, rDir, max(8.0 * kWS, worldBias * 0.8), 11000.0 * kWS, 0x03u, ht, mid)) {
                 uint clampedIdx = min(mid, totalTris - 1u);
                 RtTriMeta m = gTriMeta[clampedIdx];
                 float3 hPos = rayOrg + rDir * ht;
@@ -399,7 +407,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 hitRad = lerp(gFogColorMode.rgb * 0.12, hitRad, hitFog);
                 float ndv = saturate(dot(N, V));
                 float fresnel = lerp(0.035, 0.72, pow(1.0 - ndv, 5.0));
-                float distFade = saturate(1.0 - ht / 10000.0);
+                float distFade = saturate(1.0 - ht / (10000.0 * kWS));
                 radOut = hitRad;
                 radWeight = saturate(fresnel * floorMask * (0.22 + 0.78 * wetness) * distFade);
             }
@@ -417,7 +425,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 float3 bDir = sample_cosine_hemi(curN, rand01(seed), rand01(seed));
                 float ht;
                 uint mid;
-                if (!trace_closest(curOrg, bDir, 10.0, 8500.0, 0x03u, ht, mid)) break;
+                if (!trace_closest(curOrg, bDir, 10.0 * kWS, 8500.0 * kWS, 0x03u, ht, mid)) break;
                 uint clampedIdx = min(mid, totalTris - 1u);
                 RtTriMeta m = gTriMeta[clampedIdx];
                 float3 hPos = curOrg + bDir * ht;
@@ -427,7 +435,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 float bFog = compute_fog_vis(ht);
                 giAccum += throughput * directHit * bFog;
                 throughput *= saturate(m.albedoEmissive.rgb) * 0.62;
-                curOrg = offset_ray(hPos, hN) + hN * 10.0;
+                curOrg = offset_ray(hPos, hN) + hN * (10.0 * kWS);
                 curN = hN;
             }
         }

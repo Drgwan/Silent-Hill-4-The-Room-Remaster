@@ -1053,12 +1053,12 @@ static const char *sh4_locked_reason(OptId id) {
         if (!st.reflex_supported) return "NVIDIA Reflex needs an NVIDIA GPU.";
         return nullptr;
     case OPT_RT_SHADOWS:
+        return st.dxr_supported ? "Henry carries no flashlight in Silent Hill 4, so there is no flashlight to cast ray-traced shadows."
+                                : "Ray tracing needs a DXR-capable GPU.";
     case OPT_RT_AO:
     case OPT_RT_REFLECTIONS:
     case OPT_RT_PATHTRACING:
-        return st.dxr_supported ? "Not available yet: Silent Hill 4 draws its world through vertex shaders, which the ray "
-                                  "tracer cannot capture yet. Your GPU supports DXR ray tracing."
-                                : "Ray tracing needs a DXR-capable GPU.";
+        return st.dxr_supported ? nullptr : "Ray tracing needs a DXR-capable GPU.";
     case OPT_AIM_CROSSHAIR:
         return "Silent Hill 4 aims at the nearest enemy automatically, so there is no free-aim reticle to show.";
     case OPT_EDIT_KEYBINDS:

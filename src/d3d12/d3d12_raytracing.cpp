@@ -314,6 +314,7 @@ static void ensure_inv_vp(void) {
     }
 }
 
+static uint32_t g_rt_rej[12];
 static void push_world_tri(bool is_cutout, const float a[3], const float b[3], const float c[3],
                            const float albedo[3], float emissive, float flags_f) {
     uint32_t &cnt = is_cutout ? g_rt.cutout_tri_count : g_rt.solid_tri_count;
@@ -324,13 +325,14 @@ static void push_world_tri(bool is_cutout, const float a[3], const float b[3], c
     float e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
     float l1sq = e1x*e1x + e1y*e1y + e1z*e1z;
     float l2sq = e2x*e2x + e2y*e2y + e2z*e2z;
-    if (!(l1sq <= 1.0e11f) || !(l2sq <= 1.0e11f)) return;
+    if (!(l1sq <= 1.0e11f) || !(l2sq <= 1.0e11f)) { g_rt_rej[11]++; return; }
 
     float nx = e1y * e2z - e1z * e2y;
     float ny = e1z * e2x - e1x * e2z;
     float nz = e1x * e2y - e1y * e2x;
     float nl2 = nx*nx + ny*ny + nz*nz;
-    if (!(nl2 >= 1e-6f)) return;
+    if (!(nl2 >= 1e-6f)) { g_rt_rej[11]++; return; }
+    g_rt_rej[0] += 0x10000u;   // pushed (upper half)
     float inl = 1.0f / sqrtf(nl2);
     nx *= inl; ny *= inl; nz *= inl;
 
@@ -708,15 +710,18 @@ void dx_rt_record_draw(uint32_t prim_type, uint32_t prim_count, bool indexed,
                        const void *idx_data, bool idx32, uint32_t start_v_or_i, int32_t base_vertex,
                        const uint8_t *vtx_streams[16], const uint32_t strides[16], const uint32_t vtx_sizes[16],
                        int rhw, uint32_t vs_handle) {
-    if (!dx_rt_is_active() || rhw || prim_type < 4u || prim_count == 0u) return;
-    if (!g_dev || g_dx.in_portrait_render || !g_dx.temporal.cur_cam_valid || !dx_is_scene_3d_eligible()) return;
+    if (!dx_rt_is_active() || prim_type < 4u || prim_count == 0u) return;
+    if (rhw) { g_rt_rej[0]++; return; }
+    if (!g_dev || g_dx.in_portrait_render || !g_dx.temporal.cur_cam_valid) { g_rt_rej[1]++; return; }
+    if (!dx_is_scene_3d_eligible()) { g_rt_rej[2]++; return; }
 
     uint32_t *rs = g_dev->rs;
-    if ((rs[168] & 0xFu) == 0u) return;
+    if ((rs[168] & 0xFu) == 0u) { g_rt_rej[3]++; return; }
     bool zenable = (rs[7] != 0u);
     bool zwrite  = (rs[14] != 0u);
     bool blend   = (rs[27] != 0u);
-    if (!zenable || !zwrite || blend) return;
+    if (!zenable || !zwrite || blend) { g_rt_rej[4]++; return; }
+    g_rt_rej[5]++;
 
     bool alphatest = (rs[15] != 0u && rs[25] != 8u && (rs[24] & 0xFFu) > 0u);
     bool is_cutout = alphatest;
@@ -731,10 +736,10 @@ void dx_rt_record_draw(uint32_t prim_type, uint32_t prim_count, bool indexed,
     uint16_t pos_in_mask = 0u;
     if (!is_vs_func) {
         if (!vtx_streams[0] || strides[0] < 12u || vtx_sizes[0] < 12u) return;
-        if (!proj_matches_main_cam(g_dev->proj)) return;
+        if (!proj_matches_main_cam(g_dev->proj)) { g_rt_rej[7]++; return; }
     } else {
         ensure_inv_vp();
-        if (!g_rt.inv_vp_valid) return;
+        if (!g_rt.inv_vp_valid) { g_rt_rej[6]++; return; }
         if (shader_vs_get_fast_mat4(vs_handle, &fm_stream, &fm_offset, &fm_type, &fm_cbase)) {
             if (fm_stream < 16u && vtx_streams[fm_stream] && strides[fm_stream] >= fm_offset + (fm_type == 3 ? 16u : 12u)) {
                 const float *r0 = g_dev->vsc[fm_cbase + 0u];
@@ -845,13 +850,14 @@ void dx_rt_record_draw(uint32_t prim_type, uint32_t prim_count, bool indexed,
             }
         }
         float clip[4];
-        if (!shader_eval_vs_clip_pos(vs_handle, g_dev->vsc, vtx_streams, strides, uvi, clip)) return false;
+        if (!shader_eval_vs_clip_pos(vs_handle, g_dev->vsc, vtx_streams, strides, uvi, clip)) { g_rt_rej[8]++; return false; }
         const float *I = g_rt.inv_vp;
         float wx = clip[0]*I[0] + clip[1]*I[4] + clip[2]*I[8]  + clip[3]*I[12];
         float wy = clip[0]*I[1] + clip[1]*I[5] + clip[2]*I[9]  + clip[3]*I[13];
         float wz = clip[0]*I[2] + clip[1]*I[6] + clip[2]*I[10] + clip[3]*I[14];
         float ww = clip[0]*I[3] + clip[1]*I[7] + clip[2]*I[11] + clip[3]*I[15];
-        if (!std::isfinite(ww) || fabsf(ww - 1.0f) > 0.30f) return false;
+        if (!std::isfinite(ww) || fabsf(ww - 1.0f) > 0.30f) { g_rt_rej[9]++; if (g_rt_rej[9] < 4u) rt_log("RT ww=%f clip=(%f %f %f %f)", ww, clip[0], clip[1], clip[2], clip[3]); return false; }
+        g_rt_rej[10]++;
         float iw = 1.0f / ww;
         out_w[0] = wx * iw;
         out_w[1] = wy * iw;
@@ -915,12 +921,24 @@ void dx_rt_record_draw(uint32_t prim_type, uint32_t prim_count, bool indexed,
     if ((g_rt.solid_tri_count + g_rt.cutout_tri_count) > before) g_rt.draw_count++;
 }
 
+static void rt_dbg(const char *why) {   // dev: SH4_LOG_RT=1 logs why the RT pass did not run (2/s)
+    static const bool on = getenv("SH4_LOG_RT") != nullptr;
+    static uint64_t last = 0;
+    if (!on || g_dx.frame_serial - last < 30u) return;
+    last = g_dx.frame_serial;
+    rt_log("RT skip: %s (tris %u/%u draws %u mv_draws %u cam %d) rej rhw=%u cam=%u elig=%u cw=%u z/blend=%u pass=%u invvp=%u fixedproj=%u vsfail=%u ww=%u ok=%u degen=%u serial=%llu",
+           why, g_rt.solid_tri_count, g_rt.cutout_tri_count, g_rt.draw_count, g_dx.temporal.frame_mv_draws,
+           g_dx.temporal.cur_cam_valid ? 1 : 0, g_rt_rej[0], g_rt_rej[1], g_rt_rej[2], g_rt_rej[3], g_rt_rej[4], g_rt_rej[5],
+           g_rt_rej[6], g_rt_rej[7], g_rt_rej[8], g_rt_rej[9], g_rt_rej[10], g_rt_rej[11], (unsigned long long)g_dx.frame_serial);
+    memset(g_rt_rej, 0, sizeof(g_rt_rej));
+}
+
 void dx_rt_execute_on_scene(DxRes *scene_rt) {
-    if (!dx_rt_is_active() || !scene_rt || !g_dx.device5 || !g_dx.cmd4) return;
+    if (!dx_rt_is_active() || !scene_rt || !g_dx.device5 || !g_dx.cmd4) { rt_dbg("inactive"); return; }
     if (g_rt.executed_serial == g_dx.frame_serial) return;
-    if (!dx_is_scene_3d_eligible() || g_dx.temporal.frame_mv_draws < 3u) return;
+    if (!dx_is_scene_3d_eligible() || g_dx.temporal.frame_mv_draws < 3u) { rt_dbg("not a 3D frame"); return; }
     uint32_t total_tris = g_rt.solid_tri_count + g_rt.cutout_tri_count;
-    if (total_tris < 12u || !g_dx.temporal.cur_cam_valid) return;
+    if (total_tris < 12u || !g_dx.temporal.cur_cam_valid) { rt_dbg("no geometry / camera"); return; }
 
     DxRes *owner = scene_rt->parent ? scene_rt->parent : scene_rt;
     res_ensure_gpu(owner);
@@ -930,7 +948,7 @@ void dx_rt_execute_on_scene(DxRes *scene_rt) {
     D3D12_RESOURCE_STATES *depth_state = nullptr;
     int depth_srv = -1;
     uint32_t raw_dw = 0u, raw_dh = 0u;
-    if (!get_scene_depth_for_rt(&depth_res, &depth_state, &depth_srv, &raw_dw, &raw_dh)) return;
+    if (!get_scene_depth_for_rt(&depth_res, &depth_state, &depth_srv, &raw_dw, &raw_dh)) { rt_dbg("no depth"); return; }
 
     uint32_t scene_w = owner->w;
     uint32_t scene_h = owner->h;
@@ -948,7 +966,7 @@ void dx_rt_execute_on_scene(DxRes *scene_rt) {
     if (trace_w < 64u || trace_h < 64u) return;
 
     ensure_inv_vp();
-    if (!g_rt.inv_vp_valid) return;
+    if (!g_rt.inv_vp_valid) { rt_dbg("no inverse view-projection"); return; }
 
     if (g_rt.hist_w != trace_w || g_rt.hist_h != trace_h) {
         g_rt.hist_valid = false;
@@ -1190,6 +1208,7 @@ void dx_rt_execute_on_scene(DxRes *scene_rt) {
     bool frame_gap_cut = (g_rt.last_run_serial + 1u != g_dx.frame_serial);
     if (g_dx.temporal.camera_cut || !g_rt.hist_valid || frame_gap_cut) fbits |= 16u;
     fbits |= (static_cast<uint32_t>(std::clamp(g_sh3_config.dx12_rt_debug, 0, 3)) << 8u);
+    if (g_dx.temporal.depth_reversed) fbits |= 4096u;   // shaders linearize 1 - depth
 
     bool has_mv = (g_dx.mvec_rt != nullptr && g_dx.mvec_rt_srv >= 0 &&
                    g_dx.mvec_rt_w >= 64u && g_dx.mvec_rt_h >= 64u &&
@@ -1351,5 +1370,8 @@ void dx_rt_execute_on_scene(DxRes *scene_rt) {
     g_rt.last_run_serial = g_dx.frame_serial;
     g_sh3_config.stats.dxr_active = true;
     g_sh3_config.stats.dxr_tri_count = total_tris;
+    if (getenv("SH4_LOG_RT") && (g_dx.frame_serial % 60u) == 0u)
+        rt_log("RT ran: serial=%llu tris=%u draws=%u trace=%ux%u scene=%ux%u fmt=%d flags=%08X", (unsigned long long)g_dx.frame_serial,
+               total_tris, g_rt.draw_count, trace_w, trace_h, scene_w, scene_h, (int)owner->dxgi_fmt, fbits);
     g_sh3_config.stats.dxr_draw_count = g_rt.draw_count;
 }

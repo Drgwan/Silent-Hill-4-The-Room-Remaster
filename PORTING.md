@@ -48,6 +48,14 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   wall stop, strafe, turn end angle (2.8873..2.8881) and story timing (gameplay starts at the same second).
   With VSync the rate is capped to the monitor's refresh (a fixed step per frame would otherwise slow the game).
   Not yet verified: enemies, combat (weapon charge), bosses, hauntings.
+- **Ray tracing (Graphics -> Ray Tracing: AO / Reflections / Path Tracing).** SH4 draws the world straight into the
+  backbuffer, so the inherited scene-composite hook never fires; the RT pass now also runs at present time on the
+  backbuffer before the upscaler (`d3d12_device.cpp`). Geometry capture already works for SH4's vertex shaders
+  (CPU evaluation of the VS position + inverse view-projection): Room 302 gives ~31k triangles from ~21 draws.
+  Two SH4 fixes: reversed-Z depth (flag bit 0x1000, shaders linearize `1 - d`) and world scale (`kWS = 0.1` in
+  `rt_trace_cs.hlsl`, `0.01` per unit in `rt_composite_cs.hlsl`: SH4 is ~100 units/m, SH3 ~1000). Verified with
+  `dx12_rt_debug=2` (AO view shows the room geometry correctly) and A/B frames. Flashlight Shadows stays locked
+  (no flashlight in SH4). Dev: `SH4_LOG_RT=1` logs why a frame skipped RT and per-pass triangle counts.
 - **HD boot warning.** Boot splash `0x00518E30` (wrapped): slide `0x0108FA90` (0 Konami, 1 KCET, 2 warning), sub-states
   1 fade-in / 2 hold / 3 fade-out, fade `0x0108F990` (0..128). Slide 2 is drawn as `assets/warning_bg.png` + the
   warning text (SH3:DE disclaimer style) under SH4's own fade; skipping still works natively.

@@ -746,6 +746,7 @@ static void read_ini(void) {
         if (sscanf(line, " dx12_aa_mode = %u", &a) == 1 && a <= 6) g_sh3_config.dx12_aa_mode = static_cast<int>(a);
         if (sscanf(line, " dx12_rt_shadows = %u", &a) == 1) g_sh3_config.dx12_rt_shadows = (a != 0);
         if (sscanf(line, " dx12_rt_ao = %u", &a) == 1) g_sh3_config.dx12_rt_ao = (a != 0);
+        if (sscanf(line, " dx12_rt_debug = %u", &a) == 1) g_sh3_config.dx12_rt_debug = static_cast<int>(a);   // dev view (not saved)
         if (sscanf(line, " dx12_rt_reflections = %u", &a) == 1) g_sh3_config.dx12_rt_reflections = (a != 0);
         if (sscanf(line, " dx12_rt_pathtracing = %u", &a) == 1) g_sh3_config.dx12_rt_pathtracing = (a != 0);
         if (sscanf(line, " dx12_rt_shadow_strength = %f", &fv) == 1 && fv >= 0.0f && fv <= 1.0f) g_sh3_config.dx12_rt_shadow_strength = fv;

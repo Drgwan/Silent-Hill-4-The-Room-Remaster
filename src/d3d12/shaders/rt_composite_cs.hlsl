@@ -24,10 +24,11 @@ Texture2D<float4> gDenoisedRadiance : register(t6);
 RWTexture2D<float4> gOutColor : register(u0);
 
 float linearize_depth_m(float d) {
+    if ((gDimsFlags.w & 4096u) != 0u) d = 1.0 - d;   // reversed-Z (SH4): near = 1, far = 0
     float zn = max(gCamPosNear.w, 0.1);
     float zf = max(gCamUpFar.w, zn + 10.0);
     float zmm = (zn * zf) / max(zf - d * (zf - zn), 1e-4);
-    return min(zmm * 0.001, 60000.0);
+    return min(zmm * 0.01, 60000.0);   // SH4 world units are centimetres (SH3: 0.001 for millimetres)
 }
 
 [numthreads(8, 8, 1)]

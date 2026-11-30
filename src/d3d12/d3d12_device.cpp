@@ -3035,11 +3035,20 @@ void dx_present_frame(void) {
             // usual scene-composite hook never fires. Run DLSS/DLAA/FSR here on the backbuffer, with
             // its depth and motion vectors, outputting at the size it is displayed at.
             int up_srv = -1;
+            if (getenv("SH4_LOG_RT") && (g_dx.frame_serial % 60u) == 0u)
+                rt_log("RT present: elig=%d scene=%d ser=%d mv=%d draws=%u active=%d", dx_is_scene_3d_eligible() ? 1 : 0,
+                       g_dx.scene_color_res == bb ? 1 : 0, g_dx.scene_color_serial == g_dx.frame_serial ? 1 : 0,
+                       g_dx.mvec_written_serial == g_dx.frame_serial ? 1 : 0, g_dx.temporal.frame_mv_draws, dx_rt_is_active() ? 1 : 0);
             if (!ga::kSceneRtTex && g_xbox_mem_offset && dx_is_scene_3d_eligible() &&
                 g_dx.scene_color_res == bb && g_dx.scene_color_serial == g_dx.frame_serial &&
                 g_dx.mvec_written_serial == g_dx.frame_serial && g_dx.temporal.frame_mv_draws >= 3u) {
                 uint32_t out_w = static_cast<uint32_t>(vp_w + 0.5f);
                 uint32_t out_h = static_cast<uint32_t>(vp_h + 0.5f);
+                // Ray tracing (AO / reflections) also runs here on the finished backbuffer, before upscaling.
+                if (dx_rt_is_active()) {
+                    dx_rt_execute_on_scene(bb);
+                    g_dx.cmd->SetGraphicsRootSignature(g_dx.game_rs.Get());
+                }
                 up_srv = dx_upscaler_on_scene_composite_out(bb, out_w, out_h);
                 g_dx.cmd->OMSetRenderTargets(1, &sc_rtv, FALSE, nullptr);
                 if (up_srv >= 0) {
