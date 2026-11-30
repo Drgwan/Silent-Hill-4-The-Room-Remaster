@@ -20,6 +20,20 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   the intro movie, and reaches the main menu on the D3D12 renderer. No crashes; save/registry untouched.
 - Run (dev): `build\release\sh4r.exe "D:\Silent Hill 4"`. Env: `SH3_WINDOWED=1`, `SH4_RUN_UNFOCUSED=1`
   (keep running without focus), `SH3_SHOT=<dir>` (+`SH3_SHOT_EVERY=N`) frame dumps, `SH4_TRACE=1` (huge log).
+  Also `SH3_KEYS="27:S+0.15,29:Return"` scripted keys (seconds:key+hold; the real keyboard is ignored while
+  set), `SH4_OPEN_OPTIONS=1` opens the HD options at launch, `SH4_DUMP_FRAMES=600,900` + `SH4_DUMP_DIR`
+  dump guest .data/.bss (0x5D5000-0xFDE000) for memory diffing. SH4 menus use W/S, not the arrow keys.
+- **HD options menu (SH3:DE style):** `src/game/sh4_hd_options.cpp` is the SH3:DE options screen ported
+  verbatim, with every SH3 game-memory access redirected to private storage (no SH4 memory is touched).
+  Opens from the title screen's **Options** (wrapper on the title tick `0x00528A50`; cursor `0x00655198`,
+  items `0x00655138`, item state 5 = Options) and anywhere with **F1 / Back+Start**. Live now: screen mode,
+  VSync, FXAA/SMAA, 16x AF, post-processing, gamma, master volume, control scheme, button prompts.
+  Shown as "Coming Soon" (reason in the footer): UI style, resolution, FPS, widescreen, DLSS/DLAA/FSR/Frame
+  Gen/Reflex, ray tracing, OTS camera + sensitivity, keybinds, SH4-native volumes/subtitles.
+  GENERAL → **Original Game Options** (title only) opens SH4's own options screen.
+- FMV: the DirectShow movie open (`0x00413880`) reports failure, so the game skips cutscene movies instead
+  of crashing (real FMV playback still to do).
+- Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
 
 ## Engine ↔ game addresses
 All 85 SH3 memory references in the engine (renderer, upscaler, RT, input, Win32 layer) now go through

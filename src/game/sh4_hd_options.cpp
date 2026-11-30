@@ -1,0 +1,3378 @@
+// Silent Hill 4: The Room - Remaster: HD options menu.
+//
+// Ported from Silent Hill 3: Definitive Edition's options screen
+// (reference/sh3_game/definitive_ui.cpp, GPL-3.0, heather.masonn / detachedstar / nyeowie).
+// SH3-specific game-memory hooks (native SH3 settings, SH3 sound calls) are removed;
+// rows whose feature is not wired for SH4 yet are shown locked ("Coming Soon").
+#include "definitive_ui.h"
+#include "game_config.h"
+#include "sh4_options.h"
+#include "../runtime/rt.h"
+#include "../d3d12/d3d12_upscaler.h"
+#include "../d3d12/d3d12_raytracing.h"
+#include "../d3d12/d3d12_aa.h"
+
+#include <SDL3/SDL.h>
+#include "imgui.h"
+#include <algorithm>
+#include <cmath>
+#include <cfloat>
+#include <cstring>
+#include <cstdio>
+#include <unordered_map>
+
+// ---- SH3 game-memory shim -------------------------------------------------------
+// The upstream menu read/wrote Silent Hill 3's own settings directly in SH3 RAM and
+// called SH3 functions (sound, settings setters). Those addresses mean something else
+// in SH4, so in this file every guest-memory access goes to private storage and guest
+// calls are no-ops: nothing here can touch SH4's memory. SH4-native settings get wired
+// explicitly as they are reverse engineered.
+namespace {
+uint8_t g_sh3_shadow_blob[0x100];
+std::unordered_map<uint32_t, uint64_t> &sh3_shadow_cells() {
+    static std::unordered_map<uint32_t, uint64_t> m;
+    return m;
+}
+template <typename T> inline volatile T &sh3_shadow(uint32_t va) {
+    return *reinterpret_cast<volatile T *>(&sh3_shadow_cells()[va]);  // node storage is stable
+}
+inline uint32_t sh3_no_guest_call(uint32_t, int, const uint32_t *, int) { return 0u; }
+}  // namespace
+#undef MEM8
+#undef MEM16
+#undef MEM32
+#undef MEMF
+#undef GPTR
+#define MEM8(a)  sh3_shadow<uint8_t>(static_cast<uint32_t>(a))
+#define MEM16(a) sh3_shadow<uint16_t>(static_cast<uint32_t>(a))
+#define MEM32(a) sh3_shadow<uint32_t>(static_cast<uint32_t>(a))
+#define MEMF(a)  sh3_shadow<float>(static_cast<uint32_t>(a))
+#define GPTR(a)  ((void *)&g_sh3_shadow_blob[0])
+#define guest_call sh3_no_guest_call
+
+const char *modern_dik_display_name(uint8_t dik);   // input_names.cpp
+int modern_dik_to_sdl_scancode(uint8_t dik);
+const char *modern_pad_btn_name(uint8_t pad_btn, bool is_ps);
+
+namespace {
+
+// ---- upstream definitive_ui.cpp 37-39
+struct NormRect {
+    float x0, y0, x1, y1;
+};
+
+// ---- upstream definitive_ui.cpp 103-105
+static float clamp_f(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// ---- upstream definitive_ui.cpp 107-111
+static float ease_out_cubic(float t) {
+    t = clamp_f(t, 0.0f, 1.0f);
+    float inv = 1.0f - t;
+    return 1.0f - inv * inv * inv;
+}
+
+// ---- upstream definitive_ui.cpp 113-116
+static float ease_in_out_cubic(float t) {
+    t = clamp_f(t, 0.0f, 1.0f);
+    return (t < 0.5f) ? (4.0f * t * t * t) : (1.0f - powf(-2.0f * t + 2.0f, 3.0f) * 0.5f);
+}
+
+// ---- upstream definitive_ui.cpp 335-346
+static float measure_tracked_text(ImFont *font, float font_size, float tracking, const char *text) {
+    if (!font || !text || !*text) return 0.0f;
+    float w = 0.0f;
+    int n = 0;
+    for (const char *p = text; *p; p++) {
+        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, p + 1);
+        w += csz.x;
+        n++;
+    }
+    if (n > 1) w += tracking * static_cast<float>(n - 1);
+    return w;
+}
+
+// ---- upstream definitive_ui.cpp 348-367
+static void draw_tracked_text_centered(ImDrawList *dl, ImFont *font, float font_size,
+                                       float cx, float top_y, float tracking,
+                                       ImU32 col, ImU32 shadow_col, float shadow_off,
+                                       const char *text) {
+    if (!font || !text || !*text) return;
+    float total_w = measure_tracked_text(font, font_size, tracking, text);
+    float x = floorf(cx - total_w * 0.5f + 0.5f);
+    float y = floorf(top_y + 0.5f);
+
+    for (const char *p = text; *p; p++) {
+        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, p + 1);
+        if ((shadow_col >> 24) != 0u) {
+            dl->AddText(font, font_size, ImVec2(x + shadow_off, y + shadow_off * 1.15f), shadow_col, p, p + 1);
+            dl->AddText(font, font_size, ImVec2(x - shadow_off * 0.45f, y + shadow_off * 0.55f),
+                        (shadow_col & 0x00FFFFFFu) | (((shadow_col >> 24) / 2u) << 24), p, p + 1);
+        }
+        dl->AddText(font, font_size, ImVec2(x, y), col, p, p + 1);
+        x += csz.x + tracking;
+    }
+}
+
+// ---- upstream definitive_ui.cpp 369-387
+static void draw_smooth_radial_glow(ImDrawList *dl, float cx, float cy, float half_w, float half_h,
+                                    int r, int g, int b, int peak_alpha) {
+    if (peak_alpha <= 0 || half_w <= 1.0f || half_h <= 1.0f) return;
+    uint64_t glow_tex = d3d12_get_pause_glow_tex();
+    if (glow_tex != 0ull) {
+        dl->AddImage(static_cast<ImTextureID>(glow_tex),
+                     ImVec2(cx - half_w, cy - half_h),
+                     ImVec2(cx + half_w, cy + half_h),
+                     ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                     IM_COL32(r, g, b, peak_alpha));
+        return;
+    }
+    ImU32 c_mid = IM_COL32(r, g, b, peak_alpha);
+    ImU32 c_0   = IM_COL32(r, g, b, 0);
+    dl->AddRectFilledMultiColor(ImVec2(cx - half_w, cy - half_h), ImVec2(cx, cy), c_0, c_0, c_mid, c_0);
+    dl->AddRectFilledMultiColor(ImVec2(cx, cy - half_h), ImVec2(cx + half_w, cy), c_0, c_0, c_0, c_mid);
+    dl->AddRectFilledMultiColor(ImVec2(cx - half_w, cy), ImVec2(cx, cy + half_h), c_0, c_mid, c_0, c_0);
+    dl->AddRectFilledMultiColor(ImVec2(cx, cy), ImVec2(cx + half_w, cy + half_h), c_mid, c_0, c_0, c_0);
+}
+
+// ---- upstream definitive_ui.cpp 389-426
+static void draw_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
+                               float scale, float alpha, const char *key_lbl, const char *action_lbl,
+                               float *out_next_x) {
+    if (alpha <= 0.01f) {
+        if (out_next_x) *out_next_x = x;
+        return;
+    }
+    float k_sz = 13.5f * scale;
+    float a_sz = 22.0f * scale;
+    ImVec2 ksz = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, key_lbl);
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+
+    float pad_x = 9.0f * scale;
+    float pad_y = 4.0f * scale;
+    float box_w = ksz.x + pad_x * 2.0f;
+    float box_h = ksz.y + pad_y * 2.0f;
+    float bx0 = x;
+    float by0 = cy - box_h * 0.5f;
+    float bx1 = bx0 + box_w;
+    float by1 = by0 + box_h;
+
+    ImU32 cap_bg  = IM_COL32(18, 15, 14, static_cast<int>(205.0f * alpha));
+    ImU32 cap_brd = IM_COL32(150, 136, 122, static_cast<int>(142.0f * alpha));
+    ImU32 cap_txt = IM_COL32(226, 218, 206, static_cast<int>(236.0f * alpha));
+    ImU32 act_txt = IM_COL32(230, 222, 210, static_cast<int>(240.0f * alpha));
+    ImU32 act_shd = IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha));
+
+    dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), cap_bg, 3.0f * scale);
+    dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), cap_brd, 3.0f * scale, 0, std::max(1.0f, 1.0f * scale));
+    dl->AddText(sans, k_sz, ImVec2(bx0 + pad_x, by0 + pad_y - 0.5f * scale), cap_txt, key_lbl);
+
+    float ax = bx1 + 10.0f * scale;
+    float ay = cy - asz.y * 0.5f - 1.0f * scale;
+    dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale), act_shd, action_lbl);
+    dl->AddText(serif, a_sz, ImVec2(ax, ay), act_txt, action_lbl);
+
+    if (out_next_x) *out_next_x = ax + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 428-435
+static float measure_keycap_prompt(ImFont *sans, ImFont *serif, float scale,
+                                   const char *key_lbl, const char *action_lbl) {
+    float k_sz = 13.5f * scale;
+    float a_sz = 22.0f * scale;
+    ImVec2 ksz = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, key_lbl);
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    return (ksz.x + 18.0f * scale) + 10.0f * scale + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 437-492
+static void draw_arrow_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
+                                     float scale, float alpha, bool horizontal, const char *action_lbl,
+                                     float *out_next_x) {
+    if (alpha <= 0.01f) {
+        if (out_next_x) *out_next_x = x;
+        return;
+    }
+    float k_sz = 13.5f * scale;
+    float a_sz = 22.0f * scale;
+    ImVec2 ref_k = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, "ESC");
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+
+    float box_h = ref_k.y + 8.0f * scale;
+    float cap_w = box_h * 1.08f;
+    float cap_gap = 4.0f * scale;
+    float by0 = cy - box_h * 0.5f;
+    float by1 = by0 + box_h;
+
+    ImU32 cap_bg  = IM_COL32(18, 15, 14, static_cast<int>(205.0f * alpha));
+    ImU32 cap_brd = IM_COL32(150, 136, 122, static_cast<int>(142.0f * alpha));
+    ImU32 tri_col = IM_COL32(226, 218, 206, static_cast<int>(236.0f * alpha));
+    ImU32 act_txt = IM_COL32(230, 222, 210, static_cast<int>(240.0f * alpha));
+    ImU32 act_shd = IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha));
+
+    float tw = 4.4f * scale;
+    float th = 3.6f * scale;
+
+    for (int k = 0; k < 2; k++) {
+        float bx0 = x + static_cast<float>(k) * (cap_w + cap_gap);
+        float bx1 = bx0 + cap_w;
+        float mcx = (bx0 + bx1) * 0.5f;
+        float mcy = cy;
+        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), cap_bg, 3.0f * scale);
+        dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), cap_brd, 3.0f * scale, 0, std::max(1.0f, 1.0f * scale));
+        if (!horizontal) {
+            if (k == 0) {
+                dl->AddTriangleFilled(ImVec2(mcx, mcy - th), ImVec2(mcx + tw, mcy + th), ImVec2(mcx - tw, mcy + th), tri_col);
+            } else {
+                dl->AddTriangleFilled(ImVec2(mcx - tw, mcy - th), ImVec2(mcx + tw, mcy - th), ImVec2(mcx, mcy + th), tri_col);
+            }
+        } else {
+            if (k == 0) {
+                dl->AddTriangleFilled(ImVec2(mcx - th, mcy), ImVec2(mcx + th, mcy - tw), ImVec2(mcx + th, mcy + tw), tri_col);
+            } else {
+                dl->AddTriangleFilled(ImVec2(mcx - th, mcy - tw), ImVec2(mcx + th, mcy), ImVec2(mcx - th, mcy + tw), tri_col);
+            }
+        }
+    }
+
+    float ax = x + cap_w * 2.0f + cap_gap + 10.0f * scale;
+    float ay = cy - asz.y * 0.5f - 1.0f * scale;
+    dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale), act_shd, action_lbl);
+    dl->AddText(serif, a_sz, ImVec2(ax, ay), act_txt, action_lbl);
+
+    if (out_next_x) *out_next_x = ax + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 494-502
+static float measure_arrow_keycap_prompt(ImFont *sans, ImFont *serif, float scale, const char *action_lbl) {
+    float k_sz = 13.5f * scale;
+    float a_sz = 22.0f * scale;
+    ImVec2 ref_k = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, "ESC");
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    float box_h = ref_k.y + 8.0f * scale;
+    float cap_w = box_h * 1.08f;
+    return (cap_w * 2.0f + 4.0f * scale) + 10.0f * scale + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 504-509
+enum PromptActionRole : int {
+    PROMPT_ROLE_CONFIRM = 0,
+    PROMPT_ROLE_CANCEL  = 1,
+    PROMPT_ROLE_TABS    = 2,
+    PROMPT_ROLE_RESET   = 3,
+};
+
+// ---- upstream definitive_ui.cpp 511-551
+static void draw_face_btn_badge(ImDrawList *dl, ImFont *sans, float cx, float cy, float r,
+                                float alpha, int style, int face_kind) {
+    ImU32 bg = IM_COL32(18, 15, 14, static_cast<int>(215.0f * alpha));
+    ImU32 rim = IM_COL32(168, 154, 140, static_cast<int>(165.0f * alpha));
+    ImU32 sym = IM_COL32(236, 228, 218, static_cast<int>(242.0f * alpha));
+    if (style == PROMPT_XBOX) {
+        if (face_kind == 0)      rim = IM_COL32(118, 196, 126, static_cast<int>(195.0f * alpha));
+        else if (face_kind == 1) rim = IM_COL32(214, 102, 92,  static_cast<int>(195.0f * alpha));
+        else if (face_kind == 2) rim = IM_COL32(112, 166, 224, static_cast<int>(195.0f * alpha));
+        else                     rim = IM_COL32(226, 188, 96,  static_cast<int>(195.0f * alpha));
+    } else if (style == PROMPT_PS) {
+        if (face_kind == 0)      rim = IM_COL32(132, 174, 228, static_cast<int>(195.0f * alpha));
+        else if (face_kind == 1) rim = IM_COL32(224, 114, 108, static_cast<int>(195.0f * alpha));
+        else if (face_kind == 2) rim = IM_COL32(214, 146, 198, static_cast<int>(195.0f * alpha));
+        else                     rim = IM_COL32(116, 202, 168, static_cast<int>(195.0f * alpha));
+    }
+    dl->AddCircleFilled(ImVec2(cx, cy), r, bg, 24);
+    dl->AddCircle(ImVec2(cx, cy), r, rim, 24, std::max(1.2f, r * 0.13f));
+
+    if (style == PROMPT_XBOX) {
+        static const char *kXboxLetters[4] = {"A", "B", "X", "Y"};
+        const char *lbl = kXboxLetters[face_kind & 3];
+        float fsz = r * 1.38f;
+        ImVec2 tsz = sans->CalcTextSizeA(fsz, FLT_MAX, 0.0f, lbl);
+        dl->AddText(sans, fsz, ImVec2(cx - tsz.x * 0.5f, cy - tsz.y * 0.52f), sym, lbl);
+    } else {
+        float sr = r * 0.48f;
+        float th = std::max(1.35f, r * 0.145f);
+        if (face_kind == 0) {
+            dl->AddLine(ImVec2(cx - sr, cy - sr), ImVec2(cx + sr, cy + sr), sym, th);
+            dl->AddLine(ImVec2(cx + sr, cy - sr), ImVec2(cx - sr, cy + sr), sym, th);
+        } else if (face_kind == 1) {
+            dl->AddCircle(ImVec2(cx, cy), sr * 1.05f, sym, 20, th);
+        } else if (face_kind == 2) {
+            dl->AddRect(ImVec2(cx - sr * 0.92f, cy - sr * 0.92f), ImVec2(cx + sr * 0.92f, cy + sr * 0.92f), sym, 0.0f, 0, th);
+        } else {
+            dl->AddTriangle(ImVec2(cx, cy - sr * 1.08f), ImVec2(cx + sr * 1.05f, cy + sr * 0.85f),
+                            ImVec2(cx - sr * 1.05f, cy + sr * 0.85f), sym, th);
+        }
+    }
+}
+
+// ---- upstream definitive_ui.cpp 553-600
+static void draw_dual_pill_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
+                                  float scale, float alpha, const char *k1, const char *k2,
+                                  const char *action_lbl, bool rounded_bumper, float *out_next_x) {
+    if (alpha <= 0.01f) {
+        if (out_next_x) *out_next_x = x;
+        return;
+    }
+    float k_sz = 13.5f * scale;
+    float a_sz = 22.0f * scale;
+    ImVec2 s1 = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, k1);
+    ImVec2 s2 = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, k2);
+    ImVec2 sl = serif->CalcTextSizeA(a_sz * 0.92f, FLT_MAX, 0.0f, "/");
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+
+    float pad_x = (rounded_bumper ? 9.5f : 8.0f) * scale;
+    float pad_y = 4.0f * scale;
+    float box_h = std::max(s1.y, s2.y) + pad_y * 2.0f;
+    float w1 = std::max(box_h * 1.05f, s1.x + pad_x * 2.0f);
+    float w2 = std::max(box_h * 1.05f, s2.x + pad_x * 2.0f);
+    float by0 = cy - box_h * 0.5f;
+    float by1 = by0 + box_h;
+    float rnd = rounded_bumper ? (box_h * 0.44f) : (3.0f * scale);
+
+    ImU32 cap_bg  = IM_COL32(18, 15, 14, static_cast<int>(208.0f * alpha));
+    ImU32 cap_brd = IM_COL32(154, 140, 126, static_cast<int>(150.0f * alpha));
+    ImU32 cap_txt = IM_COL32(228, 220, 208, static_cast<int>(238.0f * alpha));
+    ImU32 act_txt = IM_COL32(230, 222, 210, static_cast<int>(240.0f * alpha));
+    ImU32 act_shd = IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha));
+
+    dl->AddRectFilled(ImVec2(x, by0), ImVec2(x + w1, by1), cap_bg, rnd);
+    dl->AddRect(ImVec2(x, by0), ImVec2(x + w1, by1), cap_brd, rnd, 0, std::max(1.0f, 1.05f * scale));
+    dl->AddText(sans, k_sz, ImVec2(x + (w1 - s1.x) * 0.5f, by0 + pad_y - 0.5f * scale), cap_txt, k1);
+
+    float sx = x + w1 + 5.0f * scale;
+    dl->AddText(serif, a_sz * 0.92f, ImVec2(sx, cy - sl.y * 0.5f - 0.5f * scale),
+                IM_COL32(190, 180, 168, static_cast<int>(210.0f * alpha)), "/");
+
+    float x2 = sx + sl.x + 5.0f * scale;
+    dl->AddRectFilled(ImVec2(x2, by0), ImVec2(x2 + w2, by1), cap_bg, rnd);
+    dl->AddRect(ImVec2(x2, by0), ImVec2(x2 + w2, by1), cap_brd, rnd, 0, std::max(1.0f, 1.05f * scale));
+    dl->AddText(sans, k_sz, ImVec2(x2 + (w2 - s2.x) * 0.5f, by0 + pad_y - 0.5f * scale), cap_txt, k2);
+
+    float ax = x2 + w2 + 10.0f * scale;
+    float ay = cy - asz.y * 0.5f - 1.0f * scale;
+    dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale), act_shd, action_lbl);
+    dl->AddText(serif, a_sz, ImVec2(ax, ay), act_txt, action_lbl);
+    if (out_next_x) *out_next_x = ax + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 602-616
+static float measure_dual_pill_prompt(ImFont *sans, ImFont *serif, float scale,
+                                      const char *k1, const char *k2, const char *action_lbl,
+                                      bool rounded_bumper) {
+    float k_sz = 13.5f * scale;
+    float a_sz = 22.0f * scale;
+    ImVec2 s1 = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, k1);
+    ImVec2 s2 = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, k2);
+    ImVec2 sl = serif->CalcTextSizeA(a_sz * 0.92f, FLT_MAX, 0.0f, "/");
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    float pad_x = (rounded_bumper ? 9.5f : 8.0f) * scale;
+    float box_h = std::max(s1.y, s2.y) + 8.0f * scale;
+    float w1 = std::max(box_h * 1.05f, s1.x + pad_x * 2.0f);
+    float w2 = std::max(box_h * 1.05f, s2.x + pad_x * 2.0f);
+    return w1 + 10.0f * scale + sl.x + w2 + 10.0f * scale + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 618-634
+static float measure_role_prompt(ImFont *sans, ImFont *serif, float scale,
+                                 PromptActionRole role, const char *action_lbl) {
+    int style = rt_get_active_prompt_style();
+    if (role == PROMPT_ROLE_TABS) {
+        if (style == PROMPT_XBOX) return measure_dual_pill_prompt(sans, serif, scale, "LB", "RB", action_lbl, true);
+        if (style == PROMPT_PS)   return measure_dual_pill_prompt(sans, serif, scale, "L1", "R1", action_lbl, true);
+        return measure_dual_pill_prompt(sans, serif, scale, "Q", "E", action_lbl, false);
+    }
+    if (style == PROMPT_KEYBOARD) {
+        const char *k = (role == PROMPT_ROLE_CONFIRM) ? "ENTER" : ((role == PROMPT_ROLE_CANCEL) ? "ESC" : "DEL");
+        return measure_keycap_prompt(sans, serif, scale, k, action_lbl);
+    }
+    float r = 12.0f * scale;
+    float a_sz = 22.0f * scale;
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    return r * 2.0f + 10.0f * scale + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 636-672
+static void draw_role_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
+                             float scale, float alpha, PromptActionRole role, const char *action_lbl,
+                             float *out_next_x) {
+    if (alpha <= 0.01f) {
+        if (out_next_x) *out_next_x = x;
+        return;
+    }
+    int style = rt_get_active_prompt_style();
+    if (role == PROMPT_ROLE_TABS) {
+        if (style == PROMPT_XBOX) {
+            draw_dual_pill_prompt(dl, sans, serif, x, cy, scale, alpha, "LB", "RB", action_lbl, true, out_next_x);
+        } else if (style == PROMPT_PS) {
+            draw_dual_pill_prompt(dl, sans, serif, x, cy, scale, alpha, "L1", "R1", action_lbl, true, out_next_x);
+        } else {
+            draw_dual_pill_prompt(dl, sans, serif, x, cy, scale, alpha, "Q", "E", action_lbl, false, out_next_x);
+        }
+        return;
+    }
+    if (style == PROMPT_KEYBOARD) {
+        const char *k = (role == PROMPT_ROLE_CONFIRM) ? "ENTER" : ((role == PROMPT_ROLE_CANCEL) ? "ESC" : "DEL");
+        draw_keycap_prompt(dl, sans, serif, x, cy, scale, alpha, k, action_lbl, out_next_x);
+        return;
+    }
+    int fk = (role == PROMPT_ROLE_CONFIRM) ? 0 : ((role == PROMPT_ROLE_CANCEL) ? 1 : 2);
+    float r = 12.0f * scale;
+    draw_face_btn_badge(dl, sans, x + r, cy, r, alpha, style, fk);
+
+    float a_sz = 22.0f * scale;
+    ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    float ax = x + r * 2.0f + 10.0f * scale;
+    float ay = cy - asz.y * 0.5f - 1.0f * scale;
+    dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale),
+                IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha)), action_lbl);
+    dl->AddText(serif, a_sz, ImVec2(ax, ay),
+                IM_COL32(230, 222, 210, static_cast<int>(240.0f * alpha)), action_lbl);
+    if (out_next_x) *out_next_x = ax + asz.x;
+}
+
+// ---- upstream definitive_ui.cpp 1307-1324
+struct InvGuestGuard {
+    uint32_t eax, ebx, ecx, edx, esi, edi, ebp, seh_ebp;
+    double fp[8];
+    uint32_t fp_top, fp_cc;
+    int fp_cmp, df;
+    InvGuestGuard() {
+        eax = g_eax; ebx = g_ebx; ecx = g_ecx; edx = g_edx;
+        esi = g_esi; edi = g_edi; ebp = g_ebp; seh_ebp = g_seh_ebp;
+        memcpy(fp, g_fp_stack, sizeof(fp));
+        fp_top = g_fp_top; fp_cmp = g_fp_cmp; fp_cc = g_fp_cc; df = g_df;
+    }
+    ~InvGuestGuard() {
+        g_eax = eax; g_ebx = ebx; g_ecx = ecx; g_edx = edx;
+        g_esi = esi; g_edi = edi; g_ebp = ebp; g_seh_ebp = seh_ebp;
+        memcpy(g_fp_stack, fp, sizeof(fp));
+        g_fp_top = fp_top; g_fp_cmp = fp_cmp; g_fp_cc = fp_cc; g_df = df;
+    }
+};
+
+// ---- upstream definitive_ui.cpp 1326-1328
+static bool valid_guest_ptr(uint32_t va) {
+    return va >= 0x00400000u && va < 0xF0000000u;
+}
+
+// ---- upstream definitive_ui.cpp 1466-1489
+static void draw_tracked_text_left(ImDrawList *dl, ImFont *font, float font_size,
+                                   float x, float top_y, float tracking,
+                                   ImU32 col, ImU32 shadow_col, float shadow_off,
+                                   const char *text) {
+    if (!font || !text || !*text) return;
+    float px = floorf(x + 0.5f);
+    float py = floorf(top_y + 0.5f);
+    for (const char *p = text; *p; ) {
+        const char *next = p + 1;
+        unsigned char c0 = static_cast<unsigned char>(*p);
+        if ((c0 & 0xE0u) == 0xC0u && p[1]) next = p + 2;
+        else if ((c0 & 0xF0u) == 0xE0u && p[1] && p[2]) next = p + 3;
+
+        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, next);
+        if ((shadow_col >> 24) != 0u) {
+            dl->AddText(font, font_size, ImVec2(px + shadow_off, py + shadow_off * 1.15f), shadow_col, p, next);
+            dl->AddText(font, font_size, ImVec2(px - shadow_off * 0.40f, py + shadow_off * 0.55f),
+                        (shadow_col & 0x00FFFFFFu) | (((shadow_col >> 24) / 2u) << 24), p, next);
+        }
+        dl->AddText(font, font_size, ImVec2(px, py), col, p, next);
+        px += csz.x + tracking;
+        p = next;
+    }
+}
+
+// ---- upstream definitive_ui.cpp 1491-1507
+static float measure_tracked_text_utf8(ImFont *font, float font_size, float tracking, const char *text) {
+    if (!font || !text || !*text) return 0.0f;
+    float w = 0.0f;
+    int n = 0;
+    for (const char *p = text; *p; ) {
+        const char *next = p + 1;
+        unsigned char c0 = static_cast<unsigned char>(*p);
+        if ((c0 & 0xE0u) == 0xC0u && p[1]) next = p + 2;
+        else if ((c0 & 0xF0u) == 0xE0u && p[1] && p[2]) next = p + 3;
+        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, next);
+        w += csz.x;
+        n++;
+        p = next;
+    }
+    if (n > 1) w += tracking * static_cast<float>(n - 1);
+    return w;
+}
+
+}  // namespace
+
+// ---- upstream definitive_ui.cpp 2833-5646 (options menu)
+
+namespace {
+
+enum OptTab : int {
+    OPT_TAB_DISPLAY  = 0,
+    OPT_TAB_GRAPHICS = 1,
+    OPT_TAB_AUDIO    = 2,
+    OPT_TAB_CONTROLS = 3,
+    OPT_TAB_GENERAL  = 4,
+    OPT_TAB_COUNT    = 5,
+};
+
+static const char *kOptTabNames[OPT_TAB_COUNT] = {
+    "DISPLAY",
+    "GRAPHICS",
+    "AUDIO",
+    "CONTROLS",
+    "GENERAL",
+};
+
+static const char *kSchemeTabNames[3] = {
+    "KEYBOARD & MOUSE",
+    "XBOX CONTROLLER",
+    "PLAYSTATION CONTROLLER",
+};
+
+enum OptRowKind : int {
+    OPT_KIND_ENUM    = 0,
+    OPT_KIND_SLIDER  = 1,
+    OPT_KIND_KEY     = 2,
+    OPT_KIND_ACTION  = 3,
+    OPT_KIND_HEADER  = 4,
+    OPT_KIND_PAD_KEY = 5,
+    OPT_KIND_SUBMENU = 6,
+};
+
+enum OptId : int {
+    OPT_HDR_INPUT = 1,
+    OPT_HDR_CAMERA,
+    OPT_HDR_KEYBINDS,
+    OPT_HDR_GFX_UPSCALING,
+    OPT_HDR_GFX_RT,
+    OPT_HDR_GFX_QUALITY,
+    OPT_HDR_GFX_POST,
+    OPT_UI_STYLE,
+    OPT_SCREEN_MODE,
+    OPT_RESOLUTION,
+    OPT_VSYNC,
+    OPT_FPS_CAP,
+    OPT_WIDESCREEN_HOR,
+    OPT_UI_WIDESCREEN,
+    OPT_UPSCALER,
+    OPT_UPSCALE_QUALITY,
+    OPT_ANTI_ALIASING,
+    OPT_FRAME_GEN,
+    OPT_REFLEX,
+    OPT_RENDER_TIER,
+    OPT_SHADOWS,
+    OPT_RT_SHADOWS,
+    OPT_RT_AO,
+    OPT_RT_REFLECTIONS,
+    OPT_RT_PATHTRACING,
+    OPT_LENS_FLARE,
+    OPT_NOISE_EFFECT,
+    OPT_ANISO_16X,
+    OPT_POSTPROCESS,
+    OPT_FLASHLIGHT_BOOST,
+    OPT_GAMMA,
+    OPT_MASTER_VOL,
+    OPT_MUSIC_VOL,
+    OPT_SFX_VOL,
+    OPT_SOUND_OUT,
+    OPT_CONTROL_SCHEME,
+    OPT_BUTTON_PROMPTS,
+    OPT_CAM_MODE,
+    OPT_MOUSE_SENS,
+    OPT_PAD_SENS,
+    OPT_INVERT_Y,
+    OPT_AIM_CROSSHAIR,
+    OPT_VIBRATION,
+    OPT_EDIT_KEYBINDS,
+    OPT_KEY_FWD,
+    OPT_KEY_BACK,
+    OPT_KEY_LEFT,
+    OPT_KEY_RIGHT,
+    OPT_KEY_AIM,
+    OPT_KEY_FIRE,
+    OPT_KEY_RELOAD,
+    OPT_KEY_INTERACT,
+    OPT_KEY_RUN,
+    OPT_KEY_FREELOOK,
+    OPT_KEY_FLASHLIGHT,
+    OPT_KEY_INVENTORY,
+    OPT_KEY_MAP,
+    OPT_KEY_QSAVE,
+    OPT_KEY_QLOAD,
+    OPT_RESET_KB_BINDS,
+    OPT_PAD_AIM,
+    OPT_PAD_FIRE,
+    OPT_PAD_INTERACT,
+    OPT_PAD_RUN,
+    OPT_PAD_RELOAD,
+    OPT_PAD_FLASHLIGHT,
+    OPT_PAD_INVENTORY,
+    OPT_PAD_MAP,
+    OPT_PAD_PAUSE,
+    OPT_PAD_FREELOOK,
+    OPT_PAD_CANCEL,
+    OPT_RESET_PAD_BINDS,
+    OPT_SUBTITLES,
+    OPT_LANGUAGE,
+    OPT_BLOOD_COLOR,
+    OPT_BLOOD_VOL,
+    OPT_WALK_RUN,
+    OPT_MAP_ZOOM,
+    OPT_LOW_HEALTH,
+    OPT_DISPLAY_SHARP,
+    OPT_CONTROL_TYPE,
+    OPT_BULLET_ADJUST,
+    OPT_LIFE_DISPLAY,
+    OPT_BEGINNER_MODE,
+    OPT_CLASSIC_BACK,
+    OPT_SH4_GAME_OPTIONS,   // SH4: open the original game's own options screen
+};
+
+struct OptRowDesc {
+    OptId id;
+    OptRowKind kind;
+    const char *label;
+    const char *desc;
+};
+
+struct RenderTierDef {
+    const char *name;
+    uint32_t w;
+    uint32_t h;
+};
+
+static const RenderTierDef kRenderTiers[5] = {
+    {"Very Low",   512u,  512u},
+    {"Low",       1024u, 1024u},
+    {"Medium",    2048u, 1024u},
+    {"High",      2048u, 2048u},
+    {"Very High", 4096u, 4096u},
+};
+
+static constexpr int kOptVisibleRows = 9;
+static constexpr int kOptMaxRows     = 28;
+
+struct OptUiState {
+    bool active = false;
+    int last_tick_frame = -1000;
+    Uint64 open_ms = 0;
+    Uint64 tab_change_ms = 0;
+    Uint64 last_render_ms = 0;
+    bool closing = false;
+    Uint64 close_ms = 0;
+
+    int cur_tab = OPT_TAB_DISPLAY;
+    bool in_keybinds_screen = false;
+    int kb_saved_sel_row = 0;
+    int kb_saved_scroll_top = 0;
+    int sel_row = 0;
+    int active_row = 0;
+    int scroll_top = 0;
+
+    OptRowDesc rows[kOptMaxRows] = {};
+    int row_count = 0;
+
+    bool capturing_key = false;
+    bool capturing_is_pad = false;
+    OptId capturing_id = OPT_KEY_FWD;
+    bool capture_wait_release = false;
+    bool native_sys_dirty = false;
+    uint32_t last_input_seq = 0u;
+
+    uint32_t pending_rr_w = 0u;
+    uint32_t pending_rr_h = 0u;
+    Uint64 pending_rr_apply_ms = 0u;
+    Uint64 last_slider_sfx_ms = 0u;
+
+    bool dragging_slider = false;
+    int drag_row_idx = -1;
+
+    float tab_glow[OPT_TAB_COUNT] = {};
+    float scheme_glow[3] = {};
+    float row_glow[kOptMaxRows] = {};
+    float ctrl_btn_glow[PAD_BTN_COUNT] = {};
+
+    bool pointer_mode = false;
+    float kb_anchor_mx = -1.0f;
+    float kb_anchor_my = -1.0f;
+    int hover_tab = -1;
+    int hover_scheme = -1;
+    int hover_row = -1;
+    float pending_wheel = 0.0f;
+
+    bool prev_up = false;
+    bool prev_down = false;
+    bool prev_left = false;
+    bool prev_right = false;
+    bool prev_tab_l = false;
+    bool prev_tab_r = false;
+    bool prev_confirm = false;
+    bool prev_cancel = false;
+    bool prev_del = false;
+    bool prev_lmb = false;
+    bool prev_rmb = false;
+    Uint64 repeat_next_ms = 0;
+    Uint64 lr_repeat_next_ms = 0;
+
+    NormRect tab_rects[OPT_TAB_COUNT] = {};
+    NormRect scheme_rects[3] = {};
+    NormRect row_rects[kOptVisibleRows] = {};
+    NormRect arrow_l_rects[kOptVisibleRows] = {};
+    NormRect arrow_r_rects[kOptVisibleRows] = {};
+    NormRect slider_rects[kOptVisibleRows] = {};
+    int vis_row_map[kOptVisibleRows] = {};
+    int vis_row_count = 0;
+};
+
+static OptUiState g_opt;
+
+static uint8_t sdl_scancode_to_dik_opt(SDL_Scancode sc) {
+    static const uint8_t kBindableDiks[] = {
+        0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u, 0x09u, 0x0Au, 0x0Bu, 0x0Cu, 0x0Du, 0x0Eu, 0x0Fu,
+        0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x17u, 0x18u, 0x19u, 0x1Au, 0x1Bu, 0x1Cu, 0x1Du,
+        0x1Eu, 0x1Fu, 0x20u, 0x21u, 0x22u, 0x23u, 0x24u, 0x25u, 0x26u, 0x27u, 0x28u, 0x29u, 0x2Au, 0x2Bu,
+        0x2Cu, 0x2Du, 0x2Eu, 0x2Fu, 0x30u, 0x31u, 0x32u, 0x33u, 0x34u, 0x35u, 0x36u, 0x37u, 0x38u, 0x39u,
+        0x3Au, 0x3Fu, 0x40u, 0x41u, 0x42u, 0x43u, 0x44u, 0x47u, 0x48u, 0x49u, 0x4Au, 0x4Bu, 0x4Cu, 0x4Du,
+        0x4Eu, 0x4Fu, 0x50u, 0x51u, 0x52u, 0x53u, 0x57u, 0x58u, 0x9Cu, 0x9Du, 0xB5u, 0xB8u, 0xC7u, 0xC8u,
+        0xC9u, 0xCBu, 0xCDu, 0xCFu, 0xD0u, 0xD1u, 0xD2u, 0xD3u,
+    };
+    for (uint8_t d : kBindableDiks) {
+        if (modern_dik_to_sdl_scancode(d) == static_cast<int>(sc)) return d;
+    }
+    return 0u;
+}
+
+static uint8_t *keybind_ptr_for_id(OptId id, uint8_t *out_default = nullptr) {
+    switch (id) {
+    case OPT_KEY_FWD:        if (out_default) *out_default = 0x11u;         return &g_sh3_config.key_forward;
+    case OPT_KEY_BACK:       if (out_default) *out_default = 0x1Fu;         return &g_sh3_config.key_backward;
+    case OPT_KEY_LEFT:       if (out_default) *out_default = 0x1Eu;         return &g_sh3_config.key_left;
+    case OPT_KEY_RIGHT:      if (out_default) *out_default = 0x20u;         return &g_sh3_config.key_right;
+    case OPT_KEY_AIM:        if (out_default) *out_default = kBindMouseRMB; return &g_sh3_config.key_aim;
+    case OPT_KEY_FIRE:       if (out_default) *out_default = kBindMouseLMB; return &g_sh3_config.key_fire;
+    case OPT_KEY_INTERACT:   if (out_default) *out_default = 0x12u;         return &g_sh3_config.key_interact;
+    case OPT_KEY_FLASHLIGHT: if (out_default) *out_default = 0x21u;         return &g_sh3_config.key_flashlight;
+    case OPT_KEY_INVENTORY:  if (out_default) *out_default = 0x0Fu;         return &g_sh3_config.key_inventory;
+    case OPT_KEY_RELOAD:     if (out_default) *out_default = 0x13u;         return &g_sh3_config.key_reload;
+    case OPT_KEY_RUN:        if (out_default) *out_default = 0x2Au;         return &g_sh3_config.key_run;
+    case OPT_KEY_MAP:        if (out_default) *out_default = 0x32u;         return &g_sh3_config.key_map;
+    case OPT_KEY_FREELOOK:   if (out_default) *out_default = 0x38u;         return &g_sh3_config.key_free_look;
+    case OPT_KEY_QSAVE:      if (out_default) *out_default = 0x3Fu;         return &g_sh3_config.key_quicksave;
+    case OPT_KEY_QLOAD:      if (out_default) *out_default = 0x43u;         return &g_sh3_config.key_quickload;
+    default: return nullptr;
+    }
+}
+
+static uint8_t *pad_bind_ptr_for_id(OptId id, uint8_t *out_default = nullptr) {
+    switch (id) {
+    case OPT_PAD_AIM:        if (out_default) *out_default = PAD_LT;    return &g_sh3_config.pad_aim;
+    case OPT_PAD_FIRE:       if (out_default) *out_default = PAD_RT;    return &g_sh3_config.pad_fire;
+    case OPT_PAD_INTERACT:   if (out_default) *out_default = PAD_SOUTH; return &g_sh3_config.pad_interact;
+    case OPT_PAD_RUN:        if (out_default) *out_default = PAD_L3;    return &g_sh3_config.pad_run;
+    case OPT_PAD_RELOAD:     if (out_default) *out_default = PAD_WEST;  return &g_sh3_config.pad_reload;
+    case OPT_PAD_FLASHLIGHT: if (out_default) *out_default = PAD_RB;    return &g_sh3_config.pad_flashlight;
+    case OPT_PAD_INVENTORY:  if (out_default) *out_default = PAD_NORTH; return &g_sh3_config.pad_inventory;
+    case OPT_PAD_MAP:        if (out_default) *out_default = PAD_BACK;  return &g_sh3_config.pad_map;
+    case OPT_PAD_PAUSE:      if (out_default) *out_default = PAD_START; return &g_sh3_config.pad_pause;
+    case OPT_PAD_FREELOOK:   if (out_default) *out_default = PAD_R3;    return &g_sh3_config.pad_free_look;
+    case OPT_PAD_CANCEL:     if (out_default) *out_default = PAD_EAST;  return &g_sh3_config.pad_cancel;
+    default: return nullptr;
+    }
+}
+
+static int opt_visible_row_cap(void) {
+    return kOptVisibleRows;
+}
+
+static bool opt_row_selectable(int idx) {
+    return idx >= 0 && idx < g_opt.row_count && g_opt.rows[idx].kind != OPT_KIND_HEADER;
+}
+
+static int find_first_selectable_opt_row(void) {
+    for (int i = 0; i < g_opt.row_count; i++) {
+        if (opt_row_selectable(i)) return i;
+    }
+    return 0;
+}
+
+static int step_selectable_opt_row(int cur, int dir) {
+    if (g_opt.row_count <= 0) return 0;
+    for (int step = 1; step <= g_opt.row_count; step++) {
+        int cand = (cur + dir * step + g_opt.row_count * 4) % g_opt.row_count;
+        if (opt_row_selectable(cand)) return cand;
+    }
+    return cur;
+}
+
+static int current_render_tier(void) {
+    uint32_t w = g_sh3_config.render_res_w ? g_sh3_config.render_res_w : g_sh3_config.stats.render_res_w;
+    uint32_t h = g_sh3_config.render_res_h ? g_sh3_config.render_res_h : g_sh3_config.stats.render_res_h;
+    if (w >= 3072u) return 4;
+    if (w >= 2048u && h >= 1536u) return 3;
+    if (w >= 2048u) return 2;
+    if (w >= 1024u) return 1;
+    return 0;
+}
+
+static void apply_sh3_u32_setter(uint32_t fn_va, uint32_t arg) {
+    InvGuestGuard guard;
+    guest_call(fn_va, 1, &arg, 0);
+    if (fn_va != 0x0060B360u) {
+        g_opt.native_sys_dirty = true;
+    }
+}
+
+static void apply_sh3_ini_int(uint32_t key_va, uint32_t val) {
+    InvGuestGuard guard;
+    uint32_t a[2] = {key_va, val};
+    guest_call(0x005F04B0u, 2, a, 0);
+}
+
+static void apply_sh3_ini_float(uint32_t key_va, float val) {
+    InvGuestGuard guard;
+    uint32_t bits = 0u;
+    memcpy(&bits, &val, 4);
+    uint32_t a[2] = {key_va, bits};
+    guest_call(0x005F05B0u, 2, a, 0);
+}
+
+static void apply_sh3_volume_float(uint32_t fn_va, float vol01) {
+    InvGuestGuard guard;
+    uint32_t bits = 0u;
+    memcpy(&bits, &vol01, 4);
+    guest_call(fn_va, 1, &bits, 0);
+}
+
+static void play_opt_sfx(uint32_t sfx_id) {
+    InvGuestGuard guard;
+    uint32_t a[3] = {sfx_id, 0x3F800000u, 0u};
+    guest_call(0x0046CD50u, 3, a, 0);
+}
+
+static void play_opt_slider_sfx(uint32_t sfx_id, float vol, Uint64 cooldown_ms) {
+    Uint64 now_ms = SDL_GetTicks();
+    if (g_opt.last_slider_sfx_ms != 0u && now_ms < g_opt.last_slider_sfx_ms + cooldown_ms) {
+        return;
+    }
+    g_opt.last_slider_sfx_ms = now_ms;
+    InvGuestGuard guard;
+    uint32_t vol_bits = 0u;
+    memcpy(&vol_bits, &vol, 4);
+    uint32_t a[3] = {sfx_id, vol_bits, 0u};
+    guest_call(0x0046CD50u, 3, a, 0);
+}
+
+static void flush_pending_render_res_if_ready(Uint64 now_ms, bool force) {
+    if (g_opt.pending_rr_w >= 256u && g_opt.pending_rr_h >= 256u) {
+        if (force || now_ms >= g_opt.pending_rr_apply_ms) {
+            g_sh3_config.pending_render_w = g_opt.pending_rr_w;
+            g_sh3_config.pending_render_h = g_opt.pending_rr_h;
+            g_opt.pending_rr_w = 0u;
+            g_opt.pending_rr_h = 0u;
+            g_opt.pending_rr_apply_ms = 0u;
+        }
+    }
+}
+
+static void build_opt_rows_for_tab(int tab) {
+    int n = 0;
+    auto push = [&](OptId id, OptRowKind kind, const char *lbl, const char *desc) {
+        if (n < kOptMaxRows) {
+            g_opt.rows[n++] = {id, kind, lbl, desc};
+        }
+    };
+
+    switch (tab) {
+    case OPT_TAB_DISPLAY:
+        push(OPT_UI_STYLE,       OPT_KIND_ENUM, "UI Style",              "Switch between Definitive Edition UI and the original 2004 Classic UI.");
+        push(OPT_SCREEN_MODE,    OPT_KIND_ENUM, "Screen Mode",           "Switch between Windowed, Borderless, and Full Screen display.");
+        push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "Sets the display output resolution.");
+        push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
+        push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Frame Rate Limit",      "Sets the maximum frame rate target for the game.");
+        push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "Expands the horizontal field of view for widescreen monitors.");
+        push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
+        break;
+
+    case OPT_TAB_GRAPHICS: {
+        int um = std::clamp(g_sh3_config.dx12_upscaler, 0, 3);
+        push(OPT_HDR_GFX_UPSCALING, OPT_KIND_HEADER, "UPSCALING & PERFORMANCE", "");
+        push(OPT_UPSCALER,         OPT_KIND_ENUM,   "Upscaler",              "Selects Off, NVIDIA DLSS, NVIDIA DLAA, or AMD FidelityFX FSR.");
+        if (um == UPSCALER_DLSS || um == UPSCALER_FSR) {
+            push(OPT_UPSCALE_QUALITY, OPT_KIND_ENUM, "Upscaler Quality",     "Adjusts internal resolution scaling preset for DLSS or FSR.");
+        }
+        push(OPT_ANTI_ALIASING,    OPT_KIND_ENUM,   "Anti-Aliasing",         "Selects Off, FXAA, or 3-pass SMAA edge smoothing.");
+        push(OPT_FRAME_GEN,        OPT_KIND_ENUM,   "Frame Generation",      "Generates intermediate frames via NVIDIA DLSS-G or AMD FSR Frame Gen.");
+        push(OPT_REFLEX,           OPT_KIND_ENUM,   "NVIDIA Reflex",         "Reduces system render latency on NVIDIA GPUs.");
+        push(OPT_RENDER_TIER,      OPT_KIND_ENUM,   "Render Resolution",     "Internal DirectX 12 render resolution (managed automatically while upscaling).");
+        push(OPT_HDR_GFX_RT,       OPT_KIND_HEADER, "RAY TRACING", "");
+        push(OPT_RT_SHADOWS,       OPT_KIND_ENUM,   "RT Flashlight Shadows", "DXR 1.1 soft ray-traced shadows cast by Henry's flashlight.");
+        push(OPT_RT_AO,            OPT_KIND_ENUM,   "RT Ambient Occlusion",  "DXR 1.1 ray-traced contact shadows in corners, corridors, and creases.");
+        push(OPT_RT_REFLECTIONS,   OPT_KIND_ENUM,   "RT Wet Reflections",    "DXR 1.1 glossy ray-traced reflections on damp floors and puddles.");
+        push(OPT_RT_PATHTRACING,   OPT_KIND_ENUM,   "RT Path Tracing (Exp)", "Experimental multi-bounce DXR 1.1 path-traced indirect lighting.");
+        push(OPT_HDR_GFX_QUALITY,  OPT_KIND_HEADER, "QUALITY", "");
+        push(OPT_ANISO_16X,        OPT_KIND_ENUM,   "Anisotropic Filtering", "Sharpens floor and wall textures viewed at oblique angles.");
+        push(OPT_HDR_GFX_POST,     OPT_KIND_HEADER, "POST-PROCESSING & CALIBRATION", "");
+        push(OPT_POSTPROCESS,      OPT_KIND_ENUM,   "Post-Processing",       "Toggles DirectX 12 adaptive sharpening and subtle color grading.");
+        push(OPT_GAMMA,            OPT_KIND_SLIDER, "Gamma",                 "Adjusts overall display brightness and gamma curve.");
+        break;
+    }
+
+    case OPT_TAB_AUDIO:
+        push(OPT_MASTER_VOL, OPT_KIND_SLIDER, "Master Volume", "Adjusts overall master volume for all game audio.");
+        push(OPT_MUSIC_VOL,  OPT_KIND_SLIDER, "Music Volume",  "Adjusts background music and ambient soundtrack volume.");
+        push(OPT_SFX_VOL,    OPT_KIND_SLIDER, "SFX Volume",    "Adjusts sound effects, footsteps, weapons, and menu audio.");
+        break;
+
+    case OPT_TAB_CONTROLS:
+        if (g_opt.in_keybinds_screen) {
+            if (g_sh3_config.control_scheme == SCHEME_KB_MOUSE) {
+                push(OPT_KEY_FWD,        OPT_KIND_KEY,    "Move Forward",      "Rebind the Move Forward key or mouse button.");
+                push(OPT_KEY_BACK,       OPT_KIND_KEY,    "Move Backward",     "Rebind the Move Backward key or mouse button.");
+                push(OPT_KEY_LEFT,       OPT_KIND_KEY,    "Move Left",         "Rebind the Move Left / Strafe Left key or mouse button.");
+                push(OPT_KEY_RIGHT,      OPT_KIND_KEY,    "Move Right",        "Rebind the Move Right / Strafe Right key or mouse button.");
+                push(OPT_KEY_AIM,        OPT_KIND_KEY,    "Aim Weapon",        "Hold to raise and aim Henry's equipped weapon.");
+                push(OPT_KEY_FIRE,       OPT_KIND_KEY,    "Fire / Attack",     "Fire an aimed firearm or swing a melee weapon.");
+                push(OPT_KEY_RELOAD,     OPT_KIND_KEY,    "Reload Weapon",     "Reload Henry's currently equipped firearm.");
+                push(OPT_KEY_INTERACT,   OPT_KIND_KEY,    "Interact / Action", "Examine objects, open doors, and pick up items.");
+                push(OPT_KEY_RUN,        OPT_KIND_KEY,    "Run / Dash",        "Hold to sprint or guard during movement.");
+                push(OPT_KEY_FREELOOK,   OPT_KIND_KEY,    "Free Look",         "Hold to look around freely without turning Henry's body.");
+                push(OPT_KEY_FLASHLIGHT, OPT_KIND_KEY,    "Flashlight",        "Toggle Henry's pocket flashlight on or off.");
+                push(OPT_KEY_INVENTORY,  OPT_KIND_KEY,    "Inventory",         "Open Henry's status, items, weapons, and supplies.");
+                push(OPT_KEY_MAP,        OPT_KIND_KEY,    "Map",               "Open the current area map directly.");
+                push(OPT_KEY_QSAVE,      OPT_KIND_KEY,    "Quick Save",        "Quickly save progress at supported locations.");
+                push(OPT_KEY_QLOAD,      OPT_KIND_KEY,    "Quick Load",        "Quickly reload the most recent quick save.");
+                push(OPT_RESET_KB_BINDS, OPT_KIND_ACTION, "Reset to Defaults", "Restore all Keyboard & Mouse bindings to their defaults.");
+            } else {
+                push(OPT_PAD_AIM,         OPT_KIND_PAD_KEY, "Aim Weapon",        "Hold to raise and aim Henry's equipped weapon.");
+                push(OPT_PAD_FIRE,        OPT_KIND_PAD_KEY, "Fire / Attack",     "Fire an aimed firearm or swing a melee weapon.");
+                push(OPT_PAD_INTERACT,    OPT_KIND_PAD_KEY, "Interact / Action", "Examine objects, open doors, and pick up items.");
+                push(OPT_PAD_RUN,         OPT_KIND_PAD_KEY, "Run / Dash",        "Click or hold L3 to sprint while moving (rebindable to any button).");
+                push(OPT_PAD_RELOAD,      OPT_KIND_PAD_KEY, "Reload Weapon",     "Reload Henry's currently equipped firearm.");
+                push(OPT_PAD_FLASHLIGHT,  OPT_KIND_PAD_KEY, "Flashlight",        "Toggle Henry's pocket flashlight on or off.");
+                push(OPT_PAD_INVENTORY,   OPT_KIND_PAD_KEY, "Inventory",         "Open Henry's status, items, weapons, and supplies.");
+                push(OPT_PAD_MAP,         OPT_KIND_PAD_KEY, "Map",               "Open the current area map directly.");
+                push(OPT_PAD_PAUSE,       OPT_KIND_PAD_KEY, "Pause Menu",        "Pause gameplay and open the pause menu.");
+                push(OPT_PAD_FREELOOK,    OPT_KIND_PAD_KEY, "Free Look",         "Hold to look around freely without turning Henry's body.");
+                push(OPT_PAD_CANCEL,      OPT_KIND_PAD_KEY, "Cancel / Back",     "Cancel actions or step back in menus.");
+                push(OPT_RESET_PAD_BINDS, OPT_KIND_ACTION,  "Reset to Defaults", "Restore all Controller bindings to their defaults.");
+            }
+        } else {
+            push(OPT_HDR_INPUT,      OPT_KIND_HEADER,  "INPUT",             "");
+            push(OPT_CONTROL_SCHEME, OPT_KIND_ENUM,    "Control Scheme",    "Select Keyboard & Mouse, Xbox Controller, or PlayStation Controller layout.");
+            push(OPT_BUTTON_PROMPTS, OPT_KIND_ENUM,    "Button Prompts",    "Choose Auto live device detection or force Keyboard, Xbox, or PlayStation icons.");
+            push(OPT_HDR_CAMERA,     OPT_KIND_HEADER,  "CAMERA & AIM",      "");
+            push(OPT_CAM_MODE,       OPT_KIND_ENUM,    "Camera Mode",       "Choose Modern Over-the-Shoulder camera or Original fixed angles.");
+            if (g_sh3_config.control_scheme == SCHEME_KB_MOUSE) {
+                push(OPT_MOUSE_SENS, OPT_KIND_SLIDER,  "Mouse Sensitivity",      "Adjusts mouse camera look and free-aim sensitivity.");
+            } else {
+                push(OPT_PAD_SENS,   OPT_KIND_SLIDER,  "Controller Sensitivity", "Adjusts right-stick camera look and aiming sensitivity.");
+            }
+            push(OPT_INVERT_Y,       OPT_KIND_ENUM,    "Invert Y-Axis",     "Inverts vertical camera look and aiming direction.");
+            push(OPT_AIM_CROSSHAIR,  OPT_KIND_ENUM,    "Aim Crosshair",     "Displays a clean aiming reticle while readying a firearm.");
+            if (g_sh3_config.control_scheme != SCHEME_KB_MOUSE) {
+                push(OPT_VIBRATION,  OPT_KIND_ENUM,    "Vibration",         "Adjusts controller force-feedback vibration intensity.");
+            }
+            push(OPT_HDR_KEYBINDS,   OPT_KIND_HEADER,  "KEYBINDINGS",       "");
+            push(OPT_EDIT_KEYBINDS,  OPT_KIND_SUBMENU, "Edit Keybindings",  "Open the dedicated keybindings menu for Keyboard & Mouse or Controllers.");
+        }
+        break;
+
+    case OPT_TAB_GENERAL:
+        push(OPT_SUBTITLES,     OPT_KIND_ENUM, "Subtitles",            "Toggles dialogue and cutscene subtitles on or off.");
+        push(OPT_LANGUAGE,      OPT_KIND_ENUM, "Language",             "Selects the in-game text and subtitle language.");
+        if (sh4_options_from_title()) {
+            push(OPT_SH4_GAME_OPTIONS, OPT_KIND_SUBMENU, "Original Game Options",
+                 "Opens Silent Hill 4's own options screen (brightness, volume, subtitles, controls).");
+        }
+        break;
+    }
+
+    g_opt.row_count = n;
+    if (g_opt.sel_row >= n) g_opt.sel_row = std::max(0, n - 1);
+    if (!opt_row_selectable(g_opt.sel_row)) g_opt.sel_row = find_first_selectable_opt_row();
+    if (g_opt.active_row >= n || (g_opt.active_row >= 0 && !opt_row_selectable(g_opt.active_row))) {
+        g_opt.active_row = g_opt.pointer_mode ? -1 : g_opt.sel_row;
+    }
+    int vis_cap = opt_visible_row_cap();
+    int max_scroll = std::max(0, n - vis_cap);
+    if (g_opt.scroll_top > max_scroll) g_opt.scroll_top = max_scroll;
+    if (g_opt.scroll_top < 0) g_opt.scroll_top = 0;
+}
+
+static void ensure_opt_sel_visible(void) {
+    int vis_cap = opt_visible_row_cap();
+    if (g_opt.sel_row < g_opt.scroll_top) {
+        g_opt.scroll_top = g_opt.sel_row;
+        if (g_opt.scroll_top > 0 && g_opt.rows[g_opt.scroll_top - 1].kind == OPT_KIND_HEADER) {
+            g_opt.scroll_top--;
+        }
+    } else if (g_opt.sel_row >= g_opt.scroll_top + vis_cap) {
+        g_opt.scroll_top = g_opt.sel_row - vis_cap + 1;
+    }
+    int max_scroll = std::max(0, g_opt.row_count - vis_cap);
+    if (g_opt.scroll_top > max_scroll) g_opt.scroll_top = max_scroll;
+    if (g_opt.scroll_top < 0) g_opt.scroll_top = 0;
+}
+
+// SH4: rows whose feature is not hooked into Silent Hill 4 yet. They stay visible and
+// selectable (so the footer can explain why), but their value cannot be changed.
+static const char *sh4_locked_reason(OptId id) {
+    static char buf[200];
+    const auto &st = g_sh3_config.stats;
+    switch (id) {
+    case OPT_UI_STYLE:
+        return "Coming soon: the Definitive HD title, pause, inventory and save screens are being built for SH4.";
+    case OPT_RESOLUTION:
+    case OPT_WIDESCREEN_HOR:
+    case OPT_UI_WIDESCREEN:
+        return "Coming soon: needs the SH4 camera / viewport hook (widescreen and resolution).";
+    case OPT_FPS_CAP:
+        return "Coming soon: SH4 runs its game logic at 30 FPS; unlocking it needs the SH4 frame-timing hook.";
+    case OPT_UPSCALER:
+    case OPT_UPSCALE_QUALITY:
+    case OPT_FRAME_GEN:
+    case OPT_REFLEX:
+    case OPT_RENDER_TIER: {
+        char sup[96] = "";
+        if (st.dlss_supported) strcat(sup, "DLSS, DLAA, ");
+        if (st.dlssg_supported) strcat(sup, "Frame Gen, ");
+        if (st.reflex_supported) strcat(sup, "Reflex, ");
+        if (st.fsr_upscale_supported) strcat(sup, "FSR, ");
+        size_t n = strlen(sup);
+        if (n >= 2) sup[n - 2] = '\0';
+        snprintf(buf, sizeof(buf), "Coming soon: needs SH4 3D-scene detection.%s%s", n ? " Your GPU supports " : "", sup);
+        return buf;
+    }
+    case OPT_RT_SHADOWS:
+    case OPT_RT_AO:
+    case OPT_RT_REFLECTIONS:
+    case OPT_RT_PATHTRACING:
+        return st.dxr_supported ? "Coming soon: needs SH4 3D-scene detection. Your GPU supports DXR ray tracing."
+                                : "Ray tracing needs a DXR-capable GPU.";
+    case OPT_CAM_MODE:
+        return "Coming soon: the over-the-shoulder camera needs the SH4 camera hook.";
+    case OPT_MOUSE_SENS:
+    case OPT_PAD_SENS:
+    case OPT_INVERT_Y:
+    case OPT_AIM_CROSSHAIR:
+        return "Coming soon: arrives together with the over-the-shoulder camera.";
+    case OPT_VIBRATION:
+    case OPT_EDIT_KEYBINDS:
+        return "Coming soon: for now SH4 uses its own original key and button layout.";
+    case OPT_MUSIC_VOL:
+    case OPT_SFX_VOL:
+    case OPT_SUBTITLES:
+    case OPT_LANGUAGE:
+        return "Coming soon: will be linked to SH4's own in-game settings.";
+    default:
+        return nullptr;
+    }
+}
+
+static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_t = nullptr) {
+    if (out_slider_t) *out_slider_t = 0.0f;
+    if (sh4_locked_reason(id)) {
+        snprintf(buf, cap, "%s", "Coming Soon");
+        return;
+    }
+    if (id == OPT_SH4_GAME_OPTIONS) {
+        buf[0] = '\0';
+        return;
+    }
+    switch (id) {
+    case OPT_UI_STYLE:
+        snprintf(buf, cap, "%s", g_sh3_config.modern_mode ? "Definitive" : "Classic");
+        break;
+    case OPT_CLASSIC_BACK:
+        buf[0] = '\0';
+        break;
+    case OPT_SCREEN_MODE: {
+        static const char *kModes[3] = {"Windowed", "Borderless", "Full Screen"};
+        int sm = std::clamp(g_sh3_config.screen_mode, 0, 2);
+        snprintf(buf, cap, "%s", kModes[sm]);
+        break;
+    }
+    case OPT_RESOLUTION: {
+        uint32_t w = g_sh3_config.default_game_w ? g_sh3_config.default_game_w : 1920u;
+        uint32_t h = g_sh3_config.default_game_h ? g_sh3_config.default_game_h : 1080u;
+        snprintf(buf, cap, "%u x %u", w, h);
+        break;
+    }
+    case OPT_VSYNC:          snprintf(buf, cap, "%s", g_sh3_config.vsync ? "On" : "Off"); break;
+    case OPT_FPS_CAP: {
+        static const char *kFps[5] = {"60 FPS", "30 FPS", "Uncapped", "120 FPS", "144 FPS"};
+        int fc = std::clamp(g_sh3_config.fps_cap, 0, 4);
+        snprintf(buf, cap, "%s", kFps[fc]);
+        break;
+    }
+    case OPT_WIDESCREEN_HOR: snprintf(buf, cap, "%s", g_sh3_config.widescreen_fix ? "On" : "Off"); break;
+    case OPT_UI_WIDESCREEN:  snprintf(buf, cap, "%s", g_sh3_config.modern_ui_widescreen ? "On" : "Off"); break;
+
+    case OPT_UPSCALER: {
+        static const char *kUp[4] = {"Off", "DLSS", "DLAA", "FSR"};
+        int um = std::clamp(g_sh3_config.dx12_upscaler, 0, 3);
+        snprintf(buf, cap, "%s", kUp[um]);
+        break;
+    }
+    case OPT_UPSCALE_QUALITY: {
+        int um = std::clamp(g_sh3_config.dx12_upscaler, 0, 3);
+        if (um == UPSCALER_OFF) {
+            snprintf(buf, cap, "Off");
+        } else if (um == UPSCALER_DLAA) {
+            snprintf(buf, cap, "Native (DLAA)");
+        } else {
+            static const char *kQual[5] = {"Quality", "Balanced", "Performance", "Ultra Perf", "Native AA"};
+            int q = std::clamp(g_sh3_config.dx12_upscale_quality, 0, (um == UPSCALER_FSR) ? 4 : 3);
+            snprintf(buf, cap, "%s", kQual[q]);
+        }
+        break;
+    }
+    case OPT_ANTI_ALIASING: {
+        int um = std::clamp(g_sh3_config.dx12_upscaler, 0, 3);
+        if (um == UPSCALER_DLSS) {
+            snprintf(buf, cap, "Auto (DLSS)");
+        } else if (um == UPSCALER_FSR) {
+            snprintf(buf, cap, "Auto (FSR)");
+        } else if (um == UPSCALER_DLAA) {
+            snprintf(buf, cap, "DLAA");
+        } else {
+            static const char *kAa[7] = {"Off", "FXAA", "SMAA", "MSAA 2x", "MSAA 4x", "DLAA", "FSR Native AA"};
+            int am = std::clamp(g_sh3_config.dx12_aa_mode, 0, 6);
+            if (am > AA_SMAA) am = AA_OFF;  // SH4: modes beyond SMAA are not active yet
+            snprintf(buf, cap, "%s", kAa[am]);
+        }
+        break;
+    }
+    case OPT_FRAME_GEN:
+        if (!dx_upscaler_fg_any_available()) {
+            snprintf(buf, cap, "Unavailable");
+        } else if (g_sh3_config.dx12_frame_gen) {
+            snprintf(buf, cap, "%s", dx_upscaler_fg_resolved_label());
+        } else {
+            snprintf(buf, cap, "Off");
+        }
+        break;
+    case OPT_REFLEX: {
+        static const char *kRef[3] = {"Off", "On", "On + Boost"};
+        int rm = std::clamp(g_sh3_config.dx12_reflex, 0, 2);
+        bool fg_forces_reflex = g_sh3_config.dx12_frame_gen && dx_upscaler_dlssg_available() &&
+                                g_sh3_config.dx12_upscaler != UPSCALER_FSR &&
+                                g_sh3_config.dx12_fg_backend != FG_BACKEND_FSR_FG;
+        if (fg_forces_reflex && rm == REFLEX_OFF) {
+            snprintf(buf, cap, "On (DLSS FG)");
+        } else {
+            snprintf(buf, cap, "%s", kRef[rm]);
+        }
+        break;
+    }
+    case OPT_RENDER_TIER:
+        if (dx_upscaler_is_scaling_active()) {
+            uint32_t rw = g_sh3_config.stats.upscale_in_w ? g_sh3_config.stats.upscale_in_w : g_sh3_config.stats.render_res_w;
+            uint32_t rh = g_sh3_config.stats.upscale_in_h ? g_sh3_config.stats.upscale_in_h : g_sh3_config.stats.render_res_h;
+            if (rw > 0u && rh > 0u) snprintf(buf, cap, "Auto (%ux%u)", rw, rh);
+            else snprintf(buf, cap, "Auto (Upscaler)");
+        } else {
+            snprintf(buf, cap, "%s", kRenderTiers[current_render_tier()].name);
+        }
+        break;
+    case OPT_SHADOWS:        snprintf(buf, cap, "%s", (MEM8(0x00BCC1BAu) == 0u) ? "On" : "Off"); break;
+    case OPT_RT_SHADOWS:     snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_shadows ? "On" : "Off"); break;
+    case OPT_RT_AO:          snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_ao ? "On" : "Off"); break;
+    case OPT_RT_REFLECTIONS: snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_reflections ? "On" : "Off"); break;
+    case OPT_RT_PATHTRACING: snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_pathtracing ? "On" : "Off"); break;
+    case OPT_LENS_FLARE:     snprintf(buf, cap, "%s", (MEM8(0x00BCC1B9u) == 0u) ? "High" : "Low"); break;
+    case OPT_NOISE_EFFECT:   snprintf(buf, cap, "%s", (MEM8(0x00BCC1AEu) != 0u) ? "On" : "Off"); break;
+    case OPT_ANISO_16X:      snprintf(buf, cap, "%s", g_sh3_config.dx12_aniso_16x ? "16x" : "Off"); break;
+    case OPT_POSTPROCESS:    snprintf(buf, cap, "%s", g_sh3_config.dx12_postprocess ? "On" : "Off"); break;
+    case OPT_FLASHLIGHT_BOOST: {
+        float v = clamp_f(g_sh3_config.dx12_flashlight_boost, 0.5f, 2.2f);
+        if (out_slider_t) *out_slider_t = (v - 0.5f) / (2.2f - 0.5f);
+        snprintf(buf, cap, "%.2fx", v);
+        break;
+    }
+    case OPT_GAMMA: {
+        float v = clamp_f(g_sh3_config.dx12_gamma, 0.5f, 2.0f);
+        if (out_slider_t) *out_slider_t = (v - 0.5f) / (2.0f - 0.5f);
+        snprintf(buf, cap, "%.1f", v);
+        break;
+    }
+
+    case OPT_MASTER_VOL: {
+        float v = clamp_f(g_sh3_config.master_volume, 0.0f, 1.0f);
+        if (out_slider_t) *out_slider_t = v;
+        snprintf(buf, cap, "%d%%", static_cast<int>(v * 100.0f + 0.5f));
+        break;
+    }
+    case OPT_MUSIC_VOL: {
+        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1A6u)), 0, 15);
+        if (out_slider_t) *out_slider_t = static_cast<float>(v) / 15.0f;
+        snprintf(buf, cap, "%d%%", static_cast<int>((static_cast<float>(v) / 15.0f) * 100.0f + 0.5f));
+        break;
+    }
+    case OPT_SFX_VOL: {
+        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1A7u)), 0, 15);
+        if (out_slider_t) *out_slider_t = static_cast<float>(v) / 15.0f;
+        snprintf(buf, cap, "%d%%", static_cast<int>((static_cast<float>(v) / 15.0f) * 100.0f + 0.5f));
+        break;
+    }
+    case OPT_SOUND_OUT:      snprintf(buf, cap, "%s", (MEM8(0x00BCC1A5u) == 0u) ? "Stereo" : "Monaural"); break;
+
+    case OPT_CONTROL_SCHEME: {
+        static const char *kSchemes[3] = {"Keyboard & Mouse", "Xbox Controller", "PlayStation Controller"};
+        int cs = std::clamp(g_sh3_config.control_scheme, 0, 2);
+        snprintf(buf, cap, "%s", kSchemes[cs]);
+        break;
+    }
+    case OPT_BUTTON_PROMPTS: {
+        static const char *kPrompts[4] = {"Auto", "Keyboard", "Xbox", "PlayStation"};
+        int bp = std::clamp(g_sh3_config.button_prompts, 0, 3);
+        snprintf(buf, cap, "%s", kPrompts[bp]);
+        break;
+    }
+    case OPT_CAM_MODE:       snprintf(buf, cap, "%s", g_sh3_config.camera_mode == CAM_OTS ? "Over-the-Shoulder" : "Original"); break;
+    case OPT_MOUSE_SENS: {
+        float v = clamp_f(g_sh3_config.mouse_sensitivity, 0.2f, 3.0f);
+        if (out_slider_t) *out_slider_t = (v - 0.2f) / (3.0f - 0.2f);
+        snprintf(buf, cap, "%.2f", v);
+        break;
+    }
+    case OPT_PAD_SENS: {
+        float v = clamp_f(g_sh3_config.controller_sensitivity, 0.2f, 3.0f);
+        if (out_slider_t) *out_slider_t = (v - 0.2f) / (3.0f - 0.2f);
+        snprintf(buf, cap, "%.2f", v);
+        break;
+    }
+    case OPT_INVERT_Y:       snprintf(buf, cap, "%s", g_sh3_config.invert_y ? "On" : "Off"); break;
+    case OPT_AIM_CROSSHAIR:  snprintf(buf, cap, "%s", g_sh3_config.modern_hud ? "On" : "Off"); break;
+    case OPT_VIBRATION: {
+        static const char *kVib[4] = {"Off", "Soft", "Normal", "Hard"};
+        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1A4u)), 0, 3);
+        snprintf(buf, cap, "%s", kVib[v]);
+        break;
+    }
+    case OPT_EDIT_KEYBINDS: {
+        static const char *kShortScheme[3] = {"Keyboard & Mouse", "Xbox Controller", "PlayStation"};
+        int cs = std::clamp(g_sh3_config.control_scheme, 0, 2);
+        snprintf(buf, cap, "%s", kShortScheme[cs]);
+        break;
+    }
+    case OPT_RESET_KB_BINDS:
+    case OPT_RESET_PAD_BINDS:
+        snprintf(buf, cap, "Restore Defaults");
+        break;
+
+    case OPT_SUBTITLES:      snprintf(buf, cap, "%s", (MEM8(0x00BCC1A2u) == 1u) ? "On" : "Off"); break;
+    case OPT_LANGUAGE: {
+        static const char *kLang[8] = {"Japanese", "English", "French", "German", "Italian", "Spanish", "Korean", "Chinese"};
+        int v = std::clamp(static_cast<int>(MEM8(0x070E66B1u)), 0, 7);
+        snprintf(buf, cap, "%s", kLang[v]);
+        break;
+    }
+    case OPT_BLOOD_COLOR: {
+        static const char *kBC[4] = {"Normal", "Green", "Violet", "Black"};
+        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1AAu)), 0, 3);
+        snprintf(buf, cap, "%s", kBC[v]);
+        break;
+    }
+    case OPT_BLOOD_VOL: {
+        static const char *kBV[3] = {"Little", "Normal", "Much"};
+        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1ABu)), 0, 2);
+        snprintf(buf, cap, "%s", kBV[v]);
+        break;
+    }
+    case OPT_WALK_RUN:       snprintf(buf, cap, "%s", (MEM8(0x00BCC1ACu) == 0u) ? "Normal" : "Reverse"); break;
+    case OPT_MAP_ZOOM:       snprintf(buf, cap, "%s", (MEM8(0x00BCC1ADu) == 0u) ? "Zoom In" : "Zoom Out"); break;
+    case OPT_LOW_HEALTH:     snprintf(buf, cap, "%s", (MEM8(0x00BCC1B0u) != 0u) ? "On" : "Off"); break;
+    case OPT_DISPLAY_SHARP:  snprintf(buf, cap, "%s", (MEM8(0x00BCC1AFu) == 0u) ? "Normal" : "Sharp"); break;
+    case OPT_CONTROL_TYPE:   snprintf(buf, cap, "%s", (MEM8(0x00BCC1A8u) == 0u) ? "3D Type" : "2D Type"); break;
+    case OPT_BULLET_ADJUST: {
+        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1B1u)), 1, 5);
+        snprintf(buf, cap, "x%d", v);
+        break;
+    }
+    case OPT_LIFE_DISPLAY:   snprintf(buf, cap, "%s", (MEM8(0x00BCC1B2u) != 0u) ? "On" : "Off"); break;
+    case OPT_BEGINNER_MODE:  snprintf(buf, cap, "%s", (MEM8(0x00BCC1B3u) != 0u) ? "On" : "Off"); break;
+
+    default: {
+        uint8_t *kp = keybind_ptr_for_id(id);
+        if (kp) {
+            if (g_opt.capturing_key && !g_opt.capturing_is_pad && g_opt.capturing_id == id) {
+                snprintf(buf, cap, "Press key / mouse...");
+            } else {
+                snprintf(buf, cap, "%s", modern_dik_display_name(*kp));
+            }
+            break;
+        }
+        uint8_t *pp = pad_bind_ptr_for_id(id);
+        if (pp) {
+            bool is_ps = (g_sh3_config.control_scheme == SCHEME_PS);
+            if (g_opt.capturing_key && g_opt.capturing_is_pad && g_opt.capturing_id == id) {
+                snprintf(buf, cap, "Press button...");
+            } else {
+                snprintf(buf, cap, "%s", modern_pad_btn_name(*pp, is_ps));
+            }
+            break;
+        }
+        buf[0] = '\0';
+        break;
+    }
+    }
+}
+
+static void set_opt_slider_norm(OptId id, float t, bool play_tick) {
+    if (sh4_locked_reason(id)) return;
+    t = clamp_f(t, 0.0f, 1.0f);
+    switch (id) {
+    case OPT_FLASHLIGHT_BOOST: {
+        float v = 0.5f + t * (2.2f - 0.5f);
+        v = floorf(v * 20.0f + 0.5f) / 20.0f;
+        if (fabsf(v - g_sh3_config.dx12_flashlight_boost) > 0.001f) {
+            g_sh3_config.dx12_flashlight_boost = v;
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
+    case OPT_GAMMA: {
+        float v = 0.5f + t * (2.0f - 0.5f);
+        v = floorf(v * 20.0f + 0.5f) / 20.0f;
+        if (fabsf(v - g_sh3_config.dx12_gamma) > 0.001f) {
+            g_sh3_config.dx12_gamma = v;
+            MEMF(0x00BCC098u) = v;
+            MEMF(0x00BCC09Cu) = v;
+            MEMF(0x00BCC0A0u) = v;
+            apply_sh3_ini_float(0x0068EEA8u, v);
+            apply_sh3_ini_float(0x0068EEA0u, v);
+            apply_sh3_ini_float(0x0068EE98u, v);
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
+    case OPT_MASTER_VOL: {
+        float v = floorf(t * 20.0f + 0.5f) / 20.0f;
+        if (fabsf(v - g_sh3_config.master_volume) > 0.001f) {
+            g_sh3_config.master_volume = v;
+            if (play_tick) play_opt_slider_sfx(7u, 0.56f, 240u);
+        }
+        break;
+    }
+    case OPT_MUSIC_VOL: {
+        int iv = std::clamp(static_cast<int>(t * 15.0f + 0.5f), 0, 15);
+        if (iv != static_cast<int>(MEM8(0x00BCC1A6u))) {
+            MEM8(0x00BCC1A6u) = static_cast<uint8_t>(iv);
+            g_sh3_config.sh3_music_volume = iv;
+            apply_sh3_u32_setter(0x0060D130u, static_cast<uint32_t>(iv));
+            apply_sh3_volume_float(0x0046DC00u, static_cast<float>(iv) / 15.0f);
+            if (play_tick) play_opt_slider_sfx(5u, 0.55f, 180u);
+        }
+        break;
+    }
+    case OPT_SFX_VOL: {
+        int iv = std::clamp(static_cast<int>(t * 15.0f + 0.5f), 0, 15);
+        if (iv != static_cast<int>(MEM8(0x00BCC1A7u))) {
+            MEM8(0x00BCC1A7u) = static_cast<uint8_t>(iv);
+            g_sh3_config.sh3_sfx_volume = iv;
+            apply_sh3_u32_setter(0x0060D160u, static_cast<uint32_t>(iv));
+            apply_sh3_volume_float(0x0046C9A0u, static_cast<float>(iv) / 15.0f);
+            if (play_tick) play_opt_slider_sfx(7u, 0.56f, 240u);
+        }
+        break;
+    }
+    case OPT_MOUSE_SENS: {
+        float v = 0.2f + t * (3.0f - 0.2f);
+        v = floorf(v * 20.0f + 0.5f) / 20.0f;
+        if (fabsf(v - g_sh3_config.mouse_sensitivity) > 0.001f) {
+            g_sh3_config.mouse_sensitivity = v;
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
+    case OPT_PAD_SENS: {
+        float v = 0.2f + t * (3.0f - 0.2f);
+        v = floorf(v * 20.0f + 0.5f) / 20.0f;
+        if (fabsf(v - g_sh3_config.controller_sensitivity) > 0.001f) {
+            g_sh3_config.controller_sensitivity = v;
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void step_opt_row(OptId id, int delta) {
+    if (sh4_locked_reason(id)) return;
+    if (delta == 0) return;
+    switch (id) {
+    case OPT_UI_STYLE:
+        g_sh3_config.modern_mode = !g_sh3_config.modern_mode;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        if (!g_sh3_config.modern_mode) {
+            flush_pending_render_res_if_ready(SDL_GetTicks(), true);
+            g_opt.active = false;
+            g_opt.closing = false;
+            g_opt.in_keybinds_screen = false;
+            g_opt.capturing_key = false;
+            g_opt.capturing_is_pad = false;
+            g_opt.dragging_slider = false;
+            MEM8(0x00BCC17Au) = 0u;
+            MEM8(0x00BCC17Bu) = 0u;
+            MEM8(0x00BCC17Cu) = 0u;
+            rt_show_toast("UI Style: Classic");
+        } else {
+            rt_show_toast("UI Style: Definitive");
+        }
+        break;
+    case OPT_SCREEN_MODE: {
+        int sm = (g_sh3_config.screen_mode + delta + 3) % 3;
+        rt_set_screen_mode(sm, g_sh3_config.default_game_w, g_sh3_config.default_game_h);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_RESOLUTION: {
+        uint32_t nmodes = 0;
+        const Sh3DisplayMode *modes = rt_get_display_modes(&nmodes);
+        if (modes && nmodes > 0) {
+            int cur = 0;
+            for (uint32_t i = 0; i < nmodes; i++) {
+                if (modes[i].w == g_sh3_config.default_game_w && modes[i].h == g_sh3_config.default_game_h) {
+                    cur = static_cast<int>(i);
+                    break;
+                }
+            }
+            int next = (cur + delta + static_cast<int>(nmodes)) % static_cast<int>(nmodes);
+            uint32_t nw = modes[next].w, nh = modes[next].h;
+            g_sh3_config.default_game_w = nw;
+            g_sh3_config.default_game_h = nh;
+            rt_res_w = nw;
+            rt_res_h = nh;
+            MEM32(0x0072C780u) = nw;
+            MEM32(0x0072C784u) = nh;
+            MEM32(0x0072C788u) = nw;
+            MEM32(0x0072C78Cu) = nh;
+            MEM8(0x0072C655u) = 1u;
+            if (g_sh3_config.screen_mode == SCREEN_WINDOWED) {
+                rt_set_screen_mode(SCREEN_WINDOWED, nw, nh);
+            }
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    }
+    case OPT_VSYNC:
+        g_sh3_config.vsync = !g_sh3_config.vsync;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_FPS_CAP: {
+        static const int kOrder[5] = {FPS_CAP_30, FPS_CAP_60, FPS_CAP_120, FPS_CAP_144, FPS_CAP_UNCAPPED};
+        int pos = 1;
+        for (int i = 0; i < 5; i++) if (kOrder[i] == g_sh3_config.fps_cap) { pos = i; break; }
+        pos = (pos + delta + 5) % 5;
+        g_sh3_config.fps_cap = kOrder[pos];
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_WIDESCREEN_HOR:
+        g_sh3_config.widescreen_fix = !g_sh3_config.widescreen_fix;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_UI_WIDESCREEN:
+        g_sh3_config.modern_ui_widescreen = !g_sh3_config.modern_ui_widescreen;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+
+    case OPT_UPSCALER: {
+        int avail[4];
+        int count = 0;
+        avail[count++] = UPSCALER_OFF;
+        if (dx_upscaler_dlss_available()) {
+            avail[count++] = UPSCALER_DLSS;
+            avail[count++] = UPSCALER_DLAA;
+        }
+        if (dx_upscaler_fsr_available()) {
+            avail[count++] = UPSCALER_FSR;
+        }
+        int pos = 0;
+        for (int i = 0; i < count; i++) {
+            if (avail[i] == g_sh3_config.dx12_upscaler) { pos = i; break; }
+        }
+        pos = (pos + delta + count) % count;
+        g_sh3_config.dx12_upscaler = avail[pos];
+        if (g_sh3_config.dx12_upscaler == UPSCALER_DLAA) {
+            g_sh3_config.dx12_aa_mode = AA_DLAA;
+        } else if (g_sh3_config.dx12_upscaler == UPSCALER_OFF &&
+                   (g_sh3_config.dx12_aa_mode == AA_DLAA || g_sh3_config.dx12_aa_mode == AA_FSR_NATIVE)) {
+            g_sh3_config.dx12_aa_mode = AA_OFF;
+        }
+        if (g_sh3_config.dx12_upscaler == UPSCALER_DLSS && g_sh3_config.dx12_upscale_quality > UPSCALE_ULTRA_PERF) {
+            g_sh3_config.dx12_upscale_quality = UPSCALE_QUALITY;
+        }
+        build_opt_rows_for_tab(OPT_TAB_GRAPHICS);
+        for (int r = 0; r < g_opt.row_count; r++) {
+            if (g_opt.rows[r].id == OPT_UPSCALER) {
+                g_opt.sel_row = r;
+                g_opt.active_row = g_opt.pointer_mode ? -1 : r;
+                break;
+            }
+        }
+        ensure_opt_sel_visible();
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_ANTI_ALIASING: {
+        int um = g_sh3_config.dx12_upscaler;
+        if (um == UPSCALER_DLSS || um == UPSCALER_FSR) break;
+        int avail[7];
+        int count = 0;
+        avail[count++] = AA_OFF;
+        avail[count++] = AA_FXAA;
+        avail[count++] = AA_SMAA;
+        // SH4: MSAA / DLAA / FSR Native AA need SH4 3D-scene detection (coming soon).
+        int cur = (um == UPSCALER_DLAA) ? AA_DLAA : g_sh3_config.dx12_aa_mode;
+        int pos = 0;
+        for (int i = 0; i < count; i++) {
+            if (avail[i] == cur) { pos = i; break; }
+        }
+        pos = (pos + delta + count) % count;
+        int next_aa = avail[pos];
+        g_sh3_config.dx12_aa_mode = next_aa;
+        if (next_aa == AA_DLAA) {
+            g_sh3_config.dx12_upscaler = UPSCALER_DLAA;
+        } else if (g_sh3_config.dx12_upscaler == UPSCALER_DLAA) {
+            g_sh3_config.dx12_upscaler = UPSCALER_OFF;
+        }
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_UPSCALE_QUALITY: {
+        int um = g_sh3_config.dx12_upscaler;
+        if (um == UPSCALER_DLSS || um == UPSCALER_FSR) {
+            int nq = (um == UPSCALER_FSR) ? 5 : 4;
+            int q = std::clamp(g_sh3_config.dx12_upscale_quality, 0, nq - 1);
+            g_sh3_config.dx12_upscale_quality = (q + delta + nq) % nq;
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    }
+    case OPT_FRAME_GEN:
+        if (dx_upscaler_fg_any_available()) {
+            g_sh3_config.dx12_frame_gen = !g_sh3_config.dx12_frame_gen;
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    case OPT_REFLEX:
+        if (dx_upscaler_reflex_available()) {
+            g_sh3_config.dx12_reflex = (g_sh3_config.dx12_reflex + delta + 3) % 3;
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    case OPT_RENDER_TIER: {
+        if (dx_upscaler_is_scaling_active()) break;
+        int tier = (current_render_tier() + delta + 5) % 5;
+        uint32_t rw = kRenderTiers[tier].w;
+        uint32_t rh = kRenderTiers[tier].h;
+        g_sh3_config.render_res_w = rw;
+        g_sh3_config.render_res_h = rh;
+        g_sh3_config.user_render_res_w = rw;
+        g_sh3_config.user_render_res_h = rh;
+        g_sh3_config.stats.render_res_w = rw;
+        g_sh3_config.stats.render_res_h = rh;
+        g_opt.pending_rr_w = rw;
+        g_opt.pending_rr_h = rh;
+        g_opt.pending_rr_apply_ms = SDL_GetTicks() + 240u;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_SHADOWS: {
+        uint8_t nv = (MEM8(0x00BCC1BAu) == 0u) ? 1u : 0u;
+        MEM8(0x00BCC1BAu) = nv;
+        g_sh3_config.sh3_shadows = static_cast<int>(nv);
+        apply_sh3_ini_int(0x006942ACu, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_RT_SHADOWS:
+        if (dx_rt_supported()) {
+            g_sh3_config.dx12_rt_shadows = !g_sh3_config.dx12_rt_shadows;
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    case OPT_RT_AO:
+        if (dx_rt_supported()) {
+            g_sh3_config.dx12_rt_ao = !g_sh3_config.dx12_rt_ao;
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    case OPT_RT_REFLECTIONS:
+        if (dx_rt_supported()) {
+            g_sh3_config.dx12_rt_reflections = !g_sh3_config.dx12_rt_reflections;
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    case OPT_RT_PATHTRACING:
+        if (dx_rt_supported()) {
+            g_sh3_config.dx12_rt_pathtracing = !g_sh3_config.dx12_rt_pathtracing;
+            play_opt_sfx(5u);
+            sh3_save_config();
+        }
+        break;
+    case OPT_LENS_FLARE: {
+        uint8_t nv = (MEM8(0x00BCC1B9u) == 0u) ? 1u : 0u;
+        MEM8(0x00BCC1B9u) = nv;
+        g_sh3_config.sh3_lens_flare = static_cast<int>(nv);
+        apply_sh3_ini_int(0x00691250u, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_NOISE_EFFECT: {
+        uint8_t nv = (MEM8(0x00BCC1AEu) != 0u) ? 0u : 1u;
+        MEM8(0x00BCC1AEu) = nv;
+        g_sh3_config.sh3_noise_effect = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CCE0u, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_ANISO_16X:
+        g_sh3_config.dx12_aniso_16x = !g_sh3_config.dx12_aniso_16x;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_POSTPROCESS:
+        g_sh3_config.dx12_postprocess = !g_sh3_config.dx12_postprocess;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_FLASHLIGHT_BOOST: {
+        float t = (g_sh3_config.dx12_flashlight_boost - 0.5f) / (2.2f - 0.5f) + static_cast<float>(delta) * 0.05f;
+        set_opt_slider_norm(OPT_FLASHLIGHT_BOOST, t, true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_GAMMA: {
+        float v = clamp_f(g_sh3_config.dx12_gamma + static_cast<float>(delta) * 0.1f, 0.5f, 2.0f);
+        set_opt_slider_norm(OPT_GAMMA, (v - 0.5f) / (2.0f - 0.5f), true);
+        sh3_save_config();
+        break;
+    }
+
+    case OPT_MASTER_VOL: {
+        float v = clamp_f(g_sh3_config.master_volume + static_cast<float>(delta) * 0.05f, 0.0f, 1.0f);
+        set_opt_slider_norm(OPT_MASTER_VOL, v, true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_MUSIC_VOL: {
+        int nv = std::clamp(static_cast<int>(MEM8(0x00BCC1A6u)) + delta, 0, 15);
+        set_opt_slider_norm(OPT_MUSIC_VOL, static_cast<float>(nv) / 15.0f, true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_SFX_VOL: {
+        int nv = std::clamp(static_cast<int>(MEM8(0x00BCC1A7u)) + delta, 0, 15);
+        set_opt_slider_norm(OPT_SFX_VOL, static_cast<float>(nv) / 15.0f, true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_SOUND_OUT: {
+        uint8_t nv = (MEM8(0x00BCC1A5u) == 0u) ? 2u : 0u;
+        MEM8(0x00BCC1A5u) = nv;
+        g_sh3_config.sh3_sound_output = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CBD0u, nv);
+        apply_sh3_u32_setter(0x0046BAA0u, (nv == 2u) ? 1u : 0u);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+
+    case OPT_CONTROL_SCHEME:
+        g_sh3_config.control_scheme = (g_sh3_config.control_scheme + delta + 3) % 3;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_BUTTON_PROMPTS:
+        g_sh3_config.button_prompts = (g_sh3_config.button_prompts + delta + 4) % 4;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_CAM_MODE:
+        g_sh3_config.camera_mode = (g_sh3_config.camera_mode == CAM_OTS) ? CAM_ORIGINAL : CAM_OTS;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_MOUSE_SENS: {
+        float v = clamp_f(g_sh3_config.mouse_sensitivity + static_cast<float>(delta) * 0.1f, 0.2f, 3.0f);
+        set_opt_slider_norm(OPT_MOUSE_SENS, (v - 0.2f) / (3.0f - 0.2f), true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_PAD_SENS: {
+        float v = clamp_f(g_sh3_config.controller_sensitivity + static_cast<float>(delta) * 0.1f, 0.2f, 3.0f);
+        set_opt_slider_norm(OPT_PAD_SENS, (v - 0.2f) / (3.0f - 0.2f), true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_INVERT_Y:
+        g_sh3_config.invert_y = !g_sh3_config.invert_y;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_AIM_CROSSHAIR:
+        g_sh3_config.modern_hud = !g_sh3_config.modern_hud;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_VIBRATION: {
+        int nv = (static_cast<int>(MEM8(0x00BCC1A4u)) + delta + 4) % 4;
+        MEM8(0x00BCC1A4u) = static_cast<uint8_t>(nv);
+        g_sh3_config.sh3_vibration = nv;
+        apply_sh3_u32_setter(0x0060CB10u, static_cast<uint32_t>(nv));
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+
+    case OPT_SUBTITLES: {
+        uint8_t nv = (MEM8(0x00BCC1A2u) == 1u) ? 0u : 1u;
+        MEM8(0x00BCC1A2u) = nv;
+        g_sh3_config.sh3_subtitles = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CAF0u, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_LANGUAGE: {
+        int nv = (static_cast<int>(MEM8(0x070E66B1u)) + delta + 8) % 8;
+        MEM8(0x00BCC1A1u) = static_cast<uint8_t>(nv);
+        g_sh3_config.sh3_language = nv;
+        apply_sh3_u32_setter(0x0060CAD0u, static_cast<uint32_t>(nv));
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_BLOOD_COLOR: {
+        int nv = (static_cast<int>(MEM8(0x00BCC1AAu)) + delta + 4) % 4;
+        MEM8(0x00BCC1AAu) = static_cast<uint8_t>(nv);
+        g_sh3_config.sh3_blood_color = nv;
+        apply_sh3_u32_setter(0x0060CC20u, static_cast<uint32_t>(nv));
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_BLOOD_VOL: {
+        int nv = (static_cast<int>(MEM8(0x00BCC1ABu)) + delta + 3) % 3;
+        MEM8(0x00BCC1ABu) = static_cast<uint8_t>(nv);
+        g_sh3_config.sh3_blood_volume = nv;
+        apply_sh3_u32_setter(0x0060CC40u, static_cast<uint32_t>(nv));
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_WALK_RUN: {
+        uint8_t nv = (MEM8(0x00BCC1ACu) == 0u) ? 1u : 0u;
+        MEM8(0x00BCC1ACu) = nv;
+        g_sh3_config.sh3_walk_run = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CC60u, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_MAP_ZOOM: {
+        uint8_t nv = (MEM8(0x00BCC1ADu) == 0u) ? 1u : 0u;
+        MEM8(0x00BCC1ADu) = nv;
+        g_sh3_config.sh3_map_zoom = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CCC0u, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_LOW_HEALTH: {
+        uint8_t nv = (MEM8(0x00BCC1B0u) != 0u) ? 0u : 1u;
+        MEM8(0x00BCC1B0u) = nv;
+        g_sh3_config.sh3_low_health = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CB90u, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_DISPLAY_SHARP: {
+        uint8_t nv = (MEM8(0x00BCC1AFu) == 0u) ? 1u : 0u;
+        MEM8(0x00BCC1AFu) = nv;
+        g_sh3_config.sh3_display_sharp = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CF20u, nv);
+        {
+            InvGuestGuard guard;
+            guest_call(nv ? 0x00426D30u : 0x00426D50u, 0, nullptr, 0);
+        }
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_CONTROL_TYPE: {
+        uint8_t nv = (MEM8(0x00BCC1A8u) == 0u) ? 1u : 0u;
+        MEM8(0x00BCC1A8u) = nv;
+        g_sh3_config.sh3_control_type = static_cast<int>(nv);
+        apply_sh3_u32_setter(0x0060CC80u, nv);
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
+    case OPT_BULLET_ADJUST: {
+        int cur = std::clamp(static_cast<int>(MEM8(0x00BCC1B1u)), 1, 5);
+        int nv = ((cur - 1 + delta + 5) % 5) + 1;
+        MEM8(0x00BCC1B1u) = static_cast<uint8_t>(nv);
+        apply_sh3_u32_setter(0x0060CCA0u, static_cast<uint32_t>(nv));
+        play_opt_sfx(5u);
+        break;
+    }
+    case OPT_LIFE_DISPLAY: {
+        uint8_t nv = (MEM8(0x00BCC1B2u) != 0u) ? 0u : 1u;
+        MEM8(0x00BCC1B2u) = nv;
+        apply_sh3_u32_setter(0x0060CE50u, nv);
+        play_opt_sfx(5u);
+        break;
+    }
+    case OPT_BEGINNER_MODE: {
+        uint8_t nv = (MEM8(0x00BCC1B3u) != 0u) ? 0u : 1u;
+        MEM8(0x00BCC1B3u) = nv;
+        apply_sh3_u32_setter(0x0060CEB0u, nv);
+        play_opt_sfx(5u);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void assign_keybind_no_conflict(OptId target_id, uint8_t new_dik) {
+    uint8_t *dst = keybind_ptr_for_id(target_id);
+    if (!dst || new_dik == 0u) return;
+    uint8_t old_dik = *dst;
+    static const OptId kAllKeys[] = {
+        OPT_KEY_FWD, OPT_KEY_BACK, OPT_KEY_LEFT, OPT_KEY_RIGHT,
+        OPT_KEY_AIM, OPT_KEY_FIRE, OPT_KEY_INTERACT,
+        OPT_KEY_FLASHLIGHT, OPT_KEY_INVENTORY, OPT_KEY_RELOAD, OPT_KEY_RUN,
+        OPT_KEY_MAP, OPT_KEY_FREELOOK, OPT_KEY_QSAVE, OPT_KEY_QLOAD,
+    };
+    for (OptId other : kAllKeys) {
+        if (other == target_id) continue;
+        uint8_t *op = keybind_ptr_for_id(other);
+        if (op && *op == new_dik) {
+            *op = old_dik;
+        }
+    }
+    *dst = new_dik;
+    sh3_save_config();
+}
+
+static void assign_pad_bind_no_conflict(OptId target_id, uint8_t new_pad) {
+    uint8_t *dst = pad_bind_ptr_for_id(target_id);
+    if (!dst || new_pad >= PAD_BTN_COUNT) return;
+    uint8_t old_pad = *dst;
+    static const OptId kAllPads[] = {
+        OPT_PAD_AIM, OPT_PAD_FIRE, OPT_PAD_INTERACT, OPT_PAD_RUN, OPT_PAD_RELOAD,
+        OPT_PAD_FLASHLIGHT, OPT_PAD_INVENTORY, OPT_PAD_MAP, OPT_PAD_PAUSE,
+        OPT_PAD_FREELOOK, OPT_PAD_CANCEL,
+    };
+    for (OptId other : kAllPads) {
+        if (other == target_id) continue;
+        uint8_t *op = pad_bind_ptr_for_id(other);
+        if (op && *op == new_pad) {
+            *op = old_pad;
+        }
+    }
+    *dst = new_pad;
+    sh3_save_config();
+}
+
+static void draw_sh3_options_subway_bg(void) {
+    InvGuestGuard guard;
+    guest_call(0x005FAAD0u, 0, nullptr, 0);
+    uint32_t zero = 0u, four = 4u;
+    uint32_t esi_va = guest_call(0x004DC540u, 1, &zero, 0);
+    uint32_t tex_va = guest_call(0x004DC530u, 1, &four, 0);
+    if (valid_guest_ptr(esi_va)) {
+        MEM32(esi_va)       = tex_va;
+        MEM32(esi_va + 4u)  = 0xFFFFFFFFu;
+        MEM32(esi_va + 8u)  = 0xFFFFFFFFu;
+        MEM16(esi_va + 0xCu) = 0u;
+        guest_call(0x004DCCB0u, 1, &esi_va, 0);
+    }
+    uint32_t ebp_va = guest_call(0x004DC510u, 1, &zero, 0);
+    if (valid_guest_ptr(ebp_va)) {
+        memcpy(GPTR(ebp_va), GPTR(0x00BB3100u), 0x11u * 4u);
+        uint32_t tex2_va = guest_call(0x004DC530u, 1, &four, 0);
+        MEM32(ebp_va)       = tex2_va;
+        MEM32(ebp_va + 4u)  = 0xFFFFFFFFu;
+        MEM32(ebp_va + 8u)  = 0xFFFFFFFFu;
+        MEM16(ebp_va + 0x40u) = 1u;
+        MEM16(ebp_va + 0x42u) = static_cast<uint16_t>(MEM16(ebp_va + 0x42u) | 1u);
+        guest_call(0x004DCCC0u, 1, &ebp_va, 0);
+    }
+}
+
+static int detected_device_to_scheme(int dev) {
+    if (dev == PROMPT_PS) return SCHEME_PS;
+    if (dev == PROMPT_XBOX) return SCHEME_XBOX;
+    return SCHEME_KB_MOUSE;
+}
+
+static void switch_opt_tab(int new_tab, Uint64 now_ms) {
+    new_tab = (new_tab + OPT_TAB_COUNT) % OPT_TAB_COUNT;
+    if (new_tab == g_opt.cur_tab && !g_opt.in_keybinds_screen) return;
+    g_opt.cur_tab = new_tab;
+    g_opt.in_keybinds_screen = false;
+    g_opt.scroll_top = 0;
+    g_opt.capturing_key = false;
+    g_opt.capturing_is_pad = false;
+    g_opt.dragging_slider = false;
+    g_opt.tab_change_ms = now_ms;
+    build_opt_rows_for_tab(new_tab);
+    g_opt.sel_row = find_first_selectable_opt_row();
+    g_opt.active_row = g_opt.pointer_mode ? -1 : g_opt.sel_row;
+    memset(g_opt.row_glow, 0, sizeof(g_opt.row_glow));
+    if (!g_opt.pointer_mode && g_opt.sel_row >= 0 && g_opt.sel_row < kOptMaxRows) {
+        g_opt.row_glow[g_opt.sel_row] = 1.0f;
+    }
+    play_opt_sfx(1u);
+}
+
+static void enter_keybinds_screen(Uint64 now_ms) {
+    g_opt.kb_saved_sel_row = g_opt.sel_row;
+    g_opt.kb_saved_scroll_top = g_opt.scroll_top;
+    g_opt.in_keybinds_screen = true;
+    g_opt.scroll_top = 0;
+    g_opt.capturing_key = false;
+    g_opt.capturing_is_pad = false;
+    g_opt.dragging_slider = false;
+    g_opt.tab_change_ms = now_ms;
+    build_opt_rows_for_tab(OPT_TAB_CONTROLS);
+    g_opt.sel_row = find_first_selectable_opt_row();
+    g_opt.active_row = g_opt.pointer_mode ? -1 : g_opt.sel_row;
+    memset(g_opt.row_glow, 0, sizeof(g_opt.row_glow));
+    memset(g_opt.scheme_glow, 0, sizeof(g_opt.scheme_glow));
+    int cs = std::clamp(g_sh3_config.control_scheme, 0, 2);
+    g_opt.scheme_glow[cs] = 1.0f;
+    if (!g_opt.pointer_mode && g_opt.sel_row >= 0 && g_opt.sel_row < kOptMaxRows) {
+        g_opt.row_glow[g_opt.sel_row] = 1.0f;
+    }
+    play_opt_sfx(3u);
+}
+
+static void exit_keybinds_screen(Uint64 now_ms) {
+    g_opt.in_keybinds_screen = false;
+    g_opt.capturing_key = false;
+    g_opt.capturing_is_pad = false;
+    g_opt.dragging_slider = false;
+    g_opt.tab_change_ms = now_ms;
+    build_opt_rows_for_tab(OPT_TAB_CONTROLS);
+    g_opt.sel_row = std::clamp(g_opt.kb_saved_sel_row, 0, std::max(0, g_opt.row_count - 1));
+    if (!opt_row_selectable(g_opt.sel_row)) g_opt.sel_row = find_first_selectable_opt_row();
+    g_opt.scroll_top = g_opt.kb_saved_scroll_top;
+    ensure_opt_sel_visible();
+    g_opt.active_row = g_opt.pointer_mode ? -1 : g_opt.sel_row;
+    memset(g_opt.row_glow, 0, sizeof(g_opt.row_glow));
+    if (!g_opt.pointer_mode && g_opt.sel_row >= 0 && g_opt.sel_row < kOptMaxRows) {
+        g_opt.row_glow[g_opt.sel_row] = 1.0f;
+    }
+    play_opt_sfx(4u);
+}
+
+static void switch_keybind_scheme(int new_scheme, Uint64 now_ms) {
+    new_scheme = (new_scheme + 3) % 3;
+    if (new_scheme == g_sh3_config.control_scheme) return;
+    g_sh3_config.control_scheme = new_scheme;
+    sh3_save_config();
+    g_opt.capturing_key = false;
+    g_opt.capturing_is_pad = false;
+    g_opt.scroll_top = 0;
+    g_opt.tab_change_ms = now_ms;
+    build_opt_rows_for_tab(OPT_TAB_CONTROLS);
+    g_opt.sel_row = find_first_selectable_opt_row();
+    g_opt.active_row = g_opt.pointer_mode ? -1 : g_opt.sel_row;
+    memset(g_opt.row_glow, 0, sizeof(g_opt.row_glow));
+    if (!g_opt.pointer_mode && g_opt.sel_row >= 0 && g_opt.sel_row < kOptMaxRows) {
+        g_opt.row_glow[g_opt.sel_row] = 1.0f;
+    }
+    play_opt_sfx(1u);
+}
+
+static void draw_controller_diagram(ImDrawList *dl, ImFont *serif, ImFont *sans,
+                                    float vp_x, float vp_y, float vp_w, float vp_h,
+                                    float scale, float alpha, float pulse, float glow_in, float glow_out,
+                                    bool is_ps, int highlighted_pad_btn) {
+    if (alpha <= 0.01f) return;
+
+    uint32_t tex_w = 0, tex_h = 0;
+    uint64_t tex_id = is_ps ? d3d12_get_ps_ctrl_tex(&tex_w, &tex_h)
+                            : d3d12_get_xbox_ctrl_tex(&tex_w, &tex_h);
+    if (tex_id == 0ull || tex_w == 0 || tex_h == 0) return;
+
+    float aspect = static_cast<float>(tex_w) / static_cast<float>(tex_h);
+    float img_w  = vp_w * 0.252f;
+    float img_h  = img_w / aspect;
+    float diag_cx = vp_x + vp_w * 0.742f;
+    float diag_cy = vp_y + vp_h * 0.486f;
+    float img_x0 = diag_cx - img_w * 0.5f;
+    float img_y0 = diag_cy - img_h * 0.5f;
+    float img_x1 = img_x0 + img_w;
+    float img_y1 = img_y0 + img_h;
+
+    draw_smooth_radial_glow(dl, diag_cx, diag_cy, img_w * 0.68f, img_h * 0.74f,
+                            18, 11, 10, static_cast<int>(135.0f * alpha));
+
+    struct CtrlPt { float u; float v; float ax; float ay; int align; };
+    static const CtrlPt kXboxPts[PAD_BTN_COUNT] = {
+         {0.754f, 0.402f,  1.075f,  0.56f, +1},
+         {0.822f, 0.309f,  1.075f,  0.40f, +1},
+         {0.687f, 0.309f,  1.075f,  0.72f, +1},
+         {0.754f, 0.218f,  1.075f,  0.24f, +1},
+         {0.245f, 0.085f, -0.075f,  0.09f, -1},
+         {0.755f, 0.085f,  1.075f,  0.08f, +1},
+         {0.265f, 0.048f, -0.075f, -0.09f, -1},
+         {0.735f, 0.048f,  1.075f, -0.09f, +1},
+         {0.427f, 0.309f,  0.340f, -0.19f,  0},
+         {0.573f, 0.309f,  0.660f, -0.19f,  0},
+         {0.242f, 0.312f, -0.075f,  0.30f, -1},
+         {0.625f, 0.525f,  0.640f,  1.06f,  0},
+         {0.371f, 0.458f, -0.075f,  0.48f, -1},
+         {0.371f, 0.598f, -0.075f,  0.80f, -1},
+         {0.322f, 0.528f, -0.075f,  0.64f, -1},
+         {0.420f, 0.528f,  0.380f,  1.06f,  0},
+    };
+    static const CtrlPt kPsPts[PAD_BTN_COUNT] = {
+         {0.803f, 0.411f,  1.075f,  0.56f, +1},
+         {0.873f, 0.309f,  1.075f,  0.40f, +1},
+         {0.733f, 0.309f,  1.075f,  0.72f, +1},
+         {0.803f, 0.207f,  1.075f,  0.24f, +1},
+         {0.198f, 0.068f, -0.075f,  0.09f, -1},
+         {0.802f, 0.068f,  1.075f,  0.08f, +1},
+         {0.200f, 0.036f, -0.075f, -0.09f, -1},
+         {0.800f, 0.036f,  1.075f, -0.09f, +1},
+         {0.500f, 0.210f,  0.380f, -0.19f,  0},
+         {0.726f, 0.155f,  0.680f, -0.19f,  0},
+         {0.346f, 0.505f,  0.340f,  1.06f,  0},
+         {0.654f, 0.505f,  0.660f,  1.06f,  0},
+         {0.197f, 0.236f, -0.075f,  0.28f, -1},
+         {0.197f, 0.382f, -0.075f,  0.60f, -1},
+         {0.149f, 0.309f, -0.075f,  0.44f, -1},
+         {0.245f, 0.309f, -0.075f,  0.76f, -1},
+    };
+    const CtrlPt *pts = is_ps ? kPsPts : kXboxPts;
+
+    for (int b = 0; b < PAD_BTN_COUNT; b++) {
+        float target = (b == highlighted_pad_btn) ? 1.0f : 0.0f;
+        float rate = (target > g_opt.ctrl_btn_glow[b]) ? glow_in : glow_out;
+        g_opt.ctrl_btn_glow[b] += (target - g_opt.ctrl_btn_glow[b]) * rate;
+    }
+
+    dl->AddImage(static_cast<ImTextureID>(tex_id),
+                 ImVec2(img_x0, img_y0), ImVec2(img_x1, img_y1),
+                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                 IM_COL32(236, 228, 218, static_cast<int>(212.0f * alpha)));
+
+    for (int b = 0; b < PAD_BTN_COUNT; b++) {
+        float bg = clamp_f(g_opt.ctrl_btn_glow[b], 0.0f, 1.0f);
+        if (bg <= 0.005f) continue;
+        float bx = img_x0 + pts[b].u * img_w;
+        float by = img_y0 + pts[b].v * img_h;
+        float r_outer = 34.0f * scale * (0.92f + 0.14f * pulse);
+        float r_inner = 15.0f * scale;
+        draw_smooth_radial_glow(dl, bx, by, r_outer, r_outer,
+                                204, 62, 46, static_cast<int>(225.0f * alpha * bg * pulse));
+        draw_smooth_radial_glow(dl, bx, by, r_inner, r_inner,
+                                255, 194, 162, static_cast<int>(165.0f * alpha * bg * pulse));
+    }
+
+    struct LiveBindItem { uint8_t btn; const char *short_lbl; };
+    const LiveBindItem live_binds[11] = {
+        {g_sh3_config.pad_aim,        "Aim"},
+        {g_sh3_config.pad_fire,       "Fire / Attack"},
+        {g_sh3_config.pad_interact,   "Interact"},
+        {g_sh3_config.pad_run,        "Run"},
+        {g_sh3_config.pad_reload,     "Reload"},
+        {g_sh3_config.pad_flashlight, "Flashlight"},
+        {g_sh3_config.pad_inventory,  "Inventory"},
+        {g_sh3_config.pad_map,        "Map"},
+        {g_sh3_config.pad_pause,      "Pause"},
+        {g_sh3_config.pad_free_look,  "Free Look"},
+        {g_sh3_config.pad_cancel,     "Cancel"},
+    };
+
+    float lbl_sz = 17.5f * scale;
+    float key_sz = 12.5f * scale;
+    float line_th = std::max(1.0f, 1.15f * scale);
+
+    for (const LiveBindItem &bi : live_binds) {
+        if (bi.btn >= PAD_BTN_COUNT) continue;
+        const CtrlPt &pt = pts[bi.btn];
+        float bg = clamp_f(g_opt.ctrl_btn_glow[bi.btn], 0.0f, 1.0f);
+
+        float bx = img_x0 + pt.u * img_w;
+        float by = img_y0 + pt.v * img_h;
+        float ax = img_x0 + pt.ax * img_w;
+        float ay = img_y0 + pt.ay * img_h;
+
+        ImU32 ln_col = IM_COL32(
+            static_cast<int>(184.0f + (246.0f - 184.0f) * bg),
+            static_cast<int>(172.0f + (152.0f - 172.0f) * bg),
+            static_cast<int>(160.0f + (126.0f - 160.0f) * bg),
+            static_cast<int>((78.0f + 150.0f * bg) * alpha));
+        ImU32 dot_col = IM_COL32(
+            static_cast<int>(218.0f + (255.0f - 218.0f) * bg),
+            static_cast<int>(204.0f + (208.0f - 204.0f) * bg),
+            static_cast<int>(188.0f + (178.0f - 188.0f) * bg),
+            static_cast<int>((135.0f + 120.0f * bg) * alpha));
+
+        float mid_x = (pt.align != 0) ? (ax + (pt.align < 0 ? 18.0f : -18.0f) * scale) : ax;
+        float mid_y = (pt.align != 0) ? ay : (ay + ((ay < by) ? 14.0f : -14.0f) * scale);
+        dl->AddLine(ImVec2(bx, by), ImVec2(mid_x, mid_y), ln_col, line_th * (1.0f + 0.35f * bg));
+        dl->AddLine(ImVec2(mid_x, mid_y), ImVec2(ax, ay), ln_col, line_th * (1.0f + 0.35f * bg));
+        dl->AddCircleFilled(ImVec2(bx, by), (2.4f + 1.4f * bg) * scale, dot_col, 12);
+
+        const char *bname = modern_pad_btn_name(bi.btn, is_ps);
+        ImVec2 lsz = serif->CalcTextSizeA(lbl_sz, FLT_MAX, 0.0f, bi.short_lbl);
+        ImVec2 bsz = sans->CalcTextSizeA(key_sz, FLT_MAX, 0.0f, bname);
+
+        ImU32 txt_col = IM_COL32(
+            static_cast<int>(184.0f + (255.0f - 184.0f) * bg),
+            static_cast<int>(176.0f + (246.0f - 176.0f) * bg),
+            static_cast<int>(166.0f + (236.0f - 166.0f) * bg),
+            static_cast<int>((182.0f + 73.0f * bg) * alpha));
+        ImU32 tag_col = IM_COL32(
+            static_cast<int>(174.0f + (236.0f - 174.0f) * bg),
+            static_cast<int>(142.0f + (146.0f - 142.0f) * bg),
+            static_cast<int>(124.0f + (116.0f - 124.0f) * bg),
+            static_cast<int>((165.0f + 85.0f * bg) * alpha));
+        ImU32 shd_col = IM_COL32(0, 0, 0, static_cast<int>(205.0f * alpha));
+
+        float pad = 7.0f * scale;
+        float tx = ax;
+        float ty = ay - lsz.y * 0.56f;
+        float sub_x = ax;
+        float sub_y = ay + lsz.y * 0.40f;
+
+        if (pt.align < 0) {
+            tx    = ax - pad - lsz.x;
+            sub_x = ax - pad - bsz.x;
+        } else if (pt.align > 0) {
+            tx    = ax + pad;
+            sub_x = ax + pad;
+        } else {
+            bool above = (ay < by);
+            tx    = ax - lsz.x * 0.5f;
+            sub_x = ax - bsz.x * 0.5f;
+            ty    = above ? (ay - lsz.y - bsz.y - 3.0f * scale) : (ay + 4.0f * scale);
+            sub_y = ty + lsz.y - 1.0f * scale;
+        }
+
+        if (bg > 0.05f) {
+            float gcx = tx + lsz.x * 0.5f;
+            float gcy = ty + lsz.y * 0.5f;
+            draw_smooth_radial_glow(dl, gcx, gcy, lsz.x * 0.75f + 16.0f * scale, 16.0f * scale,
+                                    186, 72, 54, static_cast<int>(110.0f * alpha * bg));
+        }
+
+        dl->AddText(serif, lbl_sz, ImVec2(tx + 1.2f * scale, ty + 1.3f * scale), shd_col, bi.short_lbl);
+        dl->AddText(serif, lbl_sz, ImVec2(tx, ty), txt_col, bi.short_lbl);
+        dl->AddText(sans,  key_sz, ImVec2(sub_x + 1.0f * scale, sub_y + 1.0f * scale), shd_col, bname);
+        dl->AddText(sans,  key_sz, ImVec2(sub_x, sub_y), tag_col, bname);
+    }
+}
+
+}
+
+bool modern_options_active(void) {
+    if (!g_opt.active) return false;
+    return (rt_frame - g_opt.last_tick_frame) <= 3;
+}
+
+void modern_options_on_close_cleanup(void) {
+    flush_pending_render_res_if_ready(SDL_GetTicks(), true);
+    g_opt.active = false;
+    g_opt.closing = false;
+    g_opt.in_keybinds_screen = false;
+    g_opt.capturing_key = false;
+    g_opt.capturing_is_pad = false;
+    g_opt.dragging_slider = false;
+}
+
+static bool g_saved_native_opts_applied = false;
+
+static void apply_saved_native_options_once(void) {
+    if (g_saved_native_opts_applied) return;
+    g_saved_native_opts_applied = true;
+    bool prev_dirty = g_opt.native_sys_dirty;
+    if (g_sh3_config.sh3_shadows >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_shadows ? 1 : 0);
+        MEM8(0x00BCC1BAu) = nv;
+        apply_sh3_ini_int(0x006942ACu, nv);
+    }
+    if (g_sh3_config.sh3_lens_flare >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_lens_flare ? 1 : 0);
+        MEM8(0x00BCC1B9u) = nv;
+        apply_sh3_ini_int(0x00691250u, nv);
+    }
+    if (g_sh3_config.sh3_noise_effect >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_noise_effect ? 1 : 0);
+        MEM8(0x00BCC1AEu) = nv;
+        apply_sh3_u32_setter(0x0060CCE0u, nv);
+    }
+    if (g_sh3_config.sh3_music_volume >= 0) {
+        int iv = std::clamp(g_sh3_config.sh3_music_volume, 0, 15);
+        MEM8(0x00BCC1A6u) = static_cast<uint8_t>(iv);
+        apply_sh3_u32_setter(0x0060D130u, static_cast<uint32_t>(iv));
+        apply_sh3_volume_float(0x0046DC00u, static_cast<float>(iv) / 15.0f);
+    }
+    if (g_sh3_config.sh3_sfx_volume >= 0) {
+        int iv = std::clamp(g_sh3_config.sh3_sfx_volume, 0, 15);
+        MEM8(0x00BCC1A7u) = static_cast<uint8_t>(iv);
+        apply_sh3_u32_setter(0x0060D160u, static_cast<uint32_t>(iv));
+        apply_sh3_volume_float(0x0046C9A0u, static_cast<float>(iv) / 15.0f);
+    }
+    if (g_sh3_config.sh3_sound_output >= 0) {
+        uint8_t nv = (g_sh3_config.sh3_sound_output == 2) ? 2u : 0u;
+        MEM8(0x00BCC1A5u) = nv;
+        apply_sh3_u32_setter(0x0060CBD0u, nv);
+        apply_sh3_u32_setter(0x0046BAA0u, (nv == 2u) ? 1u : 0u);
+    }
+    if (g_sh3_config.sh3_vibration >= 0) {
+        int nv = std::clamp(g_sh3_config.sh3_vibration, 0, 3);
+        MEM8(0x00BCC1A4u) = static_cast<uint8_t>(nv);
+        apply_sh3_u32_setter(0x0060CB10u, static_cast<uint32_t>(nv));
+    }
+    if (g_sh3_config.sh3_subtitles >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_subtitles ? 1 : 0);
+        MEM8(0x00BCC1A2u) = nv;
+        apply_sh3_u32_setter(0x0060CAF0u, nv);
+    }
+    if (g_sh3_config.sh3_language >= 0) {
+        int nv = std::clamp(g_sh3_config.sh3_language, 0, 7);
+        MEM8(0x00BCC1A1u) = static_cast<uint8_t>(nv);
+        apply_sh3_u32_setter(0x0060CAD0u, static_cast<uint32_t>(nv));
+    }
+    if (g_sh3_config.sh3_blood_color >= 0) {
+        int nv = std::clamp(g_sh3_config.sh3_blood_color, 0, 3);
+        MEM8(0x00BCC1AAu) = static_cast<uint8_t>(nv);
+        apply_sh3_u32_setter(0x0060CC20u, static_cast<uint32_t>(nv));
+    } else if (MEM8(0x00BCC1AAu) > 3u) {
+        MEM8(0x00BCC1AAu) = 0u;
+    }
+    if (g_sh3_config.sh3_blood_volume >= 0) {
+        int nv = std::clamp(g_sh3_config.sh3_blood_volume, 0, 2);
+        MEM8(0x00BCC1ABu) = static_cast<uint8_t>(nv);
+        apply_sh3_u32_setter(0x0060CC40u, static_cast<uint32_t>(nv));
+    }
+    if (g_sh3_config.sh3_walk_run >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_walk_run ? 1 : 0);
+        MEM8(0x00BCC1ACu) = nv;
+        apply_sh3_u32_setter(0x0060CC60u, nv);
+    }
+    if (g_sh3_config.sh3_map_zoom >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_map_zoom ? 1 : 0);
+        MEM8(0x00BCC1ADu) = nv;
+        apply_sh3_u32_setter(0x0060CCC0u, nv);
+    }
+    if (g_sh3_config.sh3_low_health >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_low_health ? 1 : 0);
+        MEM8(0x00BCC1B0u) = nv;
+        apply_sh3_u32_setter(0x0060CB90u, nv);
+    }
+    if (g_sh3_config.sh3_display_sharp >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_display_sharp ? 1 : 0);
+        MEM8(0x00BCC1AFu) = nv;
+        apply_sh3_u32_setter(0x0060CF20u, nv);
+        InvGuestGuard guard;
+        guest_call(nv ? 0x00426D30u : 0x00426D50u, 0, nullptr, 0);
+    }
+    if (g_sh3_config.sh3_control_type >= 0) {
+        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_control_type ? 1 : 0);
+        MEM8(0x00BCC1A8u) = nv;
+        apply_sh3_u32_setter(0x0060CC80u, nv);
+    }
+    MEMF(0x00BCC098u) = g_sh3_config.dx12_gamma;
+    MEMF(0x00BCC09Cu) = g_sh3_config.dx12_gamma;
+    MEMF(0x00BCC0A0u) = g_sh3_config.dx12_gamma;
+    g_opt.native_sys_dirty = prev_dirty;
+}
+
+uint32_t modern_options_menu_tick(void) {
+    apply_saved_native_options_once();
+    Uint64 now_ms = SDL_GetTicks();
+    flush_pending_render_res_if_ready(now_ms, false);
+    bool fresh_open = !g_opt.active || (rt_frame - g_opt.last_tick_frame > 4);
+    g_opt.last_tick_frame = rt_frame;
+
+
+
+    if (fresh_open) {
+        if (MEM8(0x00BCC1AAu) > 3u) {
+            MEM8(0x00BCC1AAu) = 0u;
+        }
+        g_opt.active = true;
+        g_opt.closing = false;
+        g_opt.open_ms = now_ms;
+        g_opt.tab_change_ms = now_ms;
+        g_opt.last_render_ms = now_ms;
+        g_opt.cur_tab = OPT_TAB_DISPLAY;
+        g_opt.in_keybinds_screen = false;
+        g_opt.kb_saved_sel_row = 0;
+        g_opt.kb_saved_scroll_top = 0;
+        g_opt.sel_row = 0;
+        g_opt.active_row = 0;
+        g_opt.scroll_top = 0;
+        g_opt.capturing_key = false;
+        g_opt.capturing_is_pad = false;
+        g_opt.capture_wait_release = false;
+        g_opt.native_sys_dirty = false;
+        g_opt.dragging_slider = false;
+        g_opt.drag_row_idx = -1;
+        g_opt.pointer_mode = false;
+        g_opt.hover_tab = -1;
+        g_opt.hover_scheme = -1;
+        g_opt.hover_row = -1;
+        g_opt.pending_wheel = 0.0f;
+        memset(g_opt.tab_glow, 0, sizeof(g_opt.tab_glow));
+        memset(g_opt.scheme_glow, 0, sizeof(g_opt.scheme_glow));
+        memset(g_opt.row_glow, 0, sizeof(g_opt.row_glow));
+        memset(g_opt.ctrl_btn_glow, 0, sizeof(g_opt.ctrl_btn_glow));
+        g_opt.tab_glow[OPT_TAB_DISPLAY] = 1.0f;
+        g_opt.row_glow[0] = 1.0f;
+
+        g_opt.prev_up = g_opt.prev_down = g_opt.prev_left = g_opt.prev_right = true;
+        g_opt.prev_tab_l = g_opt.prev_tab_r = true;
+        g_opt.prev_confirm = g_opt.prev_cancel = g_opt.prev_del = true;
+        g_opt.prev_lmb = g_opt.prev_rmb = true;
+        g_opt.repeat_next_ms = now_ms + 300u;
+        g_opt.lr_repeat_next_ms = now_ms + 300u;
+
+        float mx = 0.0f, my = 0.0f;
+        bool lmb = false, rmb = false;
+        if (rt_get_ui_mouse_norm(&mx, &my, &lmb, &rmb)) {
+            g_opt.kb_anchor_mx = mx;
+            g_opt.kb_anchor_my = my;
+            g_opt.prev_lmb = lmb;
+            g_opt.prev_rmb = rmb;
+        } else {
+            g_opt.kb_anchor_mx = -1.0f;
+            g_opt.kb_anchor_my = -1.0f;
+        }
+
+        g_sh3_config.control_scheme = detected_device_to_scheme(rt_get_detected_input_device());
+        g_opt.last_input_seq = rt_get_input_device_seq();
+
+        build_opt_rows_for_tab(g_opt.cur_tab);
+        g_opt.sel_row = find_first_selectable_opt_row();
+        g_opt.active_row = g_opt.sel_row;
+        return 0u;
+    }
+
+    if (g_opt.closing) {
+        if (now_ms >= g_opt.close_ms + 220u) {
+            if (g_opt.native_sys_dirty) {
+                apply_sh3_u32_setter(0x0060B360u, 0xEu);
+            }
+            flush_pending_render_res_if_ready(now_ms, true);
+            sh3_save_config();
+            g_opt.active = false;
+            g_opt.closing = false;
+            g_opt.in_keybinds_screen = false;
+            g_opt.capturing_key = false;
+            g_opt.capturing_is_pad = false;
+            g_opt.dragging_slider = false;
+            return 1u;
+        }
+        return 0u;
+    }
+
+    if (!g_opt.capturing_key && !g_sh3_config.show_overlay) {
+        uint32_t cur_seq = rt_get_input_device_seq();
+        if (cur_seq != g_opt.last_input_seq) {
+            g_opt.last_input_seq = cur_seq;
+            int auto_scheme = detected_device_to_scheme(rt_get_detected_input_device());
+            if (auto_scheme != g_sh3_config.control_scheme) {
+                OptId prev_id = (g_opt.sel_row >= 0 && g_opt.sel_row < g_opt.row_count)
+                    ? g_opt.rows[g_opt.sel_row].id : OPT_CONTROL_SCHEME;
+                g_sh3_config.control_scheme = auto_scheme;
+                g_opt.dragging_slider = false;
+                g_opt.drag_row_idx = -1;
+                if (g_opt.cur_tab == OPT_TAB_CONTROLS) {
+                    if (prev_id == OPT_MOUSE_SENS && auto_scheme != SCHEME_KB_MOUSE) prev_id = OPT_PAD_SENS;
+                    else if (prev_id == OPT_PAD_SENS && auto_scheme == SCHEME_KB_MOUSE) prev_id = OPT_MOUSE_SENS;
+                    build_opt_rows_for_tab(OPT_TAB_CONTROLS);
+                    if (g_opt.in_keybinds_screen) {
+                        g_opt.scroll_top = 0;
+                        g_opt.sel_row = find_first_selectable_opt_row();
+                        g_opt.tab_change_ms = now_ms;
+                        memset(g_opt.row_glow, 0, sizeof(g_opt.row_glow));
+                        memset(g_opt.scheme_glow, 0, sizeof(g_opt.scheme_glow));
+                        g_opt.scheme_glow[auto_scheme] = 1.0f;
+                    } else {
+                        int found = -1;
+                        for (int r = 0; r < g_opt.row_count; r++) {
+                            if (g_opt.rows[r].id == prev_id && opt_row_selectable(r)) { found = r; break; }
+                        }
+                        if (found >= 0) g_opt.sel_row = found;
+                        ensure_opt_sel_visible();
+                    }
+                    g_opt.active_row = g_opt.pointer_mode ? -1 : g_opt.sel_row;
+                }
+            }
+        }
+    }
+
+    build_opt_rows_for_tab(g_opt.cur_tab);
+
+    if (g_sh3_config.show_overlay) {
+        return 0u;
+    }
+
+    if (g_opt.capturing_key) {
+        int nkeys = 0;
+        const bool *ks = SDL_GetKeyboardState(&nkeys);
+        SDL_MouseButtonFlags mb = SDL_GetMouseState(nullptr, nullptr);
+        int pad_down = dinput_pad_poll_any_pressed();
+
+        if (g_opt.capture_wait_release) {
+            bool any_down = (mb != 0u) || (pad_down >= 0);
+            if (!any_down && ks) {
+                for (int i = 0; i < nkeys; i++) {
+                    if (ks[i]) { any_down = true; break; }
+                }
+            }
+            if (!any_down) {
+                g_opt.capture_wait_release = false;
+                g_opt.prev_lmb = false;
+                g_opt.prev_rmb = false;
+            }
+            return 0u;
+        }
+
+        if (ks && rt_window_focused() && SDL_SCANCODE_ESCAPE < nkeys && ks[SDL_SCANCODE_ESCAPE]) {
+            g_opt.capturing_key = false;
+            g_opt.capturing_is_pad = false;
+            g_opt.prev_cancel = true;
+            play_opt_sfx(4u);
+            return 0u;
+        }
+
+        if (g_opt.capturing_is_pad) {
+            if (pad_down >= 0 && pad_down < PAD_BTN_COUNT) {
+                assign_pad_bind_no_conflict(g_opt.capturing_id, static_cast<uint8_t>(pad_down));
+                g_opt.capturing_key = false;
+                g_opt.capturing_is_pad = false;
+                g_opt.prev_confirm = g_opt.prev_cancel = g_opt.prev_del = true;
+                g_opt.prev_up = g_opt.prev_down = g_opt.prev_left = g_opt.prev_right = true;
+                g_opt.prev_tab_l = g_opt.prev_tab_r = true;
+                play_opt_sfx(3u);
+                return 0u;
+            }
+            float mx = 0.0f, my = 0.0f;
+            bool lmb = false, rmb = false;
+            if (rt_get_ui_mouse_norm(&mx, &my, &lmb, &rmb)) {
+                if (rmb && !g_opt.prev_rmb) {
+                    g_opt.capturing_key = false;
+                    g_opt.capturing_is_pad = false;
+                    play_opt_sfx(4u);
+                }
+                g_opt.prev_lmb = lmb;
+                g_opt.prev_rmb = rmb;
+            }
+            return 0u;
+        } else {
+            if (rt_window_focused()) {
+                uint8_t mbind = 0u;
+                if (mb & SDL_BUTTON_LMASK)       mbind = kBindMouseLMB;
+                else if (mb & SDL_BUTTON_RMASK)  mbind = kBindMouseRMB;
+                else if (mb & SDL_BUTTON_MMASK)  mbind = kBindMouseMMB;
+                else if (mb & SDL_BUTTON_X1MASK) mbind = kBindMouseX1;
+                else if (mb & SDL_BUTTON_X2MASK) mbind = kBindMouseX2;
+                if (mbind != 0u) {
+                    assign_keybind_no_conflict(g_opt.capturing_id, mbind);
+                    g_opt.capturing_key = false;
+                    g_opt.prev_lmb = g_opt.prev_rmb = true;
+                    g_opt.prev_confirm = g_opt.prev_cancel = true;
+                    play_opt_sfx(3u);
+                    return 0u;
+                }
+                if (ks) {
+                    for (int i = 0; i < nkeys; i++) {
+                        if (!ks[i]) continue;
+                        uint8_t dik = sdl_scancode_to_dik_opt(static_cast<SDL_Scancode>(i));
+                        if (dik != 0u) {
+                            assign_keybind_no_conflict(g_opt.capturing_id, dik);
+                            g_opt.capturing_key = false;
+                            g_opt.prev_confirm = true;
+                            g_opt.prev_up = g_opt.prev_down = g_opt.prev_left = g_opt.prev_right = true;
+                            g_opt.prev_tab_l = g_opt.prev_tab_r = true;
+                            play_opt_sfx(3u);
+                            return 0u;
+                        }
+                    }
+                }
+            }
+            return 0u;
+        }
+    }
+
+    uint32_t pad = dinput_pad_menu_mask();
+    bool up_now      = dinput_key_down(SDL_SCANCODE_UP)    || dinput_key_down(SDL_SCANCODE_W) || ((pad & 1u) != 0u);
+    bool down_now    = dinput_key_down(SDL_SCANCODE_DOWN)  || dinput_key_down(SDL_SCANCODE_S) || ((pad & 2u) != 0u);
+    bool left_now    = dinput_key_down(SDL_SCANCODE_LEFT)  || dinput_key_down(SDL_SCANCODE_A) || ((pad & 4u) != 0u);
+    bool right_now   = dinput_key_down(SDL_SCANCODE_RIGHT) || dinput_key_down(SDL_SCANCODE_D) || ((pad & 8u) != 0u);
+    bool tab_l_now   = dinput_key_down(SDL_SCANCODE_Q)     || dinput_key_down(SDL_SCANCODE_LEFTBRACKET)  || ((pad & 64u) != 0u);
+    bool tab_r_now   = dinput_key_down(SDL_SCANCODE_E)     || dinput_key_down(SDL_SCANCODE_RIGHTBRACKET) || ((pad & 128u) != 0u);
+    bool confirm_now = dinput_key_down(SDL_SCANCODE_RETURN)|| dinput_key_down(SDL_SCANCODE_KP_ENTER) ||
+                       dinput_key_down(SDL_SCANCODE_SPACE) || ((pad & 16u) != 0u);
+    bool cancel_now  = dinput_key_down(SDL_SCANCODE_ESCAPE)|| dinput_key_down(SDL_SCANCODE_BACKSPACE) || ((pad & 32u) != 0u);
+    bool del_now     = dinput_key_down(SDL_SCANCODE_DELETE)|| ((pad & 256u) != 0u);
+
+    bool up_trig = up_now && !g_opt.prev_up;
+    bool down_trig = down_now && !g_opt.prev_down;
+    if ((up_now || down_now) && !(up_trig || down_trig) && now_ms >= g_opt.repeat_next_ms) {
+        up_trig = up_now;
+        down_trig = down_now;
+        g_opt.repeat_next_ms = now_ms + 115u;
+    } else if (up_trig || down_trig) {
+        g_opt.repeat_next_ms = now_ms + 320u;
+    }
+
+    bool left_trig = left_now && !g_opt.prev_left;
+    bool right_trig = right_now && !g_opt.prev_right;
+    if ((left_now || right_now) && !(left_trig || right_trig) && now_ms >= g_opt.lr_repeat_next_ms) {
+        left_trig = left_now;
+        right_trig = right_now;
+        g_opt.lr_repeat_next_ms = now_ms + 85u;
+    } else if (left_trig || right_trig) {
+        g_opt.lr_repeat_next_ms = now_ms + 290u;
+    }
+
+    bool tab_l_trig   = tab_l_now && !g_opt.prev_tab_l;
+    bool tab_r_trig   = tab_r_now && !g_opt.prev_tab_r;
+    bool confirm_trig = confirm_now && !g_opt.prev_confirm;
+    bool cancel_trig  = cancel_now && !g_opt.prev_cancel;
+    bool del_trig     = del_now && !g_opt.prev_del;
+
+    g_opt.prev_up = up_now;
+    g_opt.prev_down = down_now;
+    g_opt.prev_left = left_now;
+    g_opt.prev_right = right_now;
+    g_opt.prev_tab_l = tab_l_now;
+    g_opt.prev_tab_r = tab_r_now;
+    g_opt.prev_confirm = confirm_now;
+    g_opt.prev_cancel = cancel_now;
+    g_opt.prev_del = del_now;
+
+    float mx = 0.0f, my = 0.0f;
+    bool lmb = false, rmb = false;
+    bool has_mouse = rt_get_ui_mouse_norm(&mx, &my, &lmb, &rmb);
+    bool lmb_click = has_mouse && lmb && !g_opt.prev_lmb;
+    bool rmb_click = has_mouse && rmb && !g_opt.prev_rmb;
+    g_opt.prev_lmb = has_mouse ? lmb : false;
+    g_opt.prev_rmb = has_mouse ? rmb : false;
+
+    if (!lmb) {
+        if (g_opt.dragging_slider) {
+            g_opt.dragging_slider = false;
+            g_opt.drag_row_idx = -1;
+            sh3_save_config();
+        }
+    }
+
+    int vis_cap = opt_visible_row_cap();
+    if (fabsf(g_opt.pending_wheel) > 0.1f && g_opt.row_count > vis_cap) {
+        int dir = (g_opt.pending_wheel > 0.0f) ? -1 : 1;
+        g_opt.pending_wheel = 0.0f;
+        int max_scroll = std::max(0, g_opt.row_count - vis_cap);
+        g_opt.scroll_top = std::clamp(g_opt.scroll_top + dir, 0, max_scroll);
+        if (!g_opt.pointer_mode) {
+            int clamped = std::clamp(g_opt.sel_row, g_opt.scroll_top, g_opt.scroll_top + vis_cap - 1);
+            if (!opt_row_selectable(clamped)) clamped = step_selectable_opt_row(clamped, dir > 0 ? 1 : -1);
+            g_opt.sel_row = clamped;
+        }
+    } else {
+        g_opt.pending_wheel = 0.0f;
+    }
+
+    if (g_opt.dragging_slider && has_mouse && lmb &&
+        g_opt.drag_row_idx >= 0 && g_opt.drag_row_idx < g_opt.vis_row_count) {
+        const NormRect &sr = g_opt.slider_rects[g_opt.drag_row_idx];
+        int r_idx = g_opt.vis_row_map[g_opt.drag_row_idx];
+        if (r_idx >= 0 && r_idx < g_opt.row_count && sr.x1 > sr.x0 + 0.005f) {
+            float t = clamp_f((mx - sr.x0) / (sr.x1 - sr.x0), 0.0f, 1.0f);
+            set_opt_slider_norm(g_opt.rows[r_idx].id, t, true);
+            g_opt.sel_row = r_idx;
+            g_opt.active_row = r_idx;
+        }
+        return 0u;
+    }
+
+    if (has_mouse) {
+        if (g_opt.kb_anchor_mx < 0.0f) {
+            g_opt.kb_anchor_mx = mx;
+            g_opt.kb_anchor_my = my;
+        }
+        float adx = mx - g_opt.kb_anchor_mx;
+        float ady = my - g_opt.kb_anchor_my;
+        if (adx * adx + ady * ady > 0.000018f || lmb_click) {
+            g_opt.pointer_mode = true;
+            g_opt.kb_anchor_mx = mx;
+            g_opt.kb_anchor_my = my;
+        }
+    }
+
+    if (up_trig || down_trig || left_trig || right_trig || tab_l_trig || tab_r_trig || confirm_trig) {
+        g_opt.pointer_mode = false;
+        if (has_mouse) {
+            g_opt.kb_anchor_mx = mx;
+            g_opt.kb_anchor_my = my;
+        }
+    }
+
+    if (tab_l_trig || tab_r_trig) {
+        int dir = tab_r_trig ? 1 : -1;
+        if (g_opt.in_keybinds_screen) {
+            switch_keybind_scheme(g_sh3_config.control_scheme + dir, now_ms);
+        } else {
+            switch_opt_tab(g_opt.cur_tab + dir, now_ms);
+        }
+        return 0u;
+    }
+
+    if (up_trig && g_opt.row_count > 0) {
+        g_opt.sel_row = step_selectable_opt_row(g_opt.sel_row, -1);
+        g_opt.active_row = g_opt.sel_row;
+        ensure_opt_sel_visible();
+        play_opt_sfx(1u);
+    } else if (down_trig && g_opt.row_count > 0) {
+        g_opt.sel_row = step_selectable_opt_row(g_opt.sel_row, 1);
+        g_opt.active_row = g_opt.sel_row;
+        ensure_opt_sel_visible();
+        play_opt_sfx(1u);
+    }
+
+    if ((left_trig || right_trig) && g_opt.sel_row >= 0 && g_opt.sel_row < g_opt.row_count) {
+        const OptRowDesc &row = g_opt.rows[g_opt.sel_row];
+        g_opt.active_row = g_opt.sel_row;
+        if (row.kind == OPT_KIND_ENUM || row.kind == OPT_KIND_SLIDER) {
+            step_opt_row(row.id, right_trig ? 1 : -1);
+        } else if (g_opt.in_keybinds_screen) {
+        }
+    }
+
+    if (confirm_trig && g_opt.sel_row >= 0 && g_opt.sel_row < g_opt.row_count) {
+        const OptRowDesc &row = g_opt.rows[g_opt.sel_row];
+        g_opt.active_row = g_opt.sel_row;
+        if (row.kind == OPT_KIND_SUBMENU && row.id == OPT_EDIT_KEYBINDS && !sh4_locked_reason(row.id)) {
+            enter_keybinds_screen(now_ms);
+            return 0u;
+        } else if (row.kind == OPT_KIND_KEY) {
+            g_opt.capturing_key = true;
+            g_opt.capturing_is_pad = false;
+            g_opt.capturing_id = row.id;
+            g_opt.capture_wait_release = true;
+            play_opt_sfx(3u);
+        } else if (row.kind == OPT_KIND_PAD_KEY) {
+            g_opt.capturing_key = true;
+            g_opt.capturing_is_pad = true;
+            g_opt.capturing_id = row.id;
+            g_opt.capture_wait_release = true;
+            play_opt_sfx(3u);
+        } else if (row.kind == OPT_KIND_ACTION && row.id == OPT_RESET_KB_BINDS) {
+            sh3_reset_default_keybinds();
+            sh3_save_config();
+            play_opt_sfx(3u);
+        } else if (row.kind == OPT_KIND_SUBMENU && row.id == OPT_SH4_GAME_OPTIONS) {
+            play_opt_sfx(3u);
+            sh4_options_request_game_options();
+            g_opt.closing = true;
+            g_opt.close_ms = now_ms;
+        } else if (row.kind == OPT_KIND_ACTION && row.id == OPT_RESET_PAD_BINDS) {
+            sh3_reset_default_pad_binds();
+            sh3_save_config();
+            play_opt_sfx(3u);
+        } else if (row.kind == OPT_KIND_ENUM) {
+            step_opt_row(row.id, 1);
+        }
+    }
+
+    if (del_trig && g_opt.sel_row >= 0 && g_opt.sel_row < g_opt.row_count) {
+        const OptRowDesc &row = g_opt.rows[g_opt.sel_row];
+        uint8_t def_val = 0u;
+        if (row.kind == OPT_KIND_KEY && keybind_ptr_for_id(row.id, &def_val)) {
+            assign_keybind_no_conflict(row.id, def_val);
+            play_opt_sfx(5u);
+        } else if (row.kind == OPT_KIND_PAD_KEY && pad_bind_ptr_for_id(row.id, &def_val)) {
+            assign_pad_bind_no_conflict(row.id, def_val);
+            play_opt_sfx(5u);
+        }
+    }
+
+    if (has_mouse && g_opt.pointer_mode) {
+        if (g_opt.in_keybinds_screen) {
+            g_opt.hover_tab = -1;
+            int h_sch = -1;
+            for (int s = 0; s < 3; s++) {
+                const NormRect &r = g_opt.scheme_rects[s];
+                if (mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) {
+                    h_sch = s;
+                    break;
+                }
+            }
+            g_opt.hover_scheme = h_sch;
+            if (lmb_click && h_sch >= 0) {
+                switch_keybind_scheme(h_sch, now_ms);
+                return 0u;
+            }
+        } else {
+            g_opt.hover_scheme = -1;
+            int h_tab = -1;
+            for (int t = 0; t < OPT_TAB_COUNT; t++) {
+                const NormRect &r = g_opt.tab_rects[t];
+                if (mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) {
+                    h_tab = t;
+                    break;
+                }
+            }
+            g_opt.hover_tab = h_tab;
+            if (lmb_click && h_tab >= 0) {
+                switch_opt_tab(h_tab, now_ms);
+                return 0u;
+            }
+        }
+
+        int h_vis = -1;
+        for (int v = 0; v < g_opt.vis_row_count; v++) {
+            int r_idx = g_opt.vis_row_map[v];
+            if (!opt_row_selectable(r_idx)) continue;
+            const NormRect &r = g_opt.row_rects[v];
+            if (mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) {
+                h_vis = v;
+                break;
+            }
+        }
+
+        if (h_vis >= 0) {
+            int r_idx = g_opt.vis_row_map[h_vis];
+            g_opt.hover_row = r_idx;
+            if (r_idx != g_opt.active_row) {
+                g_opt.active_row = r_idx;
+                g_opt.sel_row = r_idx;
+                play_opt_sfx(1u);
+            }
+            if (lmb_click && r_idx >= 0 && r_idx < g_opt.row_count) {
+                const OptRowDesc &row = g_opt.rows[r_idx];
+                if (row.kind == OPT_KIND_SLIDER) {
+                    const NormRect &sr = g_opt.slider_rects[h_vis];
+                    if (sr.x1 > sr.x0 + 0.005f && mx >= sr.x0 - 0.015f && mx <= sr.x1 + 0.015f) {
+                        float t = clamp_f((mx - sr.x0) / (sr.x1 - sr.x0), 0.0f, 1.0f);
+                        set_opt_slider_norm(row.id, t, true);
+                        g_opt.dragging_slider = true;
+                        g_opt.drag_row_idx = h_vis;
+                    }
+                } else if (row.kind == OPT_KIND_ENUM) {
+                    const NormRect &al = g_opt.arrow_l_rects[h_vis];
+                    const NormRect &ar = g_opt.arrow_r_rects[h_vis];
+                    if (mx >= al.x0 && mx <= al.x1 && my >= al.y0 && my <= al.y1) {
+                        step_opt_row(row.id, -1);
+                    } else if (mx >= ar.x0 && mx <= ar.x1 && my >= ar.y0 && my <= ar.y1) {
+                        step_opt_row(row.id, 1);
+                    } else {
+                        step_opt_row(row.id, 1);
+                    }
+                } else if (row.kind == OPT_KIND_SUBMENU && row.id == OPT_EDIT_KEYBINDS && !sh4_locked_reason(row.id)) {
+                    enter_keybinds_screen(now_ms);
+                    return 0u;
+                } else if (row.kind == OPT_KIND_KEY) {
+                    g_opt.capturing_key = true;
+                    g_opt.capturing_is_pad = false;
+                    g_opt.capturing_id = row.id;
+                    g_opt.capture_wait_release = true;
+                    play_opt_sfx(3u);
+                } else if (row.kind == OPT_KIND_PAD_KEY) {
+                    g_opt.capturing_key = true;
+                    g_opt.capturing_is_pad = true;
+                    g_opt.capturing_id = row.id;
+                    g_opt.capture_wait_release = true;
+                    play_opt_sfx(3u);
+                } else if (row.kind == OPT_KIND_ACTION && row.id == OPT_RESET_KB_BINDS) {
+                    sh3_reset_default_keybinds();
+                    sh3_save_config();
+                    play_opt_sfx(3u);
+                } else if (row.kind == OPT_KIND_ACTION && row.id == OPT_RESET_PAD_BINDS) {
+                    sh3_reset_default_pad_binds();
+                    sh3_save_config();
+                    play_opt_sfx(3u);
+                } else if (row.kind == OPT_KIND_SUBMENU && row.id == OPT_SH4_GAME_OPTIONS) {
+                    play_opt_sfx(3u);
+                    sh4_options_request_game_options();
+                    g_opt.closing = true;
+                    g_opt.close_ms = now_ms;
+                }
+            }
+        } else {
+            g_opt.hover_row = -1;
+            g_opt.active_row = -1;
+        }
+    } else if (!g_opt.pointer_mode) {
+        g_opt.hover_tab = -1;
+        g_opt.hover_scheme = -1;
+        g_opt.hover_row = -1;
+        g_opt.active_row = g_opt.sel_row;
+    }
+
+    if (cancel_trig || rmb_click) {
+        if (g_opt.in_keybinds_screen) {
+            exit_keybinds_screen(now_ms);
+            return 0u;
+        }
+        play_opt_sfx(4u);
+        g_opt.closing = true;
+        g_opt.close_ms = now_ms;
+        g_opt.capturing_key = false;
+        g_opt.capturing_is_pad = false;
+        g_opt.dragging_slider = false;
+        return 0u;
+    }
+
+    return 0u;
+}
+
+void modern_render_options_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
+    if (!modern_options_active()) return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl || vp_w < 100.0f || vp_h < 100.0f) return;
+
+    ImFont *serif = d3d12_get_serif_font();
+    ImFont *sans  = d3d12_get_sans_font();
+    if (!serif) serif = ImGui::GetFont();
+    if (!sans)  sans  = ImGui::GetFont();
+
+    const ImGuiIO &io = ImGui::GetIO();
+    if (!g_sh3_config.show_overlay && fabsf(io.MouseWheel) > 0.01f) {
+        g_opt.pending_wheel += io.MouseWheel;
+    }
+
+    Uint64 now_ms = SDL_GetTicks();
+    float dt = (g_opt.last_render_ms > 0) ? clamp_f(static_cast<float>(now_ms - g_opt.last_render_ms) * 0.001f, 0.001f, 0.05f) : (1.0f / 60.0f);
+    g_opt.last_render_ms = now_ms;
+
+    float ui_fade = ease_out_cubic(clamp_f(static_cast<float>(now_ms - g_opt.open_ms) * 0.001f / 0.34f, 0.0f, 1.0f));
+    float tab_fade = ease_out_cubic(clamp_f(static_cast<float>(now_ms - g_opt.tab_change_ms) * 0.001f / 0.22f, 0.0f, 1.0f));
+    float body_alpha = ui_fade * (0.20f + 0.80f * tab_fade);
+
+    const float scale = clamp_f(vp_h / 1080.0f, 0.55f, 2.2f);
+    const float t_sec = static_cast<float>(now_ms) * 0.001f;
+    const float pulse = 0.94f + 0.06f * sinf(t_sec * 2.2f);
+    const float glow_in  = 1.0f - expf(-11.0f * dt);
+    const float glow_out = 1.0f - expf(-9.0f * dt);
+
+    const bool show_ctrl_diag = (g_opt.cur_tab == OPT_TAB_CONTROLS) &&
+                                (g_sh3_config.control_scheme == SCHEME_XBOX ||
+                                 g_sh3_config.control_scheme == SCHEME_PS);
+    const bool diag_is_ps     = (g_sh3_config.control_scheme == SCHEME_PS);
+
+    {
+        uint32_t bg_w = 0, bg_h = 0;
+        uint64_t bg_tex = d3d12_get_options_bg_tex(&bg_w, &bg_h);
+        if (bg_tex != 0ull && bg_w > 0u && bg_h > 0u) {
+            float src_asp = static_cast<float>(bg_w) / static_cast<float>(bg_h);
+            float dst_asp = vp_w / vp_h;
+            float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+            if (dst_asp > src_asp) {
+                float keep = src_asp / dst_asp;
+                v0 = (1.0f - keep) * 0.5f;
+                v1 = 1.0f - v0;
+            } else if (dst_asp < src_asp) {
+                float keep = dst_asp / src_asp;
+                u0 = (1.0f - keep) * 0.5f;
+                u1 = 1.0f - u0;
+            }
+            dl->AddImage(static_cast<ImTextureID>(bg_tex),
+                         ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h),
+                         ImVec2(u0, v0), ImVec2(u1, v1),
+                         IM_COL32(255, 255, 255, 255));
+        }
+    }
+
+    {
+        ImU32 blk_hi  = IM_COL32(4, 3, 3, static_cast<int>(246.0f * ui_fade));
+        ImU32 blk_mid = IM_COL32(4, 3, 3, static_cast<int>(195.0f * ui_fade));
+        ImU32 blk_0   = IM_COL32(4, 3, 3, 0);
+
+        float top_solid = vp_y + vp_h * 0.118f;
+        float top_fade  = vp_y + vp_h * 0.185f;
+        dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, top_solid), blk_hi);
+        dl->AddRectFilledMultiColor(ImVec2(vp_x, top_solid), ImVec2(vp_x + vp_w, top_fade),
+                                    blk_hi, blk_hi, blk_0, blk_0);
+
+        float bot_fade  = vp_y + vp_h * 0.775f;
+        float bot_solid = vp_y + vp_h * 0.835f;
+        dl->AddRectFilledMultiColor(ImVec2(vp_x, bot_fade), ImVec2(vp_x + vp_w, bot_solid),
+                                    blk_0, blk_0, blk_hi, blk_hi);
+        dl->AddRectFilled(ImVec2(vp_x, bot_solid), ImVec2(vp_x + vp_w, vp_y + vp_h), blk_hi);
+
+        if (show_ctrl_diag) {
+            draw_smooth_radial_glow(dl, vp_x + vp_w * 0.275f, vp_y + vp_h * 0.485f,
+                                    vp_w * 0.28f, vp_h * 0.37f,
+                                    8, 5, 5, static_cast<int>(178.0f * ui_fade));
+            draw_smooth_radial_glow(dl, vp_x + vp_w * 0.742f, vp_y + vp_h * 0.485f,
+                                    vp_w * 0.29f, vp_h * 0.36f,
+                                    6, 4, 4, static_cast<int>(165.0f * ui_fade));
+        } else {
+            draw_smooth_radial_glow(dl, vp_x + vp_w * 0.535f, vp_y + vp_h * 0.485f,
+                                    vp_w * 0.36f, vp_h * 0.36f,
+                                    8, 5, 5, static_cast<int>(165.0f * ui_fade));
+        }
+        dl->AddRectFilledMultiColor(ImVec2(vp_x, top_solid), ImVec2(vp_x + vp_w * 0.09f, bot_solid),
+                                    blk_mid, blk_0, blk_0, blk_mid);
+        dl->AddRectFilledMultiColor(ImVec2(vp_x + vp_w * 0.91f, top_solid), ImVec2(vp_x + vp_w, bot_solid),
+                                    blk_0, blk_mid, blk_mid, blk_0);
+    }
+
+    if (!g_opt.in_keybinds_screen) {
+        float tab_sz    = 33.5f * scale;
+        float tab_track = 3.0f * scale;
+        float tab_gap   = 56.0f * scale;
+        float tab_cy    = vp_y + vp_h * 0.068f;
+
+        float widths[OPT_TAB_COUNT] = {};
+        float total_w = 0.0f;
+        for (int i = 0; i < OPT_TAB_COUNT; i++) {
+            widths[i] = measure_tracked_text_utf8(serif, tab_sz, tab_track, kOptTabNames[i]);
+            total_w += widths[i];
+            if (i + 1 < OPT_TAB_COUNT) total_w += tab_gap;
+        }
+
+        float cur_x = vp_x + (vp_w - total_w) * 0.5f;
+        for (int i = 0; i < OPT_TAB_COUNT; i++) {
+            bool is_cur = (i == g_opt.cur_tab);
+            bool is_hov = (g_opt.pointer_mode && g_opt.hover_tab == i);
+            float target = is_cur ? 1.0f : (is_hov ? 0.45f : 0.0f);
+            float rate = (target > g_opt.tab_glow[i]) ? glow_in : glow_out;
+            g_opt.tab_glow[i] += (target - g_opt.tab_glow[i]) * rate;
+            float g = clamp_f(g_opt.tab_glow[i], 0.0f, 1.0f);
+
+            float tcx = cur_x + widths[i] * 0.5f;
+            float hit_pad_x = 22.0f * scale;
+            float hit_pad_y = 22.0f * scale;
+            g_opt.tab_rects[i] = {
+                (cur_x - hit_pad_x - vp_x) / vp_w,
+                (tab_cy - hit_pad_y - vp_y) / vp_h,
+                (cur_x + widths[i] + hit_pad_x - vp_x) / vp_w,
+                (tab_cy + hit_pad_y - vp_y) / vp_h,
+            };
+
+            if (g > 0.005f) {
+                float gw = widths[i] * 0.72f + 46.0f * scale;
+                float gh = 36.0f * scale;
+                draw_smooth_radial_glow(dl, tcx, tab_cy, gw, gh,
+                                        186, 108, 76, static_cast<int>(138.0f * ui_fade * g * pulse));
+            }
+
+            int tr = static_cast<int>(148.0f + (254.0f - 148.0f) * g);
+            int tg = static_cast<int>(140.0f + (248.0f - 140.0f) * g);
+            int tb = static_cast<int>(132.0f + (238.0f - 132.0f) * g);
+            int ta = static_cast<int>((188.0f + (255.0f - 188.0f) * g) * ui_fade);
+            ImU32 col = IM_COL32(tr, tg, tb, ta);
+            ImU32 shd = IM_COL32(0, 0, 0, static_cast<int>((190.0f + 50.0f * g) * ui_fade));
+
+            draw_tracked_text_left(dl, serif, tab_sz, cur_x, tab_cy - tab_sz * 0.52f, tab_track,
+                                   col, shd, 1.8f * scale, kOptTabNames[i]);
+            cur_x += widths[i] + tab_gap;
+        }
+    } else {
+        static const char *kSchemeTabs[3] = {"KEYBOARD & MOUSE", "XBOX CONTROLLER", "PLAYSTATION CONTROLLER"};
+        float sub_sz = 15.0f * scale;
+        draw_tracked_text_centered(dl, sans, sub_sz, vp_x + vp_w * 0.50f, vp_y + vp_h * 0.024f, 4.2f * scale,
+                                   IM_COL32(182, 166, 152, static_cast<int>(198.0f * ui_fade)),
+                                   IM_COL32(0, 0, 0, static_cast<int>(185.0f * ui_fade)),
+                                   1.2f * scale, "CONTROLS  /  EDIT KEYBINDINGS");
+
+        float tab_sz    = 28.5f * scale;
+        float tab_track = 2.6f * scale;
+        float tab_gap   = 52.0f * scale;
+        float tab_cy    = vp_y + vp_h * 0.077f;
+
+        float widths[3] = {};
+        float total_w = 0.0f;
+        for (int s = 0; s < 3; s++) {
+            widths[s] = measure_tracked_text_utf8(serif, tab_sz, tab_track, kSchemeTabs[s]);
+            total_w += widths[s];
+            if (s + 1 < 3) total_w += tab_gap;
+        }
+
+        int cur_scheme = std::clamp(g_sh3_config.control_scheme, 0, 2);
+        float cur_x = vp_x + (vp_w - total_w) * 0.5f;
+        for (int s = 0; s < 3; s++) {
+            bool is_cur = (s == cur_scheme);
+            bool is_hov = (g_opt.pointer_mode && g_opt.hover_scheme == s);
+            float target = is_cur ? 1.0f : (is_hov ? 0.45f : 0.0f);
+            float rate = (target > g_opt.scheme_glow[s]) ? glow_in : glow_out;
+            g_opt.scheme_glow[s] += (target - g_opt.scheme_glow[s]) * rate;
+            float g = clamp_f(g_opt.scheme_glow[s], 0.0f, 1.0f);
+
+            float tcx = cur_x + widths[s] * 0.5f;
+            float hit_pad_x = 18.0f * scale;
+            float hit_pad_y = 20.0f * scale;
+            g_opt.scheme_rects[s] = {
+                (cur_x - hit_pad_x - vp_x) / vp_w,
+                (tab_cy - hit_pad_y - vp_y) / vp_h,
+                (cur_x + widths[s] + hit_pad_x - vp_x) / vp_w,
+                (tab_cy + hit_pad_y - vp_y) / vp_h,
+            };
+
+            if (g > 0.005f) {
+                float gw = widths[s] * 0.68f + 42.0f * scale;
+                float gh = 32.0f * scale;
+                draw_smooth_radial_glow(dl, tcx, tab_cy, gw, gh,
+                                        186, 108, 76, static_cast<int>(136.0f * ui_fade * g * pulse));
+            }
+
+            int tr = static_cast<int>(146.0f + (254.0f - 146.0f) * g);
+            int tg = static_cast<int>(138.0f + (248.0f - 138.0f) * g);
+            int tb = static_cast<int>(130.0f + (238.0f - 130.0f) * g);
+            int ta = static_cast<int>((185.0f + (255.0f - 185.0f) * g) * ui_fade);
+            ImU32 col = IM_COL32(tr, tg, tb, ta);
+            ImU32 shd = IM_COL32(0, 0, 0, static_cast<int>((190.0f + 50.0f * g) * ui_fade));
+
+            draw_tracked_text_left(dl, serif, tab_sz, cur_x, tab_cy - tab_sz * 0.52f, tab_track,
+                                   col, shd, 1.8f * scale, kSchemeTabs[s]);
+            cur_x += widths[s] + tab_gap;
+        }
+    }
+
+    {
+        int vis_cap = opt_visible_row_cap();
+        int vis_n = std::min(vis_cap, std::max(0, g_opt.row_count - g_opt.scroll_top));
+        g_opt.vis_row_count = vis_n;
+
+        float row_sz    = (show_ctrl_diag ? 27.5f : 31.5f) * scale;
+        float row_track = (show_ctrl_diag ? 0.6f : 0.9f) * scale;
+        float row_step  = (g_opt.row_count >= 9) ? (vp_h * 0.0605f) : (vp_h * 0.0645f);
+        float list_h    = static_cast<float>(std::max(vis_n, 1) - 1) * row_step;
+        float start_cy  = (vis_n <= 6) ? (vp_y + vp_h * 0.475f - list_h * 0.5f) : (vp_y + vp_h * 0.222f);
+
+        float label_x = vp_x + vp_w * (show_ctrl_diag ? 0.082f : 0.348f);
+        float val_x   = vp_x + vp_w * (show_ctrl_diag ? 0.292f : 0.628f);
+        float row_x0  = vp_x + vp_w * (show_ctrl_diag ? 0.064f : 0.320f);
+        float row_x1  = vp_x + vp_w * (show_ctrl_diag ? 0.472f : 0.805f);
+        float glow_cx = vp_x + vp_w * (show_ctrl_diag ? 0.268f : 0.550f);
+        float glow_hw = vp_w * (show_ctrl_diag ? 0.228f : 0.280f);
+        float glow_hh = (show_ctrl_diag ? 26.5f : 30.0f) * scale;
+        float sb_x    = vp_x + vp_w * (show_ctrl_diag ? 0.484f : 0.820f);
+
+        for (int r = 0; r < g_opt.row_count; r++) {
+            bool is_act = (r == g_opt.active_row && opt_row_selectable(r));
+            float target = is_act ? 1.0f : 0.0f;
+            float rate = (target > g_opt.row_glow[r]) ? glow_in : glow_out;
+            g_opt.row_glow[r] += (target - g_opt.row_glow[r]) * rate;
+        }
+
+        for (int v = 0; v < vis_n; v++) {
+            int r_idx = g_opt.scroll_top + v;
+            g_opt.vis_row_map[v] = r_idx;
+            const OptRowDesc &row = g_opt.rows[r_idx];
+
+            float cy = start_cy + static_cast<float>(v) * row_step;
+            float g  = clamp_f(g_opt.row_glow[r_idx], 0.0f, 1.0f);
+
+            g_opt.row_rects[v] = {
+                (row_x0 - vp_x) / vp_w,
+                (cy - row_step * 0.48f - vp_y) / vp_h,
+                (row_x1 - vp_x) / vp_w,
+                (cy + row_step * 0.48f - vp_y) / vp_h,
+            };
+            g_opt.arrow_l_rects[v] = {0, 0, 0, 0};
+            g_opt.arrow_r_rects[v] = {0, 0, 0, 0};
+            g_opt.slider_rects[v]  = {0, 0, 0, 0};
+
+            if (row.kind == OPT_KIND_HEADER) {
+                float hdr_sz = (show_ctrl_diag ? 16.5f : 18.0f) * scale;
+                float hdr_tr = 4.2f * scale;
+                ImU32 hcol = IM_COL32(204, 152, 128, static_cast<int>(195.0f * body_alpha));
+                ImU32 hshd = IM_COL32(0, 0, 0, static_cast<int>(190.0f * body_alpha));
+                draw_tracked_text_left(dl, sans, hdr_sz, label_x, cy - hdr_sz * 0.42f + 2.0f * scale,
+                                       hdr_tr, hcol, hshd, 1.2f * scale, row.label);
+                continue;
+            }
+
+            if (g > 0.005f) {
+                draw_smooth_radial_glow(dl, glow_cx, cy, glow_hw, glow_hh,
+                                        178, 72, 54, static_cast<int>(158.0f * body_alpha * g * pulse));
+                draw_smooth_radial_glow(dl, glow_cx, cy, glow_hw * 0.72f, glow_hh * 0.56f,
+                                        236, 168, 138, static_cast<int>(68.0f * body_alpha * g * pulse));
+            }
+
+            int tr = static_cast<int>(184.0f + (255.0f - 184.0f) * g);
+            int tg = static_cast<int>(177.0f + (250.0f - 177.0f) * g);
+            int tb = static_cast<int>(167.0f + (242.0f - 167.0f) * g);
+            int ta = static_cast<int>((218.0f + (255.0f - 218.0f) * g) * body_alpha);
+            ImU32 col = IM_COL32(tr, tg, tb, ta);
+            ImU32 shd = IM_COL32(0, 0, 0, static_cast<int>((205.0f + 38.0f * g) * body_alpha));
+
+            draw_tracked_text_left(dl, serif, row_sz, label_x, cy - row_sz * 0.52f, row_track,
+                                   col, shd, 1.8f * scale, row.label);
+
+            char val_str[64] = {};
+            float slider_t = 0.0f;
+            format_opt_value(row.id, val_str, sizeof(val_str), &slider_t);
+
+            const bool sh4_lock = sh4_locked_reason(row.id) != nullptr;
+            if (row.kind == OPT_KIND_SLIDER && !sh4_lock) {
+                float rail_x0 = val_x + 8.0f * scale;
+                float rail_w  = vp_w * (show_ctrl_diag ? 0.105f : 0.125f);
+                float rail_x1 = rail_x0 + rail_w;
+                float brk_h   = 6.5f * scale;
+                float brk_w   = 3.8f * scale;
+                float thick   = std::max(1.1f, 1.4f * scale);
+
+                g_opt.slider_rects[v] = {
+                    (rail_x0 - vp_x) / vp_w,
+                    (cy - row_step * 0.42f - vp_y) / vp_h,
+                    (rail_x1 - vp_x) / vp_w,
+                    (cy + row_step * 0.42f - vp_y) / vp_h,
+                };
+
+                ImU32 brk_col  = IM_COL32(188, 178, 166, static_cast<int>((165.0f + 75.0f * g) * body_alpha));
+                ImU32 rail_bg  = IM_COL32(142, 134, 126, static_cast<int>((140.0f + 50.0f * g) * body_alpha));
+                ImU32 rail_fg  = IM_COL32(246, 236, 224, static_cast<int>((195.0f + 60.0f * g) * body_alpha));
+                ImU32 thumb_c  = IM_COL32(255, 250, 242, static_cast<int>((220.0f + 35.0f * g) * body_alpha));
+
+                dl->AddLine(ImVec2(rail_x0 - brk_w, cy - brk_h), ImVec2(rail_x0 - brk_w, cy + brk_h), brk_col, thick);
+                dl->AddLine(ImVec2(rail_x0 - brk_w, cy - brk_h), ImVec2(rail_x0, cy - brk_h), brk_col, thick);
+                dl->AddLine(ImVec2(rail_x0 - brk_w, cy + brk_h), ImVec2(rail_x0, cy + brk_h), brk_col, thick);
+
+                dl->AddLine(ImVec2(rail_x1 + brk_w, cy - brk_h), ImVec2(rail_x1 + brk_w, cy + brk_h), brk_col, thick);
+                dl->AddLine(ImVec2(rail_x1, cy - brk_h), ImVec2(rail_x1 + brk_w, cy - brk_h), brk_col, thick);
+                dl->AddLine(ImVec2(rail_x1, cy + brk_h), ImVec2(rail_x1 + brk_w, cy + brk_h), brk_col, thick);
+
+                float thumb_x = rail_x0 + rail_w * clamp_f(slider_t, 0.0f, 1.0f);
+                dl->AddLine(ImVec2(rail_x0, cy), ImVec2(rail_x1, cy), rail_bg, thick);
+                if (thumb_x > rail_x0 + 1.0f) {
+                    dl->AddLine(ImVec2(rail_x0, cy), ImVec2(thumb_x, cy), rail_fg, thick * 1.45f);
+                }
+
+                float thumb_r = (4.5f + 1.1f * g) * scale;
+                if (g > 0.05f) {
+                    dl->AddCircleFilled(ImVec2(thumb_x, cy), thumb_r * 2.1f,
+                                        IM_COL32(236, 152, 118, static_cast<int>(72.0f * body_alpha * g)), 20);
+                }
+                dl->AddCircleFilled(ImVec2(thumb_x, cy), thumb_r, thumb_c, 20);
+
+                draw_tracked_text_left(dl, serif, row_sz * 0.94f, rail_x1 + 16.0f * scale, cy - row_sz * 0.49f,
+                                       row_track, col, shd, 1.6f * scale, val_str);
+            } else if (row.kind == OPT_KIND_ENUM || sh4_lock) {
+                bool is_locked_enum = sh4_lock || (row.id == OPT_RENDER_TIER && dx_upscaler_is_scaling_active()) ||
+                                      (row.id == OPT_ANTI_ALIASING &&
+                                       (g_sh3_config.dx12_upscaler == UPSCALER_DLSS || g_sh3_config.dx12_upscaler == UPSCALER_FSR));
+                ImU32 vcol = is_locked_enum
+                    ? IM_COL32(168, 158, 148, static_cast<int>((150.0f + 50.0f * g) * body_alpha))
+                    : col;
+                float vw = measure_tracked_text_utf8(serif, row_sz, row_track, val_str);
+                draw_tracked_text_left(dl, serif, row_sz, val_x, cy - row_sz * 0.52f, row_track,
+                                       vcol, shd, 1.8f * scale, val_str);
+
+                if (g > 0.04f && !is_locked_enum) {
+                    float arr_a = body_alpha * g;
+                    ImU32 arr_c = IM_COL32(246, 236, 224, static_cast<int>(235.0f * arr_a));
+                    float chev_w = 5.2f * scale;
+                    float chev_h = 5.8f * scale;
+                    float thick  = std::max(1.35f, 1.65f * scale);
+
+                    float lx = val_x - 18.0f * scale;
+                    dl->AddLine(ImVec2(lx + chev_w, cy - chev_h), ImVec2(lx, cy), arr_c, thick);
+                    dl->AddLine(ImVec2(lx, cy), ImVec2(lx + chev_w, cy + chev_h), arr_c, thick);
+
+                    float rx = val_x + vw + 18.0f * scale;
+                    dl->AddLine(ImVec2(rx - chev_w, cy - chev_h), ImVec2(rx, cy), arr_c, thick);
+                    dl->AddLine(ImVec2(rx, cy), ImVec2(rx - chev_w, cy + chev_h), arr_c, thick);
+
+                    g_opt.arrow_l_rects[v] = {
+                        (lx - 14.0f * scale - vp_x) / vp_w,
+                        (cy - row_step * 0.45f - vp_y) / vp_h,
+                        (lx + 16.0f * scale - vp_x) / vp_w,
+                        (cy + row_step * 0.45f - vp_y) / vp_h,
+                    };
+                    g_opt.arrow_r_rects[v] = {
+                        (rx - 16.0f * scale - vp_x) / vp_w,
+                        (cy - row_step * 0.45f - vp_y) / vp_h,
+                        (rx + 18.0f * scale - vp_x) / vp_w,
+                        (cy + row_step * 0.45f - vp_y) / vp_h,
+                    };
+                }
+            } else if (row.kind == OPT_KIND_SUBMENU) {
+                float vw = measure_tracked_text_utf8(serif, row_sz * 0.94f, row_track, val_str);
+                draw_tracked_text_left(dl, serif, row_sz * 0.94f, val_x, cy - row_sz * 0.49f, row_track,
+                                       col, shd, 1.8f * scale, val_str);
+                float rx = val_x + vw + 16.0f * scale;
+                float chev_w = 5.2f * scale;
+                float chev_h = 5.8f * scale;
+                ImU32 chev_c = IM_COL32(236, 222, 206, static_cast<int>((145.0f + 100.0f * g) * body_alpha));
+                dl->AddLine(ImVec2(rx - chev_w, cy - chev_h), ImVec2(rx, cy), chev_c, std::max(1.3f, 1.6f * scale));
+                dl->AddLine(ImVec2(rx, cy), ImVec2(rx - chev_w, cy + chev_h), chev_c, std::max(1.3f, 1.6f * scale));
+            } else if (row.kind == OPT_KIND_KEY || row.kind == OPT_KIND_PAD_KEY) {
+                bool is_cap = (g_opt.capturing_key && g_opt.capturing_id == row.id);
+                ImU32 kcol = is_cap
+                    ? IM_COL32(252, 198, 134, static_cast<int>((185.0f + 70.0f * sinf(t_sec * 6.0f)) * body_alpha))
+                    : col;
+                draw_tracked_text_left(dl, serif, row_sz, val_x, cy - row_sz * 0.52f, row_track,
+                                       kcol, shd, 1.8f * scale, val_str);
+            } else {
+                draw_tracked_text_left(dl, serif, row_sz * 0.94f, val_x, cy - row_sz * 0.50f, row_track,
+                                       col, shd, 1.8f * scale, val_str);
+            }
+        }
+
+        if (g_opt.row_count > vis_cap) {
+            float track_y0 = start_cy - row_step * 0.42f;
+            float track_y1 = start_cy + static_cast<float>(vis_n - 1) * row_step + row_step * 0.42f;
+            float track_h  = std::max(24.0f, track_y1 - track_y0);
+            float track_w  = std::max(1.5f, 2.2f * scale);
+            int max_scroll = std::max(1, g_opt.row_count - vis_cap);
+            float vis_frac = clamp_f(static_cast<float>(vis_cap) / static_cast<float>(g_opt.row_count), 0.18f, 0.92f);
+            float thumb_h  = std::max(20.0f * scale, track_h * vis_frac);
+            float scroll_t = clamp_f(static_cast<float>(g_opt.scroll_top) / static_cast<float>(max_scroll), 0.0f, 1.0f);
+            float thumb_y0 = track_y0 + (track_h - thumb_h) * scroll_t;
+
+            dl->AddRectFilled(ImVec2(sb_x, track_y0), ImVec2(sb_x + track_w, track_y1),
+                              IM_COL32(150, 138, 128, static_cast<int>(54.0f * body_alpha)), track_w * 0.5f);
+            dl->AddRectFilled(ImVec2(sb_x - 0.3f * scale, thumb_y0), ImVec2(sb_x + track_w + 0.3f * scale, thumb_y0 + thumb_h),
+                              IM_COL32(226, 178, 152, static_cast<int>(188.0f * body_alpha)),
+                              track_w * 0.6f);
+        }
+    }
+
+    if (show_ctrl_diag) {
+        int highlighted_btn = -1;
+        int cur_idx = (g_opt.active_row >= 0 && g_opt.active_row < g_opt.row_count) ? g_opt.active_row : -1;
+        if (cur_idx >= 0 && g_opt.rows[cur_idx].kind == OPT_KIND_PAD_KEY) {
+            uint8_t *pp = pad_bind_ptr_for_id(g_opt.rows[cur_idx].id);
+            if (pp && *pp < PAD_BTN_COUNT) {
+                highlighted_btn = static_cast<int>(*pp);
+            }
+        }
+        draw_controller_diagram(dl, serif, sans, vp_x, vp_y, vp_w, vp_h, scale, body_alpha, pulse,
+                                glow_in, glow_out, diag_is_ps, highlighted_btn);
+    }
+
+    {
+        int desc_idx = (g_opt.active_row >= 0 && g_opt.active_row < g_opt.row_count)
+            ? g_opt.active_row
+            : g_opt.sel_row;
+        const char *desc = (desc_idx >= 0 && desc_idx < g_opt.row_count) ? g_opt.rows[desc_idx].desc : "";
+        if (desc_idx >= 0 && desc_idx < g_opt.row_count) {
+            if (const char *why = sh4_locked_reason(g_opt.rows[desc_idx].id)) desc = why;
+        }
+        if (g_opt.capturing_key) {
+            desc = g_opt.capturing_is_pad
+                ? "Press any controller button or trigger to bind this action, or press ESC to cancel."
+                : "Press any keyboard key or mouse button to bind this action, or press ESC to cancel.";
+        }
+        if (desc && *desc) {
+            float desc_sz = 23.5f * scale;
+            float desc_y  = vp_y + vp_h * 0.858f;
+            draw_tracked_text_centered(dl, serif, desc_sz, vp_x + vp_w * 0.50f, desc_y, 0.5f * scale,
+                                       IM_COL32(204, 196, 186, static_cast<int>(232.0f * ui_fade)),
+                                       IM_COL32(0, 0, 0, static_cast<int>(215.0f * ui_fade)),
+                                       1.4f * scale, desc);
+        }
+    }
+
+    {
+        float bar_cy     = vp_y + vp_h * 0.942f;
+        float right_edge = vp_x + vp_w * 0.952f;
+        float gap        = 24.0f * scale;
+
+        if (g_opt.capturing_key) {
+            float w_esc = measure_keycap_prompt(sans, serif, scale, "ESC", "Cancel");
+            draw_keycap_prompt(dl, sans, serif, right_edge - w_esc, bar_cy, scale, ui_fade, "ESC", "Cancel", nullptr);
+        } else {
+            int cur_idx = (g_opt.active_row >= 0 && g_opt.active_row < g_opt.row_count) ? g_opt.active_row : g_opt.sel_row;
+            OptRowKind rkind = (cur_idx >= 0 && cur_idx < g_opt.row_count) ? g_opt.rows[cur_idx].kind : OPT_KIND_ENUM;
+            const char *tab_lbl = g_opt.in_keybinds_screen ? "Scheme" : "Tab";
+
+            float w_tab = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_TABS, tab_lbl);
+            float w_esc = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CANCEL, "Back");
+            if (rkind == OPT_KIND_KEY || rkind == OPT_KIND_PAD_KEY) {
+                float w_ent = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CONFIRM, "Rebind");
+                float w_del = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_RESET, "Default");
+                float total = w_ent + gap + w_del + gap + w_tab + gap + w_esc;
+                float nx = right_edge - total;
+                draw_role_prompt(dl, sans, serif, nx, bar_cy, scale, ui_fade, PROMPT_ROLE_CONFIRM, "Rebind", &nx);
+                draw_role_prompt(dl, sans, serif, nx + gap, bar_cy, scale, ui_fade, PROMPT_ROLE_RESET, "Default", &nx);
+                draw_role_prompt(dl, sans, serif, nx + gap, bar_cy, scale, ui_fade, PROMPT_ROLE_TABS, tab_lbl, &nx);
+                draw_role_prompt(dl, sans, serif, nx + gap, bar_cy, scale, ui_fade, PROMPT_ROLE_CANCEL, "Back", nullptr);
+            } else if (rkind == OPT_KIND_SUBMENU || rkind == OPT_KIND_ACTION) {
+                float w_sel = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CONFIRM, "Select");
+                float total = w_sel + gap + w_tab + gap + w_esc;
+                float nx = right_edge - total;
+                draw_role_prompt(dl, sans, serif, nx, bar_cy, scale, ui_fade, PROMPT_ROLE_CONFIRM, "Select", &nx);
+                draw_role_prompt(dl, sans, serif, nx + gap, bar_cy, scale, ui_fade, PROMPT_ROLE_TABS, tab_lbl, &nx);
+                draw_role_prompt(dl, sans, serif, nx + gap, bar_cy, scale, ui_fade, PROMPT_ROLE_CANCEL, "Back", nullptr);
+            } else {
+                float w_adj = measure_arrow_keycap_prompt(sans, serif, scale, "Adjust");
+                float total = w_adj + gap + w_tab + gap + w_esc;
+                float nx = right_edge - total;
+                draw_arrow_keycap_prompt(dl, sans, serif, nx, bar_cy, scale, ui_fade, true, "Adjust", &nx);
+                draw_role_prompt(dl, sans, serif, nx + gap, bar_cy, scale, ui_fade, PROMPT_ROLE_TABS, tab_lbl, &nx);
+                draw_role_prompt(dl, sans, serif, nx + gap, bar_cy, scale, ui_fade, PROMPT_ROLE_CANCEL, "Back", nullptr);
+            }
+        }
+    }
+
+    {
+        float in_black = 1.0f - ease_out_cubic(clamp_f(static_cast<float>(now_ms - g_opt.open_ms) * 0.001f / 0.26f, 0.0f, 1.0f));
+        float out_black = g_opt.closing
+            ? ease_in_out_cubic(clamp_f(static_cast<float>(now_ms - g_opt.close_ms) * 0.001f / 0.22f, 0.0f, 1.0f))
+            : 0.0f;
+        float native_black = 0.0f;
+        float native_white = 0.0f;
+        uint8_t ftype = MEM8(0x00897E38u);
+        float fcurt = MEMF(0x00897E2Cu);
+        if (std::isfinite(fcurt)) {
+            fcurt = clamp_f(fcurt, 0.0f, 1.0f);
+            if (fcurt > 0.004f && ((ftype >= 2u && ftype <= 5u) || (ftype >= 10u && ftype <= 13u))) {
+                native_black = fcurt;
+            } else if (fcurt > 0.004f && (ftype >= 6u && ftype <= 9u)) {
+                native_white = fcurt;
+            }
+        }
+        float total_black = std::max(native_black, std::max(in_black, out_black));
+        if (total_black > 0.004f) {
+            dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h),
+                              IM_COL32(0, 0, 0, static_cast<int>(total_black * 255.0f + 0.5f)));
+        } else if (native_white > 0.004f) {
+            dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h),
+                              IM_COL32(255, 255, 255, static_cast<int>(native_white * 255.0f + 0.5f)));
+        }
+    }
+}
+
+// SH4: close the menu with the same fade-out as Back/Esc (used by F1 / Back+Start).
+void sh4_hd_options_request_close(void) {
+    if (!g_opt.active || g_opt.closing) return;
+    if (g_opt.in_keybinds_screen || g_opt.capturing_key) return;
+    g_opt.closing = true;
+    g_opt.close_ms = SDL_GetTicks();
+    g_opt.dragging_slider = false;
+}
+bool sh4_hd_options_is_open(void) { return g_opt.active; }

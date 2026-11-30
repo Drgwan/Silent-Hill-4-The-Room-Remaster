@@ -101,6 +101,7 @@ def main():
         if any(k in line for k in ("functions (", "unresolved call targets", "unimplemented",
                                    "Split Translation Complete", "CRT non-local")):
             print("  " + line.strip())
+    step("Apply game-layer hooks (sub_X -> sub_X_gen)", [[PY, SCRIPTS / "apply_hooks.py"]])
 
 
 if __name__ == "__main__":
