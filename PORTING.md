@@ -65,6 +65,12 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   - SH4's own menu-mouse flags (`0x005FF270/74`, rect hit tests `0x00405760`) are muted around the list/prompt input
     while the HD screen is up; clicks are sent as Return/Escape taps. Saves live in `save\sh4.sav` (encrypted).
   - Dev: `SH4_DEV_SAVE=<seconds>` runs the Room 302 notebook save event (`0x004CCDC0`), `SH4_LOG_SAVE=1` logs phases.
+- **SH4 settings in the HD menu.** SH4's options live at `0x01091AD0` (system data of `sh4.sav`, loaded by
+  `0x00524470`, applied by `0x00524320`): BGM `0x01091ADD` / SE `0x01091ADE` (0..10, applied with
+  `0x0056D3A0` / `0x0056C470`(vol*0.1)), Sound `0x01091ADF`, language `0x01091AE1` (1 = English), subtitles
+  `0x01091AE2` (read live via `0x00525480`). Music/SFX/Subtitles rows write these; the ini copy is re-applied
+  whenever SH4 reloads its settings, and changes made in SH4's own options screen (`0x00526BE0`) are adopted.
+  Vibration is a remaster rumble scale (Off/Soft/Normal/Hard) in `do_rumble`.
 - **HD title screen.** Title state `0x0052A760` (sub-state 2 fade-in, 3 menu, 4 leaving, 100/101 fade-out; next
   state `0x00655280`, fade `0x0109289C` 0..128) calls menu tick `0x00528A50` (sub-state 0 build, 1 main list from
   `0x00655138`, 2 New Game difficulty Easy/Normal/Hard). Both wrapped. With UI Style = Definitive the HD title

@@ -19,6 +19,8 @@ bool dx_is_scene_3d_eligible(void);   // d3d12_shader.cpp
 
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -130,6 +132,58 @@ struct Sh4MenuMouseMute {
     }
     ~Sh4MenuMouseMute() { if (on) { MEM32(0x005FF270u) = a; MEM32(0x005FF274u) = b; } }
 };
+// ---- SH4 sound settings (BGM / SE volume, 0..10) ------------------------------------------------
+// SH4 keeps its options at 0x01091AD0 (loaded with the save file's system data by 0x00524470) and
+// applies them in 0x00524320: BGM byte 0x01091ADD -> 0x0056D3A0(vol * 0.1f), SE byte 0x01091ADE ->
+// 0x0056C470(vol * 0.1f). The HD menu writes the same bytes; the ini keeps a copy so the HD value
+// wins when SH4 reloads its settings, while changes made in SH4's own Options screen are adopted.
+static constexpr uint32_t kSh4OptBgm = 0x01091ADDu, kSh4OptSe = 0x01091ADEu;
+static int s_sh4_opt_menu_frame = -100;
+static int s_known_bgm = -1, s_known_se = -1;
+static void sh4_apply_volume(uint32_t fn, int v) {
+    float f = static_cast<float>(std::clamp(v, 0, 10)) * 0.1f;
+    uint32_t bits;
+    memcpy(&bits, &f, 4);
+    guest_call(fn, 1, &bits, 0);
+}
+int sh4_audio_volume(int which) { return std::clamp(static_cast<int>(MEM8(which ? kSh4OptSe : kSh4OptBgm)), 0, 10); }
+void sh4_audio_set_volume(int which, int v) {
+    v = std::clamp(v, 0, 10);
+    MEM8(which ? kSh4OptSe : kSh4OptBgm) = static_cast<uint8_t>(v);
+    if (which) { g_sh3_config.sh3_sfx_volume = v; s_known_se = v; sh4_apply_volume(0x0056C470u, v); }
+    else { g_sh3_config.sh3_music_volume = v; s_known_bgm = v; sh4_apply_volume(0x0056D3A0u, v); }
+}
+static constexpr uint32_t kSh4OptSubtitles = 0x01091AE2u;   // read live through 0x00525480
+int sh4_language_index(void) { return MEM8(0x01091AE1u); }   // 0 Japanese, 1 English, 2 French, 3 German, 4 Italian, 5 Spanish
+bool sh4_subtitles_on(void) { return MEM8(kSh4OptSubtitles) != 0u; }
+void sh4_set_subtitles(bool on) {
+    MEM8(kSh4OptSubtitles) = on ? 1u : 0u;
+    g_sh3_config.sh3_subtitles = on ? 1 : 0;
+}
+extern "C" void sub_00526BE0_gen(void);
+extern "C" void sub_00526BE0(void) {   // SH4's own options screen tick
+    s_sh4_opt_menu_frame = rt_frame;
+    sub_00526BE0_gen();
+}
+extern "C" void sub_00524320_gen(void);
+extern "C" void sub_00524320(void) {   // SH4: apply options
+    bool from_menu = (rt_frame - s_sh4_opt_menu_frame) <= 2;
+    int bgm = MEM8(kSh4OptBgm), se = MEM8(kSh4OptSe);
+    int &cb = g_sh3_config.sh3_music_volume, &cs = g_sh3_config.sh3_sfx_volume;
+    if (from_menu) {   // changed in SH4's own Options screen: adopt
+        if (bgm <= 10) cb = bgm;
+        if (se <= 10) cs = se;
+        g_sh3_config.sh3_subtitles = MEM8(kSh4OptSubtitles) ? 1 : 0;
+    } else {           // settings (re)loaded from the save file: the remaster's value wins
+        if (cb >= 0 && cb <= 10) MEM8(kSh4OptBgm) = static_cast<uint8_t>(cb);
+        if (cs >= 0 && cs <= 10) MEM8(kSh4OptSe) = static_cast<uint8_t>(cs);
+        if (g_sh3_config.sh3_subtitles >= 0) MEM8(kSh4OptSubtitles) = g_sh3_config.sh3_subtitles ? 1u : 0u;
+    }
+    s_known_bgm = MEM8(kSh4OptBgm);
+    s_known_se = MEM8(kSh4OptSe);
+    sub_00524320_gen();
+}
+
 // Save slot records: 0x0107C1A0 + mode*0x5E4 + 0x10 + slot*0x30 (+0x10 status 7 = used, +0x12 location,
 // +0x14 play time in 1/30 s, +0x24 difficulty, +0x2C number of saves).
 Sh4SlotInfo sh4_save_slot_info(uint32_t mode, int slot) {

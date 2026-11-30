@@ -89,6 +89,11 @@ static void do_rumble(uint32_t mag, uint32_t dur_us) {
     SDL_Gamepad *c = get_pad();
     if (!c) return;
     if (g_ff_muted) mag = 0;
+    {   // Remaster "Vibration" intensity: Off / Soft / Normal (SH4's own strength) / Hard
+        static const float kScale[4] = {0.0f, 0.5f, 1.0f, 1.6f};
+        int vib = g_sh3_config.sh3_vibration < 0 ? 2 : std::clamp(g_sh3_config.sh3_vibration, 0, 3);
+        mag = static_cast<uint32_t>(static_cast<float>(mag) * kScale[vib]);
+    }
     uint32_t ms = (dur_us == 0xFFFFFFFFu || dur_us == 0) ? 10000u : (dur_us + 999u) / 1000u;
     if (ms > 10000u) ms = 10000u;
     uint16_t v = static_cast<uint16_t>(mag > 10000u ? 0xFFFFu : (mag * 0xFFFFu / 10000u));

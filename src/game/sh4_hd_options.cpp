@@ -56,6 +56,11 @@ int sh4_res_preset_requested(void);
 int sh4_res_preset_applied(void);
 void sh4_res_preset_request(int idx);
 void sh4_res_preset_size(int idx, uint32_t *w, uint32_t *h);
+int sh4_audio_volume(int which);              // 0 BGM, 1 SE: SH4 volume 0..10 (sh4_game.cpp)
+void sh4_audio_set_volume(int which, int v);
+bool sh4_subtitles_on(void);
+int sh4_language_index(void);
+void sh4_set_subtitles(bool on);
 
 const char *modern_dik_display_name(uint8_t dik);   // input_names.cpp
 int modern_dik_to_sdl_scancode(uint8_t dik);
@@ -926,8 +931,8 @@ static void build_opt_rows_for_tab(int tab) {
 
     case OPT_TAB_AUDIO:
         push(OPT_MASTER_VOL, OPT_KIND_SLIDER, "Master Volume", "Adjusts overall master volume for all game audio.");
-        push(OPT_MUSIC_VOL,  OPT_KIND_SLIDER, "Music Volume",  "Adjusts background music and ambient soundtrack volume.");
-        push(OPT_SFX_VOL,    OPT_KIND_SLIDER, "SFX Volume",    "Adjusts sound effects, footsteps, weapons, and menu audio.");
+        push(OPT_MUSIC_VOL,  OPT_KIND_SLIDER, "Music Volume",  "Silent Hill 4's BGM volume (same setting as BGM Volume in the original options).");
+        push(OPT_SFX_VOL,    OPT_KIND_SLIDER, "SFX Volume",    "Silent Hill 4's sound effect volume (same setting as SE Volume in the original options).");
         break;
 
     case OPT_TAB_CONTROLS:
@@ -972,12 +977,12 @@ static void build_opt_rows_for_tab(int tab) {
             if (g_sh3_config.control_scheme == SCHEME_KB_MOUSE) {
                 push(OPT_MOUSE_SENS, OPT_KIND_SLIDER,  "Mouse Sensitivity",      "Adjusts mouse camera look and free-aim sensitivity.");
             } else {
-                push(OPT_PAD_SENS,   OPT_KIND_SLIDER,  "Controller Sensitivity", "Adjusts right-stick camera look and aiming sensitivity.");
+                push(OPT_PAD_SENS,   OPT_KIND_SLIDER,  "Controller Sensitivity", "Adjusts right-stick speed of the over-the-shoulder camera.");
             }
             push(OPT_INVERT_Y,       OPT_KIND_ENUM,    "Invert Y-Axis",     "Inverts vertical camera look and aiming direction.");
             push(OPT_AIM_CROSSHAIR,  OPT_KIND_ENUM,    "Aim Crosshair",     "Displays a clean aiming reticle while readying a firearm.");
             if (g_sh3_config.control_scheme != SCHEME_KB_MOUSE) {
-                push(OPT_VIBRATION,  OPT_KIND_ENUM,    "Vibration",         "Adjusts controller force-feedback vibration intensity.");
+                push(OPT_VIBRATION,  OPT_KIND_ENUM,    "Vibration",         "Controller rumble strength. Silent Hill 4's own Vibration option (Original Game Options) must be On.");
             }
             push(OPT_HDR_KEYBINDS,   OPT_KIND_HEADER,  "KEYBINDINGS",       "");
             push(OPT_EDIT_KEYBINDS,  OPT_KIND_SUBMENU, "Edit Keybindings",  "Open the dedicated keybindings menu for Keyboard & Mouse or Controllers.");
@@ -985,7 +990,7 @@ static void build_opt_rows_for_tab(int tab) {
         break;
 
     case OPT_TAB_GENERAL:
-        push(OPT_SUBTITLES,     OPT_KIND_ENUM, "Subtitles",            "Toggles dialogue and cutscene subtitles on or off.");
+        push(OPT_SUBTITLES,     OPT_KIND_ENUM, "Subtitles",            "Silent Hill 4's subtitles for dialogue and cutscenes (same as Subtitles in the original options).");
         push(OPT_LANGUAGE,      OPT_KIND_ENUM, "Language",             "Selects the in-game text and subtitle language.");
         if (sh4_options_from_title()) {
             push(OPT_SH4_GAME_OPTIONS, OPT_KIND_SUBMENU, "Original Game Options",
@@ -1046,17 +1051,12 @@ static const char *sh4_locked_reason(OptId id) {
         return st.dxr_supported ? "Coming soon: SH4's reversed depth buffer still needs RT shader support. "
                                   "Your GPU supports DXR ray tracing."
                                 : "Ray tracing needs a DXR-capable GPU.";
-    case OPT_PAD_SENS:
     case OPT_AIM_CROSSHAIR:
-        return "Coming soon: arrives together with the over-the-shoulder camera.";
-    case OPT_VIBRATION:
+        return "Silent Hill 4 aims at the nearest enemy automatically, so there is no free-aim reticle to show.";
     case OPT_EDIT_KEYBINDS:
         return "Coming soon: for now SH4 uses its own original key and button layout.";
-    case OPT_MUSIC_VOL:
-    case OPT_SFX_VOL:
-    case OPT_SUBTITLES:
     case OPT_LANGUAGE:
-        return "Coming soon: will be linked to SH4's own in-game settings.";
+        return "Change it in Original Game Options (Option 3): Silent Hill 4 has to reload its text for a new language.";
     default:
         return nullptr;
     }
@@ -1064,7 +1064,11 @@ static const char *sh4_locked_reason(OptId id) {
 
 static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_t = nullptr) {
     if (out_slider_t) *out_slider_t = 0.0f;
-    if (sh4_locked_reason(id)) {
+    if (id == OPT_AIM_CROSSHAIR) {   // by design: SH4 aims automatically
+        snprintf(buf, cap, "%s", "Auto-Aim");
+        return;
+    }
+    if (sh4_locked_reason(id) && id != OPT_LANGUAGE) {
         snprintf(buf, cap, "%s", "Coming Soon");
         return;
     }
@@ -1195,16 +1199,11 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%d%%", static_cast<int>(v * 100.0f + 0.5f));
         break;
     }
-    case OPT_MUSIC_VOL: {
-        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1A6u)), 0, 15);
-        if (out_slider_t) *out_slider_t = static_cast<float>(v) / 15.0f;
-        snprintf(buf, cap, "%d%%", static_cast<int>((static_cast<float>(v) / 15.0f) * 100.0f + 0.5f));
-        break;
-    }
+    case OPT_MUSIC_VOL:
     case OPT_SFX_VOL: {
-        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1A7u)), 0, 15);
-        if (out_slider_t) *out_slider_t = static_cast<float>(v) / 15.0f;
-        snprintf(buf, cap, "%d%%", static_cast<int>((static_cast<float>(v) / 15.0f) * 100.0f + 0.5f));
+        int v = sh4_audio_volume(id == OPT_SFX_VOL ? 1 : 0);
+        if (out_slider_t) *out_slider_t = static_cast<float>(v) / 10.0f;
+        snprintf(buf, cap, "%d%%", v * 10);
         break;
     }
     case OPT_SOUND_OUT:      snprintf(buf, cap, "%s", (MEM8(0x00BCC1A5u) == 0u) ? "Stereo" : "Monaural"); break;
@@ -1238,7 +1237,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
     case OPT_AIM_CROSSHAIR:  snprintf(buf, cap, "%s", g_sh3_config.modern_hud ? "On" : "Off"); break;
     case OPT_VIBRATION: {
         static const char *kVib[4] = {"Off", "Soft", "Normal", "Hard"};
-        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1A4u)), 0, 3);
+        int v = g_sh3_config.sh3_vibration < 0 ? 2 : std::clamp(g_sh3_config.sh3_vibration, 0, 3);
         snprintf(buf, cap, "%s", kVib[v]);
         break;
     }
@@ -1253,10 +1252,10 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "Restore Defaults");
         break;
 
-    case OPT_SUBTITLES:      snprintf(buf, cap, "%s", (MEM8(0x00BCC1A2u) == 1u) ? "On" : "Off"); break;
+    case OPT_SUBTITLES:      snprintf(buf, cap, "%s", sh4_subtitles_on() ? "On" : "Off"); break;
     case OPT_LANGUAGE: {
         static const char *kLang[8] = {"Japanese", "English", "French", "German", "Italian", "Spanish", "Korean", "Chinese"};
-        int v = std::clamp(static_cast<int>(MEM8(0x070E66B1u)), 0, 7);
+        int v = std::clamp(sh4_language_index(), 0, 7);   // SH4 0x01091AE1 (read-only here)
         snprintf(buf, cap, "%s", kLang[v]);
         break;
     }
@@ -1347,26 +1346,12 @@ static void set_opt_slider_norm(OptId id, float t, bool play_tick) {
         }
         break;
     }
-    case OPT_MUSIC_VOL: {
-        int iv = std::clamp(static_cast<int>(t * 15.0f + 0.5f), 0, 15);
-        if (iv != static_cast<int>(MEM8(0x00BCC1A6u))) {
-            MEM8(0x00BCC1A6u) = static_cast<uint8_t>(iv);
-            g_sh3_config.sh3_music_volume = iv;
-            apply_sh3_u32_setter(0x0060D130u, static_cast<uint32_t>(iv));
-            apply_sh3_volume_float(0x0046DC00u, static_cast<float>(iv) / 15.0f);
-            if (play_tick) play_opt_slider_sfx(5u, 0.55f, 180u);
-        }
-        break;
-    }
-    case OPT_SFX_VOL: {
-        int iv = std::clamp(static_cast<int>(t * 15.0f + 0.5f), 0, 15);
-        if (iv != static_cast<int>(MEM8(0x00BCC1A7u))) {
-            MEM8(0x00BCC1A7u) = static_cast<uint8_t>(iv);
-            g_sh3_config.sh3_sfx_volume = iv;
-            apply_sh3_u32_setter(0x0060D160u, static_cast<uint32_t>(iv));
-            apply_sh3_volume_float(0x0046C9A0u, static_cast<float>(iv) / 15.0f);
-            if (play_tick) play_opt_slider_sfx(7u, 0.56f, 240u);
-        }
+    case OPT_MUSIC_VOL:
+    case OPT_SFX_VOL: {   // SH4's own BGM / SE volume (0..10), applied live
+        int which = (id == OPT_SFX_VOL) ? 1 : 0;
+        int iv = std::clamp(static_cast<int>(t * 10.0f + 0.5f), 0, 10);
+        if (iv != sh4_audio_volume(which)) sh4_audio_set_volume(which, iv);
+        (void)play_tick;
         break;
     }
     case OPT_MOUSE_SENS: {
@@ -1638,15 +1623,10 @@ static void step_opt_row(OptId id, int delta) {
         sh3_save_config();
         break;
     }
-    case OPT_MUSIC_VOL: {
-        int nv = std::clamp(static_cast<int>(MEM8(0x00BCC1A6u)) + delta, 0, 15);
-        set_opt_slider_norm(OPT_MUSIC_VOL, static_cast<float>(nv) / 15.0f, true);
-        sh3_save_config();
-        break;
-    }
+    case OPT_MUSIC_VOL:
     case OPT_SFX_VOL: {
-        int nv = std::clamp(static_cast<int>(MEM8(0x00BCC1A7u)) + delta, 0, 15);
-        set_opt_slider_norm(OPT_SFX_VOL, static_cast<float>(nv) / 15.0f, true);
+        int nv = std::clamp(sh4_audio_volume(id == OPT_SFX_VOL ? 1 : 0) + delta, 0, 10);
+        set_opt_slider_norm(id, static_cast<float>(nv) / 10.0f, true);
         sh3_save_config();
         break;
     }
@@ -1699,21 +1679,14 @@ static void step_opt_row(OptId id, int delta) {
         sh3_save_config();
         break;
     case OPT_VIBRATION: {
-        int nv = (static_cast<int>(MEM8(0x00BCC1A4u)) + delta + 4) % 4;
-        MEM8(0x00BCC1A4u) = static_cast<uint8_t>(nv);
-        g_sh3_config.sh3_vibration = nv;
-        apply_sh3_u32_setter(0x0060CB10u, static_cast<uint32_t>(nv));
-        play_opt_sfx(5u);
+        int cur = g_sh3_config.sh3_vibration < 0 ? 2 : std::clamp(g_sh3_config.sh3_vibration, 0, 3);
+        g_sh3_config.sh3_vibration = (cur + delta + 4) % 4;   // applied in dinput8_sdl3.cpp do_rumble()
         sh3_save_config();
         break;
     }
 
     case OPT_SUBTITLES: {
-        uint8_t nv = (MEM8(0x00BCC1A2u) == 1u) ? 0u : 1u;
-        MEM8(0x00BCC1A2u) = nv;
-        g_sh3_config.sh3_subtitles = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CAF0u, nv);
-        play_opt_sfx(5u);
+        sh4_set_subtitles(!sh4_subtitles_on());   // SH4's own Subtitles setting
         sh3_save_config();
         break;
     }
@@ -2194,18 +2167,7 @@ static void apply_saved_native_options_once(void) {
         MEM8(0x00BCC1AEu) = nv;
         apply_sh3_u32_setter(0x0060CCE0u, nv);
     }
-    if (g_sh3_config.sh3_music_volume >= 0) {
-        int iv = std::clamp(g_sh3_config.sh3_music_volume, 0, 15);
-        MEM8(0x00BCC1A6u) = static_cast<uint8_t>(iv);
-        apply_sh3_u32_setter(0x0060D130u, static_cast<uint32_t>(iv));
-        apply_sh3_volume_float(0x0046DC00u, static_cast<float>(iv) / 15.0f);
-    }
-    if (g_sh3_config.sh3_sfx_volume >= 0) {
-        int iv = std::clamp(g_sh3_config.sh3_sfx_volume, 0, 15);
-        MEM8(0x00BCC1A7u) = static_cast<uint8_t>(iv);
-        apply_sh3_u32_setter(0x0060D160u, static_cast<uint32_t>(iv));
-        apply_sh3_volume_float(0x0046C9A0u, static_cast<float>(iv) / 15.0f);
-    }
+    // Music / SFX volume are SH4 settings now: applied in sh4_game.cpp (sub_00524320 wrapper).
     if (g_sh3_config.sh3_sound_output >= 0) {
         uint8_t nv = (g_sh3_config.sh3_sound_output == 2) ? 2u : 0u;
         MEM8(0x00BCC1A5u) = nv;
@@ -2216,11 +2178,6 @@ static void apply_saved_native_options_once(void) {
         int nv = std::clamp(g_sh3_config.sh3_vibration, 0, 3);
         MEM8(0x00BCC1A4u) = static_cast<uint8_t>(nv);
         apply_sh3_u32_setter(0x0060CB10u, static_cast<uint32_t>(nv));
-    }
-    if (g_sh3_config.sh3_subtitles >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_subtitles ? 1 : 0);
-        MEM8(0x00BCC1A2u) = nv;
-        apply_sh3_u32_setter(0x0060CAF0u, nv);
     }
     if (g_sh3_config.sh3_language >= 0) {
         int nv = std::clamp(g_sh3_config.sh3_language, 0, 7);
