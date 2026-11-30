@@ -497,7 +497,10 @@ static void destroy_ffx_upscale_ctx(void) {
 
 static bool ensure_ffx_upscale_ctx(uint32_t max_w, uint32_t max_h) {
     if (!g_up.ffx_upscale_avail || !g_up.p_ffxCreateContext) return false;
-    if (g_up.ffx_upscale_ctx && g_up.ffx_up_max_w == max_w && g_up.ffx_up_max_h == max_h) return true;
+    static bool ctx_depth_rev = false;   // context flags depend on the depth convention
+    if (g_up.ffx_upscale_ctx && g_up.ffx_up_max_w == max_w && g_up.ffx_up_max_h == max_h &&
+        ctx_depth_rev == g_dx.temporal.depth_reversed) return true;
+    ctx_depth_rev = g_dx.temporal.depth_reversed;
     destroy_ffx_upscale_ctx();
 
     ffxCreateBackendDX12Desc backend{};
@@ -514,6 +517,7 @@ static bool ensure_ffx_upscale_ctx(uint32_t max_w, uint32_t max_h) {
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     desc.header.pNext = &ver.header;
     desc.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+    if (g_dx.temporal.depth_reversed) desc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
     desc.maxRenderSize = {max_w, max_h};
     desc.maxUpscaleSize = {max_w, max_h};
     desc.fpMessage = ffx_log_callback;
@@ -576,7 +580,7 @@ static bool ensure_ffx_fg_ctx(uint32_t disp_w, uint32_t disp_h, uint32_t render_
     ffxCreateContextDescFrameGeneration desc{};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
     desc.header.pNext = &ver.header;
-    desc.flags = 0u;
+    desc.flags = g_dx.temporal.depth_reversed ? static_cast<uint32_t>(FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED) : 0u;
     desc.displaySize = {disp_w, disp_h};
     desc.maxRenderSize = {req_rw, req_rh};
     desc.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
@@ -684,7 +688,7 @@ static void sl_submit_common_constants(uint32_t render_w, uint32_t render_h, boo
     c.cameraAspectRatio = aspect;
     c.motionVectorsInvalidValue = 0.0f;
 
-    c.depthInverted = sl::Boolean::eFalse;
+    c.depthInverted = ts.depth_reversed ? sl::Boolean::eTrue : sl::Boolean::eFalse;
     c.cameraMotionIncluded = sl::Boolean::eTrue;
     c.motionVectors3D = sl::Boolean::eFalse;
     c.reset = reset_now ? sl::Boolean::eTrue : sl::Boolean::eFalse;
@@ -1507,8 +1511,8 @@ bool dx_upscaler_begin_post_noise_pass(DxRes *target_rt, uint32_t tex0_obj, uint
     if (!target_rt || !g_xbox_mem_offset || !dx_is_scene_3d_eligible()) return false;
     if (g_up.upscaled_serial != g_dx.frame_serial || !g_up.upscale_rt || g_up.upscale_rt_srv < 0) return false;
     if (!g_up.composite_scene_rt) return false;
-    uint32_t scene_a = GA32(ga::kSceneRtTex, 0u);
-    uint32_t scene_b = GA32(ga::kSceneRtTex, 4u);
+    uint32_t scene_a = GA_SCENE_TEX(0u);
+    uint32_t scene_b = GA_SCENE_TEX(1u);
     if (!scene_a || !scene_b) return false;
     uint32_t cur_scene = g_up.composite_scene_rt->obj;
     uint32_t alt_scene = (cur_scene == scene_a) ? scene_b : ((cur_scene == scene_b) ? scene_a : 0u);
@@ -1534,8 +1538,8 @@ bool dx_upscaler_begin_post_noise_pass(DxRes *target_rt, uint32_t tex0_obj, uint
 int dx_upscaler_get_post_noise_srv(uint32_t tex_obj) {
     if (!tex_obj || !g_xbox_mem_offset || !dx_is_scene_3d_eligible()) return -1;
     if (g_up.upscaled_serial != g_dx.frame_serial || !g_up.composite_scene_rt) return -1;
-    uint32_t scene_a = GA32(ga::kSceneRtTex, 0u);
-    uint32_t scene_b = GA32(ga::kSceneRtTex, 4u);
+    uint32_t scene_a = GA_SCENE_TEX(0u);
+    uint32_t scene_b = GA_SCENE_TEX(1u);
     uint32_t cur_scene = g_up.composite_scene_rt->obj;
     uint32_t alt_scene = (cur_scene == scene_a) ? scene_b : ((cur_scene == scene_b) ? scene_a : 0u);
     if (alt_scene && tex_obj == alt_scene && g_up.noise_scratch_serial == g_dx.frame_serial &&
@@ -1589,6 +1593,10 @@ void dx_upscaler_begin_frame(void) {
 }
 
 int dx_upscaler_on_scene_composite(DxRes *scene_rt) {
+    return dx_upscaler_on_scene_composite_out(scene_rt, g_dx.sc_w, g_dx.sc_h);
+}
+
+int dx_upscaler_on_scene_composite_out(DxRes *scene_rt, uint32_t want_out_w, uint32_t want_out_h) {
     if (!scene_rt) return -1;
     DxRes *scene_owner = scene_rt->parent ? scene_rt->parent : scene_rt;
     if (g_up.composite_serial == g_dx.frame_serial) {
@@ -1630,8 +1638,8 @@ int dx_upscaler_on_scene_composite(DxRes *scene_rt) {
 
     uint32_t render_w = scene_owner->w;
     uint32_t render_h = scene_owner->h;
-    uint32_t out_w = g_dx.sc_w;
-    uint32_t out_h = g_dx.sc_h;
+    uint32_t out_w = want_out_w ? want_out_w : g_dx.sc_w;
+    uint32_t out_h = want_out_h ? want_out_h : g_dx.sc_h;
     if (render_w == 0 || render_h == 0 || out_w == 0 || out_h == 0) return -1;
     if (g_dx.mvec_rt_w != render_w || g_dx.mvec_rt_h != render_h) return -1;
     if (depth_w < render_w || depth_h < render_h) return -1;

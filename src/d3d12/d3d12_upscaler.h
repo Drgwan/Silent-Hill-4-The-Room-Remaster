@@ -19,6 +19,8 @@ float dx_upscaler_get_mip_lod_bias(uint32_t render_w, uint32_t display_w);
 
 void dx_upscaler_begin_frame(void);
 int dx_upscaler_on_scene_composite(DxRes *scene_rt);
+// Same, with an explicit output size (SH4: the letterboxed viewport the backbuffer is shown in).
+int dx_upscaler_on_scene_composite_out(DxRes *scene_rt, uint32_t out_w, uint32_t out_h);
 int dx_upscaler_get_frame_upscaled_srv(void);
 void dx_upscaler_prepare_present(float vp_x, float vp_y, float vp_w, float vp_h, const float blit_consts[12]);
 bool dx_upscaler_force_vsync_off(void);

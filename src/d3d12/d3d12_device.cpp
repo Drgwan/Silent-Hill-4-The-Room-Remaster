@@ -433,7 +433,7 @@ void dx_prepare_rt_resize(uint32_t *out_prev_rt, uint32_t *out_prev_ds, uint32_t
         if (prev_rt && prev_rt == g_dev->backbuffer) res_addref(prev_rt);
         if (prev_ds && prev_ds == g_dev->autodepth) res_addref(prev_ds);
 
-        uint32_t rt_tex[3] = {GA32(ga::kSceneRtTex, 0u), GA32(ga::kSceneRtTex, 4u), GA32(ga::kSceneRtTex, 8u)};
+        uint32_t rt_tex[3] = {GA_SCENE_TEX(0u), GA_SCENE_TEX(1u), GA_SCENE_TEX(2u)};
         for (uint32_t s = 0; s < MAX_STAGES && ga::kSceneRtTex; s++) {
             uint32_t bound = g_dev->tex[s];
             if (!bound) continue;
@@ -1071,17 +1071,30 @@ static void ensure_mvec_rt(uint32_t w, uint32_t h) {
     g_dx.mvec_cleared_serial = 0;
 }
 
+// Dev aid: SH4_LOG_XF=N logs every SetTransform / SetVertexShaderConstant during frames
+// where rt_frame % N == 0 (to learn how the game feeds its camera).
+static int dev_xf_log_every(void) {
+    static int every = getenv("SH4_LOG_XF") ? atoi(getenv("SH4_LOG_XF")) : 0;
+    return every;
+}
+static bool dev_xf_log_now(void) {
+    int e = dev_xf_log_every();
+    return e > 0 && (rt_frame % e) == 0;
+}
 static bool is_main_scene_rt(DxRes *rt, DxRes *ds) {
     if (!rt || !ds || g_dx.in_portrait_render) return false;
     if (g_xbox_mem_offset) {
-        uint32_t s0 = GA32(ga::kSceneRtTex, 0u);
-        uint32_t s1 = GA32(ga::kSceneRtTex, 4u);
+        uint32_t s0 = GA_SCENE_TEX(0u);
+        uint32_t s1 = GA_SCENE_TEX(1u);
         if (s0 != 0u || s1 != 0u) {
-            if (GA32(ga::kSceneRtFlag, 0u) == 0u) return false;
+            if (ga::kSceneRtFlag && GA32(ga::kSceneRtFlag, 0u) == 0u) return false;
             if (!dx_is_scene_3d_eligible()) return false;
             uint32_t idx = GA32(ga::kSceneRtIdx, 0u) & 1u;
-            uint32_t scene_tex = GA32(ga::kSceneRtTex, idx * 4u);
+            uint32_t scene_tex = GA_SCENE_TEX(idx);
             DxRes *owner = rt->parent ? rt->parent : rt;
+            if (dev_xf_log_now())
+                rt_log("XF f=%d is_main_scene_rt owner=0x%08X scene_tex=0x%08X ds=%ux%u", rt_frame, owner->obj, scene_tex,
+                       ds->w, ds->h);
             return (scene_tex != 0u && owner->obj == scene_tex);
         }
     }
@@ -3018,7 +3031,30 @@ void dx_present_frame(void) {
             g_dx.cmd->DrawInstanced(3, 1, 0, 0);
         } else {
             uint32_t final_srv = srv_slot;
-            if (!modern_title_active() && !modern_options_active() &&
+            // SH4 draws the 3D world straight into the backbuffer (no off-screen scene RT), so the
+            // usual scene-composite hook never fires. Run DLSS/DLAA/FSR here on the backbuffer, with
+            // its depth and motion vectors, outputting at the size it is displayed at.
+            int up_srv = -1;
+            if (!ga::kSceneRtTex && g_xbox_mem_offset && dx_is_scene_3d_eligible() &&
+                g_dx.scene_color_res == bb && g_dx.scene_color_serial == g_dx.frame_serial &&
+                g_dx.mvec_written_serial == g_dx.frame_serial && g_dx.temporal.frame_mv_draws >= 3u) {
+                uint32_t out_w = static_cast<uint32_t>(vp_w + 0.5f);
+                uint32_t out_h = static_cast<uint32_t>(vp_h + 0.5f);
+                up_srv = dx_upscaler_on_scene_composite_out(bb, out_w, out_h);
+                g_dx.cmd->OMSetRenderTargets(1, &sc_rtv, FALSE, nullptr);
+                if (up_srv >= 0) {
+                    final_srv = dx_alloc_frame_srv_block(1);
+                    g_dx.device->CopyDescriptorsSimple(1, dx_srv_gpu_cpu(final_srv), dx_srv_cpu(up_srv),
+                                                       D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                    blit_consts[6] = 1.0f / static_cast<float>(out_w);
+                    blit_consts[7] = 1.0f / static_cast<float>(out_h);
+                } else {
+                    D3D12_RESOURCE_STATES *bst = nullptr;
+                    ID3D12Resource *bgpu = res_gpu_resource(bb, &bst);
+                    dx_transition(bgpu, bst, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                }
+            }
+            if (up_srv < 0 && !modern_title_active() && !modern_options_active() &&
                 !modern_saveload_active() && !modern_boot_splash_active()) {
                 int aa_srv = dx_aa_apply_post_aa(bb->srv_cpu_slot, bb->w, bb->h);
                 if (aa_srv != bb->srv_cpu_slot) {
@@ -3323,6 +3359,12 @@ static void set_defaults(bool autodepth) {
 static void device_reset(uint32_t pp) {
     uint32_t w = MEM32(pp), h = MEM32(pp + 4);
     if (!w || !h) { w = rt_res_w; h = rt_res_h; }
+    // Let the game layer pick the internal render size (SH4: its render-size constants), and
+    // write it back so the game's own copy of the present parameters agrees.
+    if (game_override_backbuffer_size(&w, &h)) {
+        MEM32(pp) = w;
+        MEM32(pp + 4) = h;
+    }
     if (g_dx.initialized) {
         if (g_dx.in_frame) dx_flush_and_reopen_cmd();
         else dx_flush_gpu();
@@ -3417,6 +3459,12 @@ SH3_METHOD(dev_CopyRects, 6) { return res_copy_rects(ARG(1), ARG(2), ARG(3), ARG
 SH3_METHOD(dev_GetFrontBuffer, 2) { return res_read_front(ARG(1)); }
 
 SH3_METHOD(dev_SetRenderTarget, 3) {
+    if (dev_xf_log_now()) {
+        DxRes *r = res_of(ARG(1));
+        DxRes *o = r ? (r->parent ? r->parent : r) : nullptr;
+        rt_log("XF f=%d SetRenderTarget(rt=0x%08X owner=0x%08X %ux%u bb=%d, ds=0x%08X)", rt_frame, ARG(1),
+               o ? o->obj : 0u, r ? r->w : 0u, r ? r->h : 0u, (g_dev && ARG(1) == g_dev->backbuffer) ? 1 : 0, ARG(2));
+    }
     if (ARG(1)) { res_addref(ARG(1)); if (g_dev->rt) res_release(g_dev->rt); g_dev->rt = ARG(1); }
     if (ARG(2)) res_addref(ARG(2));
     if (g_dev->ds) res_release(g_dev->ds);
@@ -3457,6 +3505,12 @@ static float *transform_slot(uint32_t t) {
     return nullptr;
 }
 SH3_METHOD(dev_SetTransform, 3) {
+    if (dev_xf_log_now()) {
+        const float *f = static_cast<const float *>(GPTR(ARG(2)));
+        rt_log("XF f=%d SetTransform(%u) [%.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f]",
+               rt_frame, ARG(1), f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11],
+               f[12], f[13], f[14], f[15]);
+    }
     if (float *m = transform_slot(ARG(1))) {
         memcpy(m, GPTR(ARG(2)), 64);
         int id = transform_id(ARG(1));
@@ -3524,7 +3578,12 @@ SH3_METHOD(dev_SetLight, 3) {
 SH3_METHOD(dev_LightEnable, 3) { if (ARG(1) < 8) { g_dev->light_on[ARG(1)] = ARG(2) != 0 ? 1 : 0; MARK(light_on[ARG(1)]); } return 0; }
 SH3_METHOD(dev_GetLightEnable, 3) { MEM32(ARG(2)) = (ARG(1) < 8 && g_dev->light_on[ARG(1)]) ? 1u : 0u; return 0; }
 SH3_METHOD(dev_SetClipPlane, 3) { return 0; }
-SH3_METHOD(dev_SetRenderState, 3) { if (ARG(1) < RS_COUNT) { g_dev->rs[ARG(1)] = ARG(2); MARK(rs[ARG(1)]); } return 0; }
+SH3_METHOD(dev_SetRenderState, 3) {
+    if (dev_xf_log_now() && (ARG(1) == 23u || ARG(1) == 7u || ARG(1) == 14u))  // ZFUNC / ZENABLE / ZWRITEENABLE
+        rt_log("XF f=%d SetRenderState(%u) = %u", rt_frame, ARG(1), ARG(2));
+    if (ARG(1) < RS_COUNT) { g_dev->rs[ARG(1)] = ARG(2); MARK(rs[ARG(1)]); }
+    return 0;
+}
 SH3_METHOD(dev_GetRenderState, 3) { MEM32(ARG(2)) = ARG(1) < RS_COUNT ? g_dev->rs[ARG(1)] : 0u; return 0; }
 
 struct StateBlock {
@@ -3643,6 +3702,11 @@ SH3_METHOD(dev_GetTexture, 3) {
     return 0;
 }
 SH3_METHOD(dev_SetTexture, 3) {
+    if (dev_xf_log_now() && ARG(2)) {
+        DxRes *t = res_of(ARG(2));
+        DxRes *o = t ? (t->parent ? t->parent : t) : nullptr;
+        if (o && o->is_rt) rt_log("XF f=%d SetTexture(stage=%u, RT owner=0x%08X %ux%u)", rt_frame, ARG(1), o->obj, o->w, o->h);
+    }
     if (ARG(1) < MAX_STAGES) {
         MARK(tex[ARG(1)]);
         if (g_dev->tex[ARG(1)] != ARG(2)) {
@@ -3701,6 +3765,15 @@ SH3_METHOD(dev_SetVertexShader, 2) { g_dev->vs = ARG(1); MARK(vs); return 0; }
 SH3_METHOD(dev_GetVertexShader, 2) { MEM32(ARG(1)) = g_dev->vs; return 0; }
 SH3_METHOD(dev_DeleteVertexShader, 2) { shader_delete_vs(ARG(1)); return 0; }
 SH3_METHOD(dev_SetVertexShaderConstant, 4) {
+    if (dev_xf_log_now()) {
+        const float *f = static_cast<const float *>(GPTR(ARG(2)));
+        uint32_t cnt = ARG(3);
+        char vals[640];
+        int pos = 0;
+        for (uint32_t i = 0; i < cnt * 4u && i < 16u && pos < 600; i++)
+            pos += snprintf(vals + pos, sizeof(vals) - pos, "%s%.5f", (i && (i % 4u) == 0u) ? " | " : " ", f[i]);
+        rt_log("XF f=%d SetVSConst(reg=%u, count=%u) [%s ]", rt_frame, ARG(1), cnt, vals);
+    }
     uint32_t r = ARG(1), n = ARG(3);
     if (r < 96) {
         uint32_t cnt = (r + n > 96) ? (96 - r) : n;

@@ -377,6 +377,7 @@ struct Dx12Core {
         float clip_to_prev_clip[16] = {};
         float cam_near = 10.0f;
         float cam_far = 100000.0f;
+        bool depth_reversed = false;   // projection maps near->1, far->0 (SH4)
         float cam_fov_y = 0.785398f;
         float jitter_px_x = 0.0f;
         float jitter_px_y = 0.0f;

@@ -34,6 +34,19 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
 - FMV: the DirectShow movie open (`0x00413880`) reports failure, so the game skips cutscene movies instead
   of crashing (real FMV playback still to do).
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
+- **DLSS / DLAA / FSR / Frame Generation / Reflex: working in-game.** Pieces:
+  - Game state: SH4 state stack depth `0x01236D48`, states `0x01236D4C[15]`; level 0 = 1 boot, 3 title, 6 game
+    (`ga::kGameState`, in-game value 6).
+  - Camera: view `0x00F4E720`, GPU projection `0x00F4E760` (written by `0x004272E0`). SH4 is vertex-shader only
+    (never calls SetTransform). Projection is **reversed-Z** (near 50 → depth 1, far 40000 → depth 0, ZFUNC
+    GREATEREQUAL); the engine now detects that (`temporal.depth_reversed`) and tells DLSS/FSR/FSR-FG.
+  - SH4 draws the 3D world straight into the backbuffer (unlike SH3's off-screen scene RT), so DLSS/FSR runs at
+    present time on the backbuffer + depth + motion vectors (`dx_upscaler_on_scene_composite_out`), output at the
+    displayed viewport size. `0x012E7C40` is a post-effect copy, not the scene.
+  - Resolution: game presets (640x480 … 3840x2160) — requested index `0x00610DD4`, applied `0x00610DD8`, size
+    `0x005D524C/50`; the per-frame loop resets the device when they differ. The HD menu's Resolution row drives it.
+  - Dev logging: `SH4_LOG_STATE=1`, `SH4_LOG_STATS=N`, `SH4_LOG_XF=N` (D3D calls during frame N).
+  - Not yet: MSAA, ray tracing (shaders assume standard depth), HUD-less input for DLSS (HUD is in the same buffer).
 
 ## Engine ↔ game addresses
 All 85 SH3 memory references in the engine (renderer, upscaler, RT, input, Win32 layer) now go through

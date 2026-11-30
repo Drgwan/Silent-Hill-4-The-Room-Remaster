@@ -13,22 +13,25 @@
 namespace ga {
 
 // Off-screen scene render targets the game draws the 3D world into.
-inline constexpr uint32_t kSceneRtTex   = 0;  // uint32_t[3] D3D texture handles   (SH3 0x0072BFC0)
-inline constexpr uint32_t kSceneRtIdx   = 0;  // active index into kSceneRtTex        (SH3 0x0072BFBC)
-inline constexpr uint32_t kSceneRtFlag  = 0;  // non-zero while scene RT is in use     (SH3 0x0072BFD8)
+// SH4: one A8R8G8B8 scene texture at 0x012E7C40 (created by 0x0055E660 at the game's render size),
+// drawn into and then composited onto the backbuffer every frame. 0x012E7C44/48 hold other buffers.
+inline constexpr uint32_t kSceneRtTex   = 0;         // SH4 draws the world to the backbuffer; 0x012E7C40 is a post-effect copy, not the scene  // D3D texture handle(s)           (SH3 0x0072BFC0, 3 slots)
+inline constexpr uint32_t kSceneRtCount = 1;           // valid slots in kSceneRtTex        (SH3: 2 ping-pong)
+inline constexpr uint32_t kSceneRtIdx   = 0;  // active index into kSceneRtTex; 0 = always slot 0 (SH3 0x0072BFBC)
+inline constexpr uint32_t kSceneRtFlag  = 0;  // non-zero while scene RT is in use; 0 = not tracked (SH3 0x0072BFD8)
 
 // Game camera matrices (row-major float[16]).
-inline constexpr uint32_t kCamProj      = 0;  // (SH3 0x0072C360)
-inline constexpr uint32_t kCamView      = 0;  // (SH3 0x0072C3A0)
-inline constexpr uint32_t kCamView2     = 0;  // (SH3 0x0072C3E0)
+inline constexpr uint32_t kCamProj      = 0x00F4E760;  // SH4 GPU projection (reversed-Z, y-flip) set by 0x004272E0 (SH3 0x0072C360)
+inline constexpr uint32_t kCamView      = 0x00F4E720;  // SH4 scene view matrix set by 0x004272E0 (SH3 0x0072C3A0)
+inline constexpr uint32_t kCamView2     = 0x00F4E720;  // SH4: same as kCamView (SH3 0x0072C3E0)
 inline constexpr uint32_t kCamVp        = 0;  // (SH3 0x0072C460)
 
 // Game's own idea of the backbuffer size: uint32_t w, h.
 inline constexpr uint32_t kBackbufferWH = 0;  // (SH3 0x0072C780)
 
 // Top-level game state; kGameStateInGame = value while the player is in control.
-inline constexpr uint32_t kGameState       = 0;  // (SH3 0x00BCC660)
-inline constexpr uint32_t kGameStateInGame = 5;  // (SH3 value)
+inline constexpr uint32_t kGameState       = 0x01236D4C;  // SH4 state stack level 0 (1 boot, 3 title, 6 game) (SH3 0x00BCC660)
+inline constexpr uint32_t kGameStateInGame = 6;  // SH4 (SH3 used 5)
 inline constexpr uint32_t kSysFlags        = 0;  // bit2|bit6 = event/menu  (SH3 0x070E66A0)
 inline constexpr uint32_t kUiFlagA         = 0;  // u8   (SH3 0x00BCC634)
 inline constexpr uint32_t kUiFlagB         = 0;  // u32  (SH3 0x00BCC658)
@@ -59,3 +62,5 @@ inline constexpr uint32_t kPortraitActor = 0; // (SH3 0x0712C100)
 #define GA32(base, off) ((base) ? MEM32((base) + (off)) : 0u)
 #define GA8(base, off)  ((base) ? MEM8((base) + (off)) : static_cast<uint8_t>(0))
 #define GAF(base, off)  ((base) ? MEMF((base) + (off)) : 0.0f)
+// Scene render-target texture in slot i (0 when the slot is not used by this game).
+#define GA_SCENE_TEX(i) ((ga::kSceneRtTex && (i) < ga::kSceneRtCount) ? MEM32(ga::kSceneRtTex + 4u * (i)) : 0u)

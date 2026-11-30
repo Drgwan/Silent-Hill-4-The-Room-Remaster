@@ -13,6 +13,7 @@
 #include "definitive_edition.h"
 #include "definitive_ui.h"
 #include "sh4_options.h"
+bool dx_is_scene_3d_eligible(void);   // d3d12_shader.cpp
 
 #include <windows.h>
 #include <cstdio>
@@ -88,7 +89,52 @@ extern "C" void sh4_movie_open_skipped(uint32_t player_va, uint32_t path_va) {
     rt_show_toast("Cutscene movie skipped - FMV playback coming soon");
 }
 
+// SH4's internal render size: two constants in .data (1024x768 in the shipped exe), only ever
+// read. The backbuffer, scene buffers, viewports and 2D scaling are all derived from them, so
+// setting them before the game starts makes SH4 render natively at any resolution.
+static constexpr uint32_t kSh4RenderW = 0x005D524Cu;
+static constexpr uint32_t kSh4RenderH = 0x005D5250u;
+
+// SH4 resolution presets: requested index 0x00610DD4, applied index 0x00610DD8.
+// The per-frame loop (0x00414A50 -> 0x004148E0) resets the device when they differ.
+static constexpr uint32_t kSh4ResReq = 0x00610DD4u;
+static constexpr uint32_t kSh4ResCur = 0x00610DD8u;
+static const uint32_t kSh4ResPresets[6][2] = {
+    {640, 480}, {1024, 768}, {1366, 768}, {1920, 1080}, {2560, 1440}, {3840, 2160},
+};
+int sh4_res_preset_count(void) { return 6; }
+int sh4_res_preset_requested(void) { return static_cast<int>(MEM32(kSh4ResReq) % 6u); }
+int sh4_res_preset_applied(void) { return static_cast<int>(MEM32(kSh4ResCur)); }
+void sh4_res_preset_request(int idx) {
+    if (idx < 0 || idx > 5) return;
+    MEM32(kSh4ResReq) = static_cast<uint32_t>(idx);
+    rt_log("SH4: resolution preset %d (%ux%u) requested", idx, kSh4ResPresets[idx][0], kSh4ResPresets[idx][1]);
+}
+void sh4_res_preset_size(int idx, uint32_t *w, uint32_t *h) {
+    if (idx < 0 || idx > 5) idx = 1;
+    *w = kSh4ResPresets[idx][0];
+    *h = kSh4ResPresets[idx][1];
+}
+
+bool game_override_backbuffer_size(uint32_t *w, uint32_t *h) {
+    uint32_t gw = MEM32(kSh4RenderW), gh = MEM32(kSh4RenderH);
+    rt_log("SH4: device %ux%u requested, game render size %ux%u", *w, *h, gw, gh);
+    if (gw < 320u || gh < 240u || (gw == *w && gh == *h)) return false;
+    rt_log("SH4: backbuffer %ux%u -> game render size %ux%u", *w, *h, gw, gh);
+    *w = gw;
+    *h = gh;
+    return true;
+}
+
 void game_init(void) {
+    if (const char *r = getenv("SH4_RENDER_RES")) {   // dev: SH4_RENDER_RES=2048x1536
+        unsigned w = 0, h = 0;
+        if (sscanf(r, "%ux%u", &w, &h) == 2 && w >= 320 && h >= 240 && w <= 8192 && h <= 8192) {
+            MEM32(kSh4RenderW) = w;
+            MEM32(kSh4RenderH) = h;
+        }
+    }
+    rt_log("game_init (SH4): game render size %ux%u", MEM32(kSh4RenderW), MEM32(kSh4RenderH));
     rt_log("game_init (SH4): display=%ux%u render=%ux%u screen_mode=%d vsync=%d fps_cap=%d",
            g_sh3_config.default_game_w, g_sh3_config.default_game_h,
            g_sh3_config.render_res_w, g_sh3_config.render_res_h,
@@ -108,6 +154,32 @@ bool modern_is_aiming(void) { return false; }
 bool modern_pad_sprint_active(void) { return false; }
 bool modern_want_2d_movement(void) { return false; }   // analog 2D movement
 bool modern_hud_wants_frame(void) {
+    // Dev aid: SH4_LOG_STATE=1 logs every change of SH4's state stack
+    // (depth 0x01236D48, states 0x01236D4C[15]).
+    static const bool log_state = getenv("SH4_LOG_STATE") != nullptr;
+    if (log_state) {
+        static uint32_t prev[16] = {0xFFFFFFFFu};
+        uint32_t cur[16];
+        cur[0] = MEM32(0x01236D48u) | (MEM32(kSh4RenderW) << 16);
+        for (int i = 0; i < 15; i++) cur[i + 1] = MEM32(0x01236D4Cu + 4u * i);
+        if (memcmp(cur, prev, sizeof(cur)) != 0) {
+            memcpy(prev, cur, sizeof(cur));
+            rt_log("SH4STATE f=%d depth=%u [%u %u %u %u %u %u]", rt_frame, cur[0], cur[1], cur[2], cur[3],
+                   cur[4], cur[5], cur[6]);
+        }
+    }
+    // Dev aid: SH4_LOG_STATS=N logs 3D-scene / upscaler / motion-vector stats every N frames.
+    static const int stats_every = getenv("SH4_LOG_STATS") ? atoi(getenv("SH4_LOG_STATS")) : 0;
+    if (stats_every > 0 && (rt_frame % stats_every) == 0) {
+        const auto &st = g_sh3_config.stats;
+        rt_log("SH4STATS f=%d state=%u 3d=%d up=%d(%s) in=%ux%u out=%ux%u bb=%ux%u mv=%d draws=%u matched=%u "
+               "fallback=%u cut=%d jit=%d aa=%s fg=%d(%s) fps=%.1f msg=%s",
+               rt_frame, MEM32(0x01236D4Cu), dx_is_scene_3d_eligible() ? 1 : 0, st.upscaler_active ? 1 : 0,
+               st.active_upscaler_name, st.upscale_in_w, st.upscale_in_h, st.upscale_out_w, st.upscale_out_h,
+               st.backbuffer_w, st.backbuffer_h, st.mvec_active ? 1 : 0, st.mvec_draws_total,
+               st.mvec_draws_matched, st.mvec_draws_fallback, st.camera_cut ? 1 : 0, st.jitter_active ? 1 : 0,
+               st.active_aa_name, st.fg_active ? 1 : 0, st.active_fg_name, st.fps, st.upscaler_status_msg);
+    }
     // Dev/reverse-engineering aid: SH4_DUMP_FRAMES="600,900" dumps guest .data/.bss
     // (0x005D5000-0x00FDE000) to SH4_DUMP_DIR\dump_<frame>.bin at those frames.
     static const char *dump_frames = getenv("SH4_DUMP_FRAMES");
@@ -124,7 +196,7 @@ bool modern_hud_wants_frame(void) {
                 char path[512];
                 snprintf(path, sizeof(path), "%s\\dump_%05d.bin", dir ? dir : ".", rt_frame);
                 if (FILE *f = fopen(path, "wb")) {
-                    fwrite(GPTR(0x005D5000u), 1, 0x00FDE000u - 0x005D5000u, f);
+                    fwrite(GPTR(0x005D5000u), 1, 0x01300000u - 0x005D5000u, f);
                     fclose(f);
                     rt_log("dumped guest data to %s", path);
                 }

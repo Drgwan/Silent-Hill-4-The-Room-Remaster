@@ -1671,11 +1671,18 @@ void dx_temporal_update_camera_if_needed(uint32_t rt_w, uint32_t rt_h) {
 
         float fy = fabsf(cur_p[5]);
         ts.cam_fov_y = (fy > 1e-4f) ? (2.0f * atanf(1.0f / fy)) : 0.785398f;
+        // Row-vector projection: depth(z) = p10 + p14 / z.
+        //   standard  (depth 0 at near, 1 at far):  near = -p14/p10,     far = p14/(1-p10)
+        //   reversed  (depth 1 at near, 0 at far):  near =  p14/(1-p10), far = -p14/p10   (SH4)
         float p10 = cur_p[10], p14 = cur_p[14];
-        if (fabsf(p10) > 1e-4f && fabsf(p10 - 1.0f) > 1e-6f) {
-            float zn = -p14 / p10;
-            float zf = p10 * zn / (p10 - 1.0f);
-            if (zn > 0.01f && zf > zn) { ts.cam_near = zn; ts.cam_far = zf; }
+        if (fabsf(p10) > 1e-7f && fabsf(p10 - 1.0f) > 1e-6f) {
+            float a = -p14 / p10;
+            float b = p14 / (1.0f - p10);
+            if (a > 0.01f && b > a) {
+                ts.cam_near = a; ts.cam_far = b; ts.depth_reversed = false;
+            } else if (b > 0.01f && a > b) {
+                ts.cam_near = b; ts.cam_far = a; ts.depth_reversed = true;
+            }
         }
 
         bool cut = !ts.prev_cam_valid || state_cut;

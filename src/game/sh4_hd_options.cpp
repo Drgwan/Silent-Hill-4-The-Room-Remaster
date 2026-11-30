@@ -50,6 +50,13 @@ inline uint32_t sh3_no_guest_call(uint32_t, int, const uint32_t *, int) { return
 #define GPTR(a)  ((void *)&g_sh3_shadow_blob[0])
 #define guest_call sh3_no_guest_call
 
+// SH4 resolution presets (real game memory, see sh4_game.cpp).
+int sh4_res_preset_count(void);
+int sh4_res_preset_requested(void);
+int sh4_res_preset_applied(void);
+void sh4_res_preset_request(int idx);
+void sh4_res_preset_size(int idx, uint32_t *w, uint32_t *h);
+
 const char *modern_dik_display_name(uint8_t dik);   // input_names.cpp
 int modern_dik_to_sdl_scancode(uint8_t dik);
 const char *modern_pad_btn_name(uint8_t pad_btn, bool is_ps);
@@ -887,7 +894,7 @@ static void build_opt_rows_for_tab(int tab) {
     case OPT_TAB_DISPLAY:
         push(OPT_UI_STYLE,       OPT_KIND_ENUM, "UI Style",              "Switch between Definitive Edition UI and the original 2004 Classic UI.");
         push(OPT_SCREEN_MODE,    OPT_KIND_ENUM, "Screen Mode",           "Switch between Windowed, Borderless, and Full Screen display.");
-        push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "Sets the display output resolution.");
+        push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
         push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Frame Rate Limit",      "Sets the maximum frame rate target for the game.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "Expands the horizontal field of view for widescreen monitors.");
@@ -901,10 +908,9 @@ static void build_opt_rows_for_tab(int tab) {
         if (um == UPSCALER_DLSS || um == UPSCALER_FSR) {
             push(OPT_UPSCALE_QUALITY, OPT_KIND_ENUM, "Upscaler Quality",     "Adjusts internal resolution scaling preset for DLSS or FSR.");
         }
-        push(OPT_ANTI_ALIASING,    OPT_KIND_ENUM,   "Anti-Aliasing",         "Selects Off, FXAA, or 3-pass SMAA edge smoothing.");
+        push(OPT_ANTI_ALIASING,    OPT_KIND_ENUM,   "Anti-Aliasing",         "Selects Off, FXAA, SMAA, NVIDIA DLAA or AMD FSR Native AA.");
         push(OPT_FRAME_GEN,        OPT_KIND_ENUM,   "Frame Generation",      "Generates intermediate frames via NVIDIA DLSS-G or AMD FSR Frame Gen.");
         push(OPT_REFLEX,           OPT_KIND_ENUM,   "NVIDIA Reflex",         "Reduces system render latency on NVIDIA GPUs.");
-        push(OPT_RENDER_TIER,      OPT_KIND_ENUM,   "Render Resolution",     "Internal DirectX 12 render resolution (managed automatically while upscaling).");
         push(OPT_HDR_GFX_RT,       OPT_KIND_HEADER, "RAY TRACING", "");
         push(OPT_RT_SHADOWS,       OPT_KIND_ENUM,   "RT Flashlight Shadows", "DXR 1.1 soft ray-traced shadows cast by Henry's flashlight.");
         push(OPT_RT_AO,            OPT_KIND_ENUM,   "RT Ambient Occlusion",  "DXR 1.1 ray-traced contact shadows in corners, corridors, and creases.");
@@ -1018,37 +1024,32 @@ static void ensure_opt_sel_visible(void) {
 // SH4: rows whose feature is not hooked into Silent Hill 4 yet. They stay visible and
 // selectable (so the footer can explain why), but their value cannot be changed.
 static const char *sh4_locked_reason(OptId id) {
-    static char buf[200];
     const auto &st = g_sh3_config.stats;
     switch (id) {
     case OPT_UI_STYLE:
         return "Coming soon: the Definitive HD title, pause, inventory and save screens are being built for SH4.";
-    case OPT_RESOLUTION:
     case OPT_WIDESCREEN_HOR:
     case OPT_UI_WIDESCREEN:
-        return "Coming soon: needs the SH4 camera / viewport hook (widescreen and resolution).";
+        return "Coming soon: needs the SH4 camera / viewport hook. 16:9 resolutions already render widescreen.";
     case OPT_FPS_CAP:
-        return "Coming soon: SH4 runs its game logic at 30 FPS; unlocking it needs the SH4 frame-timing hook.";
+        return "Coming soon: SH4 runs its game logic at 30 FPS; unlocking it needs the SH4 frame-timing hook. "
+               "Use Frame Generation for smoother motion now.";
     case OPT_UPSCALER:
     case OPT_UPSCALE_QUALITY:
+        if (!st.dlss_supported && !st.fsr_upscale_supported) return "Your GPU supports neither DLSS nor FSR.";
+        return nullptr;
     case OPT_FRAME_GEN:
+        if (!st.dlssg_supported && !st.fsr_fg_supported) return "Your GPU does not support Frame Generation.";
+        return nullptr;
     case OPT_REFLEX:
-    case OPT_RENDER_TIER: {
-        char sup[96] = "";
-        if (st.dlss_supported) strcat(sup, "DLSS, DLAA, ");
-        if (st.dlssg_supported) strcat(sup, "Frame Gen, ");
-        if (st.reflex_supported) strcat(sup, "Reflex, ");
-        if (st.fsr_upscale_supported) strcat(sup, "FSR, ");
-        size_t n = strlen(sup);
-        if (n >= 2) sup[n - 2] = '\0';
-        snprintf(buf, sizeof(buf), "Coming soon: needs SH4 3D-scene detection.%s%s", n ? " Your GPU supports " : "", sup);
-        return buf;
-    }
+        if (!st.reflex_supported) return "NVIDIA Reflex needs an NVIDIA GPU.";
+        return nullptr;
     case OPT_RT_SHADOWS:
     case OPT_RT_AO:
     case OPT_RT_REFLECTIONS:
     case OPT_RT_PATHTRACING:
-        return st.dxr_supported ? "Coming soon: needs SH4 3D-scene detection. Your GPU supports DXR ray tracing."
+        return st.dxr_supported ? "Coming soon: SH4's reversed depth buffer still needs RT shader support. "
+                                  "Your GPU supports DXR ray tracing."
                                 : "Ray tracing needs a DXR-capable GPU.";
     case OPT_CAM_MODE:
         return "Coming soon: the over-the-shoulder camera needs the SH4 camera hook.";
@@ -1094,9 +1095,10 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         break;
     }
     case OPT_RESOLUTION: {
-        uint32_t w = g_sh3_config.default_game_w ? g_sh3_config.default_game_w : 1920u;
-        uint32_t h = g_sh3_config.default_game_h ? g_sh3_config.default_game_h : 1080u;
-        snprintf(buf, cap, "%u x %u", w, h);
+        int req = sh4_res_preset_requested();
+        uint32_t w = 0, h = 0;
+        sh4_res_preset_size(req, &w, &h);
+        snprintf(buf, cap, "%u x %u%s", w, h, req == sh4_res_preset_applied() ? "" : " (applying)");
         break;
     }
     case OPT_VSYNC:          snprintf(buf, cap, "%s", g_sh3_config.vsync ? "On" : "Off"); break;
@@ -1139,7 +1141,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         } else {
             static const char *kAa[7] = {"Off", "FXAA", "SMAA", "MSAA 2x", "MSAA 4x", "DLAA", "FSR Native AA"};
             int am = std::clamp(g_sh3_config.dx12_aa_mode, 0, 6);
-            if (am > AA_SMAA) am = AA_OFF;  // SH4: modes beyond SMAA are not active yet
+            if (am == AA_MSAA_2X || am == AA_MSAA_4X) am = AA_OFF;  // SH4: MSAA not wired yet
             snprintf(buf, cap, "%s", kAa[am]);
         }
         break;
@@ -1433,35 +1435,17 @@ static void step_opt_row(OptId id, int delta) {
         break;
     }
     case OPT_RESOLUTION: {
-        uint32_t nmodes = 0;
-        const Sh3DisplayMode *modes = rt_get_display_modes(&nmodes);
-        if (modes && nmodes > 0) {
-            int cur = 0;
-            for (uint32_t i = 0; i < nmodes; i++) {
-                if (modes[i].w == g_sh3_config.default_game_w && modes[i].h == g_sh3_config.default_game_h) {
-                    cur = static_cast<int>(i);
-                    break;
-                }
-            }
-            int next = (cur + delta + static_cast<int>(nmodes)) % static_cast<int>(nmodes);
-            uint32_t nw = modes[next].w, nh = modes[next].h;
-            g_sh3_config.default_game_w = nw;
-            g_sh3_config.default_game_h = nh;
-            rt_res_w = nw;
-            rt_res_h = nh;
-            MEM32(0x0072C780u) = nw;
-            MEM32(0x0072C784u) = nh;
-            MEM32(0x0072C788u) = nw;
-            MEM32(0x0072C78Cu) = nh;
-            MEM8(0x0072C655u) = 1u;
-            if (g_sh3_config.screen_mode == SCREEN_WINDOWED) {
-                rt_set_screen_mode(SCREEN_WINDOWED, nw, nh);
-            }
+        // SH4: the game's own resolution presets (applied by the game on the next frame).
+        int n = sh4_res_preset_count();
+        int cur = sh4_res_preset_requested();
+        if (n > 0) {
+            int next = (cur + delta + n) % n;
+            sh4_res_preset_request(next);
             play_opt_sfx(5u);
-            sh3_save_config();
         }
         break;
     }
+
     case OPT_VSYNC:
         g_sh3_config.vsync = !g_sh3_config.vsync;
         play_opt_sfx(5u);
@@ -1535,7 +1519,9 @@ static void step_opt_row(OptId id, int delta) {
         avail[count++] = AA_OFF;
         avail[count++] = AA_FXAA;
         avail[count++] = AA_SMAA;
-        // SH4: MSAA / DLAA / FSR Native AA need SH4 3D-scene detection (coming soon).
+        // SH4: MSAA is not wired yet (the 3D world draws straight into the backbuffer).
+        if (dx_upscaler_dlss_available()) avail[count++] = AA_DLAA;
+        if (dx_upscaler_fsr_available()) avail[count++] = AA_FSR_NATIVE;
         int cur = (um == UPSCALER_DLAA) ? AA_DLAA : g_sh3_config.dx12_aa_mode;
         int pos = 0;
         for (int i = 0; i < count; i++) {

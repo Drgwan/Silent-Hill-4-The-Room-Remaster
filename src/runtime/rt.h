@@ -190,6 +190,8 @@ void dx_prepare_rt_resize(uint32_t *out_prev_rt, uint32_t *out_prev_ds, uint32_t
 void dx_finish_rt_resize(uint32_t prev_rt, uint32_t prev_ds, uint32_t prev_flag);
 void game_init(void);
 bool game_in_options_menu(void);
+// Game layer may override the D3D backbuffer size requested by the game (returns true if changed).
+bool game_override_backbuffer_size(uint32_t *w, uint32_t *h);
 
 void sh3_link_kernel32(void);
 void sh3_link_user32(void);
