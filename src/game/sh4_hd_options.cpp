@@ -4076,3 +4076,310 @@ void modern_render_boot_splash(float vp_x, float vp_y, float vp_w, float vp_h) {
         dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(io.DisplaySize.x, io.DisplaySize.y),
                           IM_COL32(0, 0, 0, static_cast<int>(g_w4.fade * 255.0f + 0.5f)));
 }
+
+
+// =====================================================================================================
+// HD save / load screen (SH3:DE style) over SH4's own save/load logic.
+//
+// SH4 keeps running the screen: its list input 0x00570F30 (30 slots, 10 visible; cursor
+// *(0x013D1AB0 + mode*4), first visible row *(0x013D1A5C + mode*4)), the save task's Yes/No prompt
+// 0x00570590 (cursor 0x013D1A00: 0 Yes, 1 No) and the load messages (title state 4: sub-state 301
+// loading, 998 done). We draw the screen from the same data - slot records at
+// 0x0107C1A0 + mode*0x5E4 + 0x10 + slot*0x30 (+0x10 status 7 = used, +0x12 location, +0x14 play time
+// in 1/30 s, +0x24 difficulty, +0x2C number of saves) - and route the mouse into SH4's cursor/confirm.
+// Anything we do not recognise is left to SH4's own screen.
+// =====================================================================================================
+namespace {
+struct Sh4SaveUi {
+    bool save_mode = false;
+    uint32_t mode = 0;
+    int top = 0, cur = 0;
+    int list_frame = -100, yn_frame = -100, status_frame = -100;
+    int yn = 1;
+    int yn_kind = 0;
+    int status = 0;            // 1 loading, 2 loaded, 3 saving, 4 saved, 5 deleting, 6 deleted
+    NormRect rows[10] = {};
+    NormRect yn_rects[2] = {};
+    float glow[10] = {};
+    float yn_glow[2] = {};
+    float last_mx = -1.0f, last_my = -1.0f;
+    bool prev_lmb = true, prev_rmb = true;
+    Uint64 open_ms = 0, last_render_ms = 0;
+    int last_active_frame = -100;
+} g_sl4;
+
+using SlotInfo = Sh4SlotInfo;
+SlotInfo sl_slot(uint32_t mode, int i) { return sh4_save_slot_info(mode, i); }
+
+const char *sl_location_name(int id) {
+    switch (id) {
+    case 1: case 10: return "Room 302";
+    case 2: return "Subway World";
+    case 3: return "Forest World";
+    case 4: return "Water Prison World";
+    case 5: return "Building World";
+    case 6: return "Apartment World";
+    case 7: return "Hospital World";
+    default: return "Room 302";
+    }
+}
+
+const char *sl_difficulty_name(int d) {
+    switch (d) { case 1: return "Easy"; case 2: return "Normal"; case 3: return "Hard"; default: return "-"; }
+}
+
+bool sl_mouse(float *mx, float *my, bool *lmb, bool *rmb) { return rt_get_ui_mouse_norm(mx, my, lmb, rmb); }
+}  // namespace
+
+bool sh4_saveload_active(void) {
+    int f = rt_frame;
+    return (f - g_sl4.list_frame) <= 2 || (f - g_sl4.yn_frame) <= 2 || (f - g_sl4.status_frame) <= 2;
+}
+
+// From the wrapped list input. Returns the row (0..9) the mouse moved onto (-1 none); *click = row
+// clicked (confirm), *back = right click (cancel).
+int sh4_saveload_list_frame(bool save_mode, uint32_t mode, int top, int cur, bool *click, bool *back) {
+    *click = false; *back = false;
+    if (!sh4_saveload_active()) { g_sl4.open_ms = SDL_GetTicks(); g_sl4.prev_lmb = g_sl4.prev_rmb = true; }
+    g_sl4.save_mode = save_mode; g_sl4.mode = mode; g_sl4.top = top; g_sl4.cur = cur;
+    g_sl4.list_frame = rt_frame;
+    float mx = 0, my = 0; bool lmb = false, rmb = false;
+    if (!sl_mouse(&mx, &my, &lmb, &rmb)) return -1;
+    bool moved = fabsf(mx - g_sl4.last_mx) > 0.002f || fabsf(my - g_sl4.last_my) > 0.002f;
+    bool lclick = lmb && !g_sl4.prev_lmb, rclick = rmb && !g_sl4.prev_rmb;
+    g_sl4.last_mx = mx; g_sl4.last_my = my; g_sl4.prev_lmb = lmb; g_sl4.prev_rmb = rmb;
+    int hit = -1;
+    for (int r = 0; r < 10; r++) {
+        const NormRect &q = g_sl4.rows[r];
+        if (mx >= q.x0 && mx <= q.x1 && my >= q.y0 && my <= q.y1) hit = r;
+    }
+    if (rclick) *back = true;
+    if (hit >= 0 && lclick) *click = (top + hit == cur);   // first click selects, click on the selected row confirms
+    if (hit >= 0 && (moved || lclick)) return hit;
+    return -1;
+}
+
+// From the wrapped Yes/No prompt input. Returns the option under the mouse (-1 none); *click confirms it.
+int sh4_saveload_yn_frame(int yn, int kind, bool *click) {
+    *click = false;
+    if ((rt_frame - g_sl4.yn_frame) > 2) { g_sl4.prev_lmb = true; g_sl4.yn_glow[0] = g_sl4.yn_glow[1] = 0.0f; }
+    g_sl4.yn_frame = rt_frame;
+    g_sl4.yn = yn;
+    g_sl4.yn_kind = kind;
+    float mx = 0, my = 0; bool lmb = false, rmb = false;
+    if (!sl_mouse(&mx, &my, &lmb, &rmb)) return -1;
+    bool moved = fabsf(mx - g_sl4.last_mx) > 0.002f || fabsf(my - g_sl4.last_my) > 0.002f;
+    bool lclick = lmb && !g_sl4.prev_lmb;
+    g_sl4.last_mx = mx; g_sl4.last_my = my; g_sl4.prev_lmb = lmb; g_sl4.prev_rmb = rmb;
+    for (int i = 0; i < 2; i++) {
+        const NormRect &q = g_sl4.yn_rects[i];
+        if (mx >= q.x0 && mx <= q.x1 && my >= q.y0 && my <= q.y1) {
+            if (lclick) *click = true;
+            if (moved || lclick) return i;
+        }
+    }
+    return -1;
+}
+
+// Load progress (title state 4): 1 = loading, 2 = loaded.
+void sh4_saveload_status_frame(int status) {
+    if (!sh4_saveload_active()) return;   // only continue a screen we were already showing
+    g_sl4.status = status;
+    g_sl4.status_frame = rt_frame;
+}
+
+void modern_render_saveload_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
+    if (!sh4_saveload_active() || sh4_options_open()) return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl || vp_w < 100.0f || vp_h < 100.0f) return;
+    ImFont *serif = d3d12_get_serif_font();
+    ImFont *sans = d3d12_get_sans_font();
+    if (!serif) serif = ImGui::GetFont();
+    if (!sans) sans = ImGui::GetFont();
+    const ImGuiIO &io = ImGui::GetIO();
+    const float disp_w = std::max(io.DisplaySize.x, 1.0f), disp_h = std::max(io.DisplaySize.y, 1.0f);
+    Uint64 now = SDL_GetTicks();
+    float dt = g_sl4.last_render_ms ? clamp_f(static_cast<float>(now - g_sl4.last_render_ms) * 0.001f, 0.0005f, 0.05f) : 1.0f / 60.0f;
+    g_sl4.last_render_ms = now;
+    const float scale = clamp_f(vp_h / 1080.0f, 0.55f, 2.5f);
+    const float t_sec = static_cast<float>(now) * 0.001f;
+    const float pulse = 0.94f + 0.06f * sinf(t_sec * 2.4f);
+    const float fade = ease_out_cubic(clamp_f(static_cast<float>(now - g_sl4.open_ms) * 0.001f / 0.35f, 0.0f, 1.0f));
+    const float glow_in = 1.0f - expf(-12.5f * dt), glow_out = 1.0f - expf(-8.5f * dt);
+    const bool in_list = (rt_frame - g_sl4.list_frame) <= 2;
+    const bool in_yn = (rt_frame - g_sl4.yn_frame) <= 2;
+    const bool in_status = !in_list && !in_yn && (rt_frame - g_sl4.status_frame) <= 2;
+
+    {   // background: Draco's save artwork (cover-fit), darkened toward the list side
+        dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(6, 3, 3, 255));
+        uint32_t bw = 0, bh = 0;
+        uint64_t bg = d3d12_get_save_bg_tex(&bw, &bh);
+        if (bg && bw && bh) {
+            float src = static_cast<float>(bw) / static_cast<float>(bh), dst = vp_w / vp_h;
+            float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+            if (dst > src) { float k = src / dst; v0 = (1.0f - k) * 0.5f; v1 = 1.0f - v0; }
+            else if (dst < src) { float k = dst / src; u0 = (1.0f - k) * 0.5f; u1 = 1.0f - u0; }
+            dl->AddImage(static_cast<ImTextureID>(bg), ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h),
+                         ImVec2(u0, v0), ImVec2(u1, v1), IM_COL32(255, 255, 255, static_cast<int>(255.0f * fade)));
+        }
+        ImU32 l0 = IM_COL32(4, 2, 2, 222), l1 = IM_COL32(4, 2, 2, 120);
+        dl->AddRectFilledMultiColor(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w * 0.62f, vp_y + vp_h), l0, l1, l1, l0);
+        dl->AddRectFilled(ImVec2(vp_x + vp_w * 0.62f, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(4, 2, 2, 120));
+        ImU32 b0 = IM_COL32(3, 1, 1, 0), b1 = IM_COL32(3, 1, 1, 220);
+        dl->AddRectFilledMultiColor(ImVec2(vp_x, vp_y + vp_h * 0.84f), ImVec2(vp_x + vp_w, vp_y + vp_h), b0, b0, b1, b1);
+        dl->AddRectFilledMultiColor(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h * 0.14f), b1, b1, b0, b0);
+    }
+
+    const float a = fade;
+    const float lx = vp_x + vp_w * 0.075f;
+    {   // header
+        const char *title = g_sl4.save_mode ? "SAVE GAME" : "LOAD GAME";
+        const char *sub = g_sl4.save_mode ? "Choose a slot to record your progress." : "Choose the game to continue.";
+        float tsz = 34.0f * scale;
+        float tw = measure_tracked_text(serif, tsz, 7.0f * scale, title);
+        draw_tracked_text_centered(dl, serif, tsz, lx + tw * 0.5f, vp_y + vp_h * 0.085f, 7.0f * scale,
+                                   IM_COL32(240, 226, 210, static_cast<int>(250.0f * a)), IM_COL32(0, 0, 0, static_cast<int>(220.0f * a)),
+                                   2.0f * scale, title);
+        dl->AddRectFilledMultiColor(ImVec2(lx, vp_y + vp_h * 0.085f + tsz * 1.22f), ImVec2(lx + vp_w * 0.42f, vp_y + vp_h * 0.085f + tsz * 1.22f + 1.5f * scale),
+                                    IM_COL32(196, 70, 44, static_cast<int>(210.0f * a)), IM_COL32(196, 70, 44, 0),
+                                    IM_COL32(196, 70, 44, 0), IM_COL32(196, 70, 44, static_cast<int>(210.0f * a)));
+        dl->AddText(serif, 20.0f * scale, ImVec2(lx, vp_y + vp_h * 0.085f + tsz * 1.45f),
+                    IM_COL32(200, 186, 172, static_cast<int>(215.0f * a)), sub);
+    }
+
+    // slot rows
+    const float row_h = vp_h * 0.056f;
+    const float list_y = vp_y + vp_h * 0.225f;
+    const float list_w = vp_w * 0.50f;
+    const float rsz = 26.0f * scale;
+    for (int r = 0; r < 10; r++) {
+        int slot = g_sl4.top + r;
+        if (slot < 0 || slot >= 30) continue;
+        SlotInfo si = sl_slot(g_sl4.mode, slot);
+        float y0 = list_y + static_cast<float>(r) * row_h, cy = y0 + row_h * 0.5f;
+        g_sl4.rows[r] = {lx / disp_w, y0 / disp_h, (lx + list_w) / disp_w, (y0 + row_h) / disp_h};
+        float target = (slot == g_sl4.cur) ? 1.0f : 0.0f;
+        g_sl4.glow[r] += (target - g_sl4.glow[r]) * (target > g_sl4.glow[r] ? glow_in : glow_out);
+        float g = clamp_f(g_sl4.glow[r], 0.0f, 1.0f);
+        float dim = in_list ? 1.0f : 0.55f;
+        if (g > 0.01f) {
+            draw_smooth_radial_glow(dl, lx + list_w * 0.36f, cy, list_w * 0.52f, row_h * 0.9f, 196, 48, 30,
+                                    static_cast<int>(150.0f * g * a * pulse * dim));
+            dl->AddRectFilled(ImVec2(lx - 14.0f * scale, y0 + row_h * 0.22f), ImVec2(lx - 10.0f * scale, y0 + row_h * 0.78f),
+                              IM_COL32(222, 92, 60, static_cast<int>(235.0f * g * a)));
+        }
+        dl->AddRectFilledMultiColor(ImVec2(lx, y0 + row_h - 1.0f * scale), ImVec2(lx + list_w, y0 + row_h),
+                                    IM_COL32(150, 120, 100, static_cast<int>(70.0f * a)), IM_COL32(150, 120, 100, 0),
+                                    IM_COL32(150, 120, 100, 0), IM_COL32(150, 120, 100, static_cast<int>(70.0f * a)));
+        char num[8];
+        snprintf(num, sizeof(num), "%02d", slot + 1);
+        int ta = static_cast<int>((170.0f + 85.0f * g) * a * dim);
+        ImU32 numc = IM_COL32(180, 150, 130, ta);
+        ImU32 txtc = si.used ? IM_COL32(static_cast<int>(200 + 55 * g), static_cast<int>(190 + 60 * g), static_cast<int>(178 + 70 * g), ta)
+                             : IM_COL32(130, 120, 112, static_cast<int>(ta * 0.85f));
+        float ty = cy - rsz * 0.55f;
+        dl->AddText(serif, rsz, ImVec2(lx + 1.5f * scale, ty + 1.8f * scale), IM_COL32(0, 0, 0, static_cast<int>(200.0f * a)), num);
+        dl->AddText(serif, rsz, ImVec2(lx, ty), numc, num);
+        const char *name = si.used ? sl_location_name(si.location) : (g_sl4.save_mode ? "Empty slot" : "No data");
+        float nx = lx + 62.0f * scale;
+        dl->AddText(serif, rsz, ImVec2(nx + 1.5f * scale, ty + 1.8f * scale), IM_COL32(0, 0, 0, static_cast<int>(200.0f * a)), name);
+        dl->AddText(serif, rsz, ImVec2(nx, ty), txtc, name);
+        if (si.used) {
+            uint32_t secs = si.time / 30u;
+            char right[48];
+            snprintf(right, sizeof(right), "%s     %02u:%02u", sl_difficulty_name(si.difficulty), secs / 3600u, (secs / 60u) % 60u);
+            ImVec2 rs = serif->CalcTextSizeA(rsz * 0.86f, FLT_MAX, 0.0f, right);
+            float rx = lx + list_w - rs.x - 6.0f * scale;
+            dl->AddText(serif, rsz * 0.86f, ImVec2(rx + 1.5f * scale, ty + 3.0f * scale), IM_COL32(0, 0, 0, static_cast<int>(200.0f * a)), right);
+            dl->AddText(serif, rsz * 0.86f, ImVec2(rx, ty + 1.5f * scale), txtc, right);
+        }
+    }
+    {   // scroll position
+        char rng[32];
+        snprintf(rng, sizeof(rng), "%d - %d  /  30", g_sl4.top + 1, g_sl4.top + 10);
+        float ry = list_y + 10.0f * row_h + 10.0f * scale;
+        dl->AddText(sans, 15.0f * scale, ImVec2(lx, ry), IM_COL32(170, 156, 142, static_cast<int>(170.0f * a)), rng);
+        if (g_sl4.top > 0)
+            dl->AddTriangleFilled(ImVec2(lx + list_w * 0.5f - 9.0f * scale, list_y - 8.0f * scale), ImVec2(lx + list_w * 0.5f + 9.0f * scale, list_y - 8.0f * scale),
+                                  ImVec2(lx + list_w * 0.5f, list_y - 18.0f * scale), IM_COL32(220, 190, 170, static_cast<int>(180.0f * a)));
+        if (g_sl4.top < 20)
+            dl->AddTriangleFilled(ImVec2(lx + list_w * 0.5f - 9.0f * scale, ry + 4.0f * scale), ImVec2(lx + list_w * 0.5f + 9.0f * scale, ry + 4.0f * scale),
+                                  ImVec2(lx + list_w * 0.5f, ry + 14.0f * scale), IM_COL32(220, 190, 170, static_cast<int>(180.0f * a)));
+    }
+
+    {   // details for the selected slot
+        SlotInfo si = sl_slot(g_sl4.mode, g_sl4.cur);
+        float dx = vp_x + vp_w * 0.645f, dy = vp_y + vp_h * 0.30f;
+        char buf[64];
+        snprintf(buf, sizeof(buf), "SLOT %02d", g_sl4.cur + 1);
+        dl->AddText(serif, 22.0f * scale, ImVec2(dx, dy), IM_COL32(214, 118, 88, static_cast<int>(230.0f * a)), buf);
+        const char *big = si.used ? sl_location_name(si.location) : (g_sl4.save_mode ? "Empty slot" : "No data");
+        dl->AddText(serif, 44.0f * scale, ImVec2(dx + 2.0f * scale, dy + 34.0f * scale), IM_COL32(0, 0, 0, static_cast<int>(210.0f * a)), big);
+        dl->AddText(serif, 44.0f * scale, ImVec2(dx, dy + 32.0f * scale), IM_COL32(242, 232, 220, static_cast<int>(250.0f * a)), big);
+        if (si.used) {
+            uint32_t secs = si.time / 30u;
+            const char *labels[3] = {"Difficulty", "Play Time", "Number of Saves"};
+            char vals[3][32];
+            snprintf(vals[0], sizeof(vals[0]), "%s", sl_difficulty_name(si.difficulty));
+            snprintf(vals[1], sizeof(vals[1]), "%02u:%02u:%02u", secs / 3600u, (secs / 60u) % 60u, secs % 60u);
+            snprintf(vals[2], sizeof(vals[2]), "%d", si.saves);
+            for (int k = 0; k < 3; k++) {
+                float ly = dy + (110.0f + 44.0f * static_cast<float>(k)) * scale;
+                dl->AddText(serif, 22.0f * scale, ImVec2(dx, ly), IM_COL32(176, 160, 146, static_cast<int>(210.0f * a)), labels[k]);
+                dl->AddText(serif, 24.0f * scale, ImVec2(dx + vp_w * 0.14f, ly - 1.0f * scale), IM_COL32(236, 226, 214, static_cast<int>(240.0f * a)), vals[k]);
+            }
+        } else {
+            dl->AddText(serif, 22.0f * scale, ImVec2(dx, dy + 110.0f * scale), IM_COL32(176, 160, 146, static_cast<int>(200.0f * a)),
+                        g_sl4.save_mode ? "Your progress can be recorded here." : "Nothing has been saved here.");
+        }
+    }
+
+    if (in_yn || in_status) {   // modal: Yes / No question or load progress
+        dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(0, 0, 0, 120));
+        float cx = vp_x + vp_w * 0.5f, cy = vp_y + vp_h * 0.5f;
+        draw_smooth_radial_glow(dl, cx, cy, vp_w * 0.30f, vp_h * 0.16f, 12, 4, 4, 230);
+        if (in_yn) {
+            const char *q = g_sl4.yn_kind == 0 ? "Overwrite this save?" : g_sl4.yn_kind == 1 ? "Delete this save?" : "Are you sure?";
+            draw_tracked_text_centered(dl, serif, 32.0f * scale, cx, cy - 64.0f * scale, 1.5f * scale,
+                                       IM_COL32(244, 234, 222, 250), IM_COL32(0, 0, 0, 220), 2.0f * scale, q);
+            const char *opt[2] = {"Yes", "No"};
+            for (int i = 0; i < 2; i++) {
+                float ox = cx + (i == 0 ? -110.0f : 110.0f) * scale, oy = cy + 22.0f * scale;
+                float target = (g_sl4.yn == i) ? 1.0f : 0.0f;
+                g_sl4.yn_glow[i] += (target - g_sl4.yn_glow[i]) * (target > g_sl4.yn_glow[i] ? glow_in : glow_out);
+                float g = clamp_f(g_sl4.yn_glow[i], 0.0f, 1.0f);
+                if (g > 0.01f) {
+                    draw_smooth_radial_glow(dl, ox, oy, 120.0f * scale, 34.0f * scale, 206, 52, 32, static_cast<int>(190.0f * g * pulse));
+                    draw_smooth_radial_glow(dl, ox, oy, 70.0f * scale, 18.0f * scale, 250, 128, 72, static_cast<int>(90.0f * g * pulse));
+                }
+                float osz = 34.0f * scale;
+                draw_tracked_text_centered(dl, serif, osz, ox, oy - osz * 0.52f, 1.0f * scale,
+                                           IM_COL32(static_cast<int>(186 + 69 * g), static_cast<int>(177 + 73 * g), static_cast<int>(166 + 78 * g), 250),
+                                           IM_COL32(0, 0, 0, 230), 2.0f * scale, opt[i]);
+                g_sl4.yn_rects[i] = {(ox - 90.0f * scale) / disp_w, (oy - 30.0f * scale) / disp_h, (ox + 90.0f * scale) / disp_w, (oy + 30.0f * scale) / disp_h};
+            }
+        } else {
+            static const char *const kMsg[7] = {"", "Loading game data...", "Loading complete.", "Saving game data...",
+                                                "Save complete.", "Deleting save...", "Save deleted."};
+            const char *msg = kMsg[(g_sl4.status >= 1 && g_sl4.status <= 6) ? g_sl4.status : 1];
+            draw_tracked_text_centered(dl, serif, 32.0f * scale, cx, cy - 18.0f * scale, 1.5f * scale,
+                                       IM_COL32(244, 234, 222, 250), IM_COL32(0, 0, 0, 220), 2.0f * scale, msg);
+        }
+    }
+
+    if (in_list || in_yn) {   // prompts
+        float by = vp_y + vp_h * 0.944f, gap = 30.0f * scale;
+        bool kb = rt_get_active_prompt_style() == PROMPT_KEYBOARD;
+        float w_nav = measure_arrow_keycap_prompt(sans, serif, scale, "Navigate");
+        float w_sel = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CONFIRM, "Select");
+        float w_bak = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CANCEL, "Back");
+        float w_del = (in_list && kb) ? measure_keycap_prompt(sans, serif, scale, "DEL", "Delete") + gap : 0.0f;
+        float nx = vp_x + (vp_w - (w_nav + gap + w_sel + gap + w_bak + w_del)) * 0.5f;
+        draw_arrow_keycap_prompt(dl, sans, serif, nx, by, scale, a, in_yn, "Navigate", &nx);
+        nx += gap;
+        draw_role_prompt(dl, sans, serif, nx, by, scale, a, PROMPT_ROLE_CONFIRM, "Select", &nx);
+        nx += gap;
+        draw_role_prompt(dl, sans, serif, nx, by, scale, a, PROMPT_ROLE_CANCEL, "Back", &nx);
+        if (w_del > 0.0f) { nx += gap; draw_keycap_prompt(dl, sans, serif, nx, by, scale, a, "DEL", "Delete", nullptr); }
+    }
+}

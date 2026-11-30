@@ -532,7 +532,8 @@ SH3_METHOD(di_dev_GetDeviceState, 3) {
         memset(GPTR(out), 0, size);
         bool scripted = getenv("SH3_KEYS") != nullptr;
         bool overlay_capture = g_sh3_config.show_overlay && ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard;
-        bool modern_ui_kb = modern_options_active() || modern_title_active() || modern_saveload_active() || classic_definitive_options_active();
+        // SH4: the HD save/load screen is drawn over SH4's own screen logic, so the keyboard keeps flowing to the game there.
+        bool modern_ui_kb = modern_options_active() || modern_title_active() || classic_definitive_options_active();
         bool modern_keys = modern_keys_active();
         bool modern_cam = modern_camera_active();
         bool want_2d = modern_want_2d_movement();

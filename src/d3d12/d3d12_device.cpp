@@ -1810,7 +1810,7 @@ static float smoothstep_f(float e0, float e1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-static void postproc_blur_save_bg(std::vector<uint8_t> &px, UINT &w, UINT &h) {
+[[maybe_unused]] static void postproc_blur_save_bg(std::vector<uint8_t> &px, UINT &w, UINT &h) {
     if (w < 4u || h < 4u) return;
     if (w > 960u && h > 540u) {
         UINT dw = w / 2u, dh = h / 2u;
@@ -2094,11 +2094,11 @@ static void load_pause_logo_texture(void) {
                         &g_dx.options_bg_tex, &g_dx.options_bg_alloc,
                         &g_dx.options_bg_srv_cpu, &g_dx.options_bg_srv_gpu,
                         &g_dx.options_bg_w, &g_dx.options_bg_h);
-    load_rgba_png_asset(L"save_bg.jpg", "Blurred Save/Load background",
+    load_rgba_png_asset(L"save_bg.jpg", "Save/Load background (artwork by Draco)",
                         &g_dx.save_bg_tex, &g_dx.save_bg_alloc,
                         &g_dx.save_bg_srv_cpu, &g_dx.save_bg_srv_gpu,
                         &g_dx.save_bg_w, &g_dx.save_bg_h,
-                        postproc_blur_save_bg);
+                        nullptr);
     load_rgba_png_asset(L"save_overlay.png", "Save/Load ritual-circle overlay",
                         &g_dx.save_portrait_tex, &g_dx.save_portrait_alloc,
                         &g_dx.save_portrait_srv_cpu, &g_dx.save_portrait_srv_gpu,

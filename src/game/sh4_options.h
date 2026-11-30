@@ -25,3 +25,11 @@ int sh4_title_menu_input(int mode, int count, const char *const *labels, const b
                          int *out_idx, bool *out_input);
 void sh4_title_note_options_open(void);
 void sh4_boot_warning_frame(float native_black);   // HD boot warning (slide 2 of 0x00518E30)
+
+// HD save / load screen (sh4_hd_options.cpp; slot data read from SH4 memory in sh4_game.cpp)
+struct Sh4SlotInfo { bool used; int location; uint32_t time; int difficulty; int saves; };
+Sh4SlotInfo sh4_save_slot_info(uint32_t mode, int slot);
+bool sh4_saveload_active(void);
+int sh4_saveload_list_frame(bool save_mode, uint32_t mode, int top, int cur, bool *click, bool *back);
+int sh4_saveload_yn_frame(int yn, int kind, bool *click);   // kind 0 overwrite, 1 delete?, 2 other
+void sh4_saveload_status_frame(int status);

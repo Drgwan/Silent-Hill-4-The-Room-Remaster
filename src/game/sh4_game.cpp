@@ -115,6 +115,98 @@ extern "C" void sub_0052DBD0_gen(void);
 extern "C" void sub_00534590_gen(void);
 extern "C" void sub_00534620_gen(void);
 static int s_ctrl_calls[4];
+extern "C" void sub_00571130_gen(void);
+extern "C" void sub_00570F30_gen(void);
+extern "C" void sub_00570590_gen(void);
+static int s_sl_task_frame = -100;
+static uint32_t s_sl_save_sub = 0xFFFFFFFFu;
+// SH4's own menu-mouse flags (0x00405850 "mouse moved" / 0x00405760 rect hit tests) target the original
+// layout; while the HD screen is up they are cleared around SH4's input so only our hit boxes count.
+struct Sh4MenuMouseMute {
+    uint32_t a, b;
+    bool on;
+    explicit Sh4MenuMouseMute(bool enable) : a(MEM32(0x005FF270u)), b(MEM32(0x005FF274u)), on(enable) {
+        if (on) { MEM32(0x005FF270u) = 0u; MEM32(0x005FF274u) = 0u; }
+    }
+    ~Sh4MenuMouseMute() { if (on) { MEM32(0x005FF270u) = a; MEM32(0x005FF274u) = b; } }
+};
+// Save slot records: 0x0107C1A0 + mode*0x5E4 + 0x10 + slot*0x30 (+0x10 status 7 = used, +0x12 location,
+// +0x14 play time in 1/30 s, +0x24 difficulty, +0x2C number of saves).
+Sh4SlotInfo sh4_save_slot_info(uint32_t mode, int slot) {
+    Sh4SlotInfo s{};
+    if (slot < 0 || slot >= 30 || mode > 15u) return s;
+    uint32_t e = 0x0107C1A0u + mode * 0x5E4u + 0x10u + static_cast<uint32_t>(slot) * 0x30u;
+    s.used = MEM16(e + 0x10u) == 7u;
+    s.location = MEM16(e + 0x12u);
+    s.time = MEM32(e + 0x14u);
+    s.difficulty = static_cast<int>(MEM32(e + 0x24u));
+    s.saves = static_cast<int>(MEM32(e + 0x2Cu));
+    return s;
+}
+// In-game save task tick (sub-state = word at task+0x410).
+extern "C" void sub_00571130(void) {
+    uint32_t task = MEM32(g_esp + 4u);
+    uint32_t sub = task ? MEM16(task + 0x410u) : 0u;
+    if (sub != s_sl_save_sub && getenv("SH4_LOG_SAVE")) rt_log("SH4SAVE f=%d save sub %u -> %u", rt_frame, s_sl_save_sub, sub);
+    s_sl_save_sub = sub;
+    s_sl_task_frame = rt_frame;
+    if (sh4_hd_pause_enabled()) {
+        // Save task phases: 120-122/300 saving, 153-154 saved, 201-202/302 deleting, 203-204 deleted.
+        if ((sub >= 120u && sub <= 122u) || sub == 300u) sh4_saveload_status_frame(3);
+        else if (sub == 153u || sub == 154u) sh4_saveload_status_frame(4);
+        else if (sub == 201u || sub == 202u || sub == 302u) sh4_saveload_status_frame(5);
+        else if (sub == 203u || sub == 204u) sh4_saveload_status_frame(6);
+    }
+    sub_00571130_gen();
+}
+// Save/load slot list input (mode in EAX). 30 slots, cursor *(0x013D1AB0 + mode*4), top row *(0x013D1A5C + mode*4).
+extern "C" void sub_00570F30(void) {
+    if (!sh4_hd_pause_enabled()) { sub_00570F30_gen(); return; }
+    uint32_t mode = g_eax;
+    if (mode > 15u) { sub_00570F30_gen(); return; }
+    uint32_t cur_a = 0x013D1AB0u + mode * 4u, top_a = 0x013D1A5Cu + mode * 4u;
+    bool save_mode = (rt_frame - s_sl_task_frame) <= 1;
+    if (getenv("SH4_LOG_SAVE")) {
+        static uint32_t last = 0xFFFFFFFFu;
+        uint32_t key = (mode << 16) ^ (MEM32(cur_a) << 8) ^ MEM32(top_a);
+        if (key != last) {
+            last = key;
+            uint32_t e = 0x0107C1A0u + mode * 0x5E4u;
+            rt_log("SH4SAVE f=%d list mode=%u cur=%u top=%u save=%d rec0: %08X %08X %08X %08X | %08X %08X %08X %08X", rt_frame, mode,
+                   MEM32(cur_a), MEM32(top_a), save_mode ? 1 : 0, MEM32(e), MEM32(e + 4), MEM32(e + 8), MEM32(e + 12),
+                   MEM32(e + 0x20), MEM32(e + 0x24), MEM32(e + 0x28), MEM32(e + 0x50));
+        }
+    }
+    bool click = false, back = false;
+    int hover = sh4_saveload_list_frame(save_mode, mode, static_cast<int>(MEM32(top_a)), static_cast<int>(MEM32(cur_a)), &click, &back);
+    if (hover >= 0) {
+        int slot = static_cast<int>(MEM32(top_a)) + hover;
+        if (slot >= 0 && slot < 30 && static_cast<int>(MEM32(cur_a)) != slot) {
+            MEM32(cur_a) = static_cast<uint32_t>(slot);
+        }
+    }
+    if (click) sh4_ui_tap_key(0x1Cu);   // Return = confirm
+    if (back) sh4_ui_tap_key(0x01u);    // Escape = back
+    Sh4MenuMouseMute mute(true);
+    sub_00570F30_gen();
+}
+// Save task Yes/No prompt input (cursor 0x013D1A00: 0 Yes, 1 No).
+extern "C" void sub_00570590(void) {
+    if (!sh4_hd_pause_enabled()) { sub_00570590_gen(); return; }
+    uint32_t ret = MEM32(g_esp);
+    static uint32_t s_last_ret = 0;
+    if (ret != s_last_ret && getenv("SH4_LOG_SAVE")) rt_log("SH4SAVE f=%d yes/no from %08X", rt_frame, ret);
+    s_last_ret = ret;
+    int kind = (ret == 0x0057161Eu) ? 0 : (ret == 0x005717DDu) ? 1 : 2;   // overwrite / delete / other
+    bool click = false;
+    int hover = sh4_saveload_yn_frame(static_cast<int>(MEM32(0x013D1A00u)), kind, &click);
+    if (hover >= 0 && static_cast<int>(MEM32(0x013D1A00u)) != hover) {
+        MEM32(0x013D1A00u) = static_cast<uint32_t>(hover);
+    }
+    if (click) sh4_ui_tap_key(0x1Cu);
+    Sh4MenuMouseMute mute(true);
+    sub_00570590_gen();
+}
 extern "C" void sub_004F7080_gen(void);
 extern "C" void sub_004F7080(void) { sub_004F7080_gen(); sh4_ots_after_camera_publish(); }
 extern "C" void sub_0052F260_gen(void);
@@ -157,6 +249,39 @@ static void sh4_dev_warp_tick(void) {
         if (const char *e = getenv("SH4_WARP")) {
             if (sscanf(e, "%d,%d", &warp_world, &warp_entry) < 1) warp_world = -1;
         }
+    }
+    // Dev aid: SH4_DEV_SAVE=1 opens the in-game save screen (what the Room 302 notebook does,
+    // 0x00571AC0) a few seconds after the player first has control.
+    static int dev_save = -1;
+    static unsigned dev_save_ms = 3000u;
+    if (dev_save < 0) {
+        const char *ds = getenv("SH4_DEV_SAVE");   // value = seconds of play before opening it
+        dev_save = ds ? 1 : 0;
+        if (ds && atoi(ds) > 1) dev_save_ms = static_cast<unsigned>(atoi(ds)) * 1000u;
+    }
+    if (dev_save == 1) {
+        static Uint64 save_ms = 0;
+        bool play = MEM32(0x01236D4Cu) == 6u && world == 1u && MEM32(0x00FD5AA0u) == 0u && MEM32(0x00FD5BA0u) != 0u;
+        if (!play) save_ms = 0;
+        else {
+            Uint64 now = SDL_GetTicks();
+            if (!save_ms) save_ms = now;
+            if (now - save_ms > dev_save_ms) {
+                rt_log("SH4DEV running the Room 302 notebook save event");
+                MEM8(0x00FD1575u) = 0u;   // event step
+                dev_save = 2;
+            }
+        }
+    }
+    if (dev_save == 2) {
+        // Drive the notebook event (0x004CCDC0) every frame like SH4's event system does:
+        // fade out, pause the scene, save screen task, fade back in, resume.
+        static int steps = 0;
+        uint8_t before = MEM8(0x00FD1575u);
+        guest_call(0x004CCDC0u, 0, nullptr, 0);
+        uint8_t after = MEM8(0x00FD1575u);
+        if (after != before) rt_log("SH4DEV notebook event step %u -> %u", before, after);
+        if (++steps > 30 * 300 || after > 5u) { dev_save = 3; rt_log("SH4DEV notebook event finished"); }
     }
     if (warp_world < 0) return;
     static Uint64 ready_ms = 0;
@@ -243,6 +368,8 @@ static constexpr uint32_t kKeyConfirmT    = 0x005FF28Cu;
 static constexpr uint32_t kKeyConfirmPrvT = 0x005FF2BCu;
 static constexpr uint32_t kKeyCancelT     = 0x005FF290u;
 static constexpr uint32_t kKeyCancelPrvT  = 0x005FF2C0u;
+static constexpr uint32_t kKeyTrigCur     = 0x005FF270u;   // menu axes (0x5FF270..27C), 12 key triggers, 12 "previous"
+static uint8_t s_keys_saved[0x60];
 
 static uint32_t child_substate(void) {
     uint32_t d = MEM32(kStateDepth);
@@ -305,7 +432,6 @@ extern "C" void sub_00528A50(void) {
     }
 
     bool synth = false;
-    uint32_t c = 0, cp = 0, x = 0, xp = 0;
     uint32_t sub = child_substate();
     if (sh4_hd_pause_enabled() && (sub == 1u || sub == 2u)) {
         const char *labels[8] = {};
@@ -335,6 +461,7 @@ extern "C" void sub_00528A50(void) {
             if (guest_call0(sub_00528A10) == 0u) guest_call0(sub_005288B0);
         }
         if (act == 1 && idx >= 0 && idx < count) {
+            if (getenv("SH4_LOG_TITLE")) rt_log("SH4TITLE f=%d HD cursor %d -> %d", rt_frame, sel, idx);
             title_set_cursor(idx, sub == 1u);
             guest_cdecl1(sub_0056CC40, 0x9C40u);
         } else if (act == 4) {
@@ -353,21 +480,25 @@ extern "C" void sub_00528A50(void) {
         } else if (s_title_pending && --s_title_pending_frames <= 0) {
             s_title_pending = 0;
         }
+        // The HD title owns the input: SH4's own list must not also move on the raw keys
+        // (it would step twice). Blank SH4's key triggers for its tick, except our synthesized
+        // confirm / cancel.
+        memcpy(s_keys_saved, GPTR(kKeyTrigCur), sizeof(s_keys_saved));
+        memset(GPTR(kKeyTrigCur), 0, sizeof(s_keys_saved));
         if (pend) {
-            c = MEM32(kKeyConfirmT); cp = MEM32(kKeyConfirmPrvT); x = MEM32(kKeyCancelT); xp = MEM32(kKeyCancelPrvT);
             MEM32(kKeyConfirmT) = act == 2 ? 1u : 0u;
-            MEM32(kKeyConfirmPrvT) = 0u;
             MEM32(kKeyCancelT) = act == 3 ? 1u : 0u;
-            MEM32(kKeyCancelPrvT) = 0u;
-            synth = true;
         }
+        synth = true;
     }
 
     uint8_t confirm_before = MEM8(kTitleConfirmFlag);
+    uint32_t cur_before = MEM32(kTitleCursor);
     sub_00528A50_gen();
-    if (synth) {
-        MEM32(kKeyConfirmT) = c; MEM32(kKeyConfirmPrvT) = cp; MEM32(kKeyCancelT) = x; MEM32(kKeyCancelPrvT) = xp;
-    }
+    if (getenv("SH4_LOG_TITLE") && MEM32(kTitleCursor) != cur_before)
+        rt_log("SH4TITLE f=%d native cursor %u -> %u (sub=%u synth=%d ret=%d)", rt_frame, cur_before, MEM32(kTitleCursor), sub,
+               synth ? 1 : 0, static_cast<int32_t>(g_eax));
+    if (synth) memcpy(GPTR(kKeyTrigCur), s_keys_saved, sizeof(s_keys_saved));
     int32_t sel = static_cast<int32_t>(g_eax);
     if (sel >= 0 && sel == title_options_index()) {
         MEM8(kTitleConfirmFlag) = confirm_before;
@@ -486,6 +617,11 @@ bool modern_is_aiming(void) { return false; }
 bool modern_pad_sprint_active(void) { return false; }
 bool modern_want_2d_movement(void) { return false; }   // analog 2D movement
 bool modern_hud_wants_frame(void) {
+    if (sh4_hd_pause_enabled() && MEM32(0x01236D4Cu) == 4u && MEM32(0x01236D50u) == 2u) {
+        uint32_t ls = MEM32(0x01236D54u);   // title load: 1..7 list, 100..300 "Loading game data", 301..998 "Loading completed"
+        if (ls >= 100u && ls <= 300u) sh4_saveload_status_frame(1);
+        else if (ls > 300u && ls <= 998u) sh4_saveload_status_frame(2);
+    }
     // Dev aid: SH4_LOG_STATE=1 logs every change of SH4's state stack
     // (depth 0x01236D48, states 0x01236D4C[15]).
     static const bool log_state = getenv("SH4_LOG_STATE") != nullptr;
@@ -515,26 +651,32 @@ bool modern_hud_wants_frame(void) {
     // Dev/reverse-engineering aid: SH4_DUMP_FRAMES="600,900" dumps guest .data/.bss
     // (0x005D5000-0x00FDE000) to SH4_DUMP_DIR\dump_<frame>.bin at those frames.
     static const char *dump_frames = getenv("SH4_DUMP_FRAMES");
+    static int dump_next_idx = 0;
     if (dump_frames) {
-        char key[16];
-        snprintf(key, sizeof(key), "%d", rt_frame);
-        const char *p = dump_frames;
-        size_t kl = strlen(key);
-        while ((p = strstr(p, key)) != nullptr) {
-            bool start_ok = (p == dump_frames) || p[-1] == ',';
-            bool end_ok = p[kl] == '\0' || p[kl] == ',';
-            if (start_ok && end_ok) {
-                const char *dir = getenv("SH4_DUMP_DIR");
-                char path[512];
-                snprintf(path, sizeof(path), "%s\\dump_%05d.bin", dir ? dir : ".", rt_frame);
-                if (FILE *f = fopen(path, "wb")) {
-                    fwrite(GPTR(0x005D5000u), 1, 0x01300000u - 0x005D5000u, f);
-                    fclose(f);
-                    rt_log("dumped guest data to %s", path);
-                }
-                break;
+        // Dump once at the first frame >= each listed frame (the HUD hook does not run every frame).
+        int want = -1, k = 0;
+        for (const char *p = dump_frames; *p; k++) {
+            int v = atoi(p);
+            if (k == dump_next_idx) { want = v; break; }
+            const char *c = strchr(p, ',');
+            if (!c) break;
+            p = c + 1;
+        }
+        if (want >= 0 && rt_frame >= want) {
+            dump_next_idx++;
+            const char *dir = getenv("SH4_DUMP_DIR");
+            char path[512];
+            snprintf(path, sizeof(path), "%s\\dump_%05d.bin", dir ? dir : ".", want);
+            if (FILE *f = fopen(path, "wb")) {
+                fwrite(GPTR(0x005D5000u), 1, 0x01300000u - 0x005D5000u, f);
+                fclose(f);
+                rt_log("dumped guest data to %s (frame %d)", path, rt_frame);
             }
-            p += kl;
+            uint32_t slots = MEM32(0x0107CD68u);   // save-slot list buffer (0x5A30 bytes, heap)
+            if (slots) {
+                snprintf(path, sizeof(path), "%s\\slots_%05d.bin", dir ? dir : ".", want);
+                if (FILE *fs = fopen(path, "wb")) { fwrite(GPTR(slots), 1, 0x5A30u, fs); fclose(fs); }
+            }
         }
     }
     return sh4_hud_wants_frame();   // options menu, toasts, hint
@@ -548,6 +690,6 @@ bool classic_definitive_options_active(void) { return false; }
 bool modern_inventory_active(void) { return false; }
 float modern_inventory_blur_strength(void) { return 0.0f; }
 bool modern_can_snapshot_world_bg(void) { return false; }
-bool modern_saveload_active(void) { return false; }
+bool modern_saveload_active(void) { return sh4_hd_pause_enabled() && sh4_saveload_active(); }
 bool modern_subtitle_active(void) { return false; }
 bool modern_choice_prompt_active(void) { return false; }

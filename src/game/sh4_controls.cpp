@@ -143,7 +143,18 @@ float sh4_controls_take_cam_pitch(void) {
     return p;
 }
 
+// One-shot key presses requested by the HD menus (mouse click -> Return/Escape). Held for two
+// frames so SH4's edge detection sees exactly one press.
+static uint8_t s_tap_dik = 0;
+static int s_tap_frame = -100;
+void sh4_ui_tap_key(uint8_t dik) { s_tap_dik = dik; s_tap_frame = rt_frame; }
+
 void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
+    if (s_tap_dik && rt_frame - s_tap_frame <= 2) {
+        if (rt_frame - s_tap_frame >= 1 && s_tap_dik < size) k[s_tap_dik] = 0x80u;
+    } else {
+        s_tap_dik = 0;
+    }
     if (!sh4_modern_mkb() || size < 0xD1u || !sh4_player_control_active()) { s_kb_move = s_pose_held = false; return; }
     uint8_t a = k[0x1E], d = k[0x20], q = k[0x10], e = k[0x12], w = k[0x11], sk = k[0x1F];
     if (sh4_ots_active()) {

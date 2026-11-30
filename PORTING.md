@@ -53,9 +53,18 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
 - **HD boot warning.** Boot splash `0x00518E30` (wrapped): slide `0x0108FA90` (0 Konami, 1 KCET, 2 warning), sub-states
   1 fade-in / 2 hold / 3 fade-out, fade `0x0108F990` (0..128). Slide 2 is drawn as `assets/warning_bg.png` + the
   warning text (SH3:DE disclaimer style) under SH4's own fade; skipping still works natively.
-- **Save/Load screen (not yet HD).** `0x00571B40` (title Load = state 4 -> 7): slot cursor `0x013D1A0C`, slot table
-  from `0x004FBCE0(0)` (0x30 bytes/slot, `+0x20`==7 = loadable), list input `0x00570F30`, confirm sub-state 100,
-  error/cancel 999. Saves live in `save\sh4.sav` (one container, 10 slots).
+- **HD Save/Load screen.** SH4 still runs the screen; the HD layer draws it (Draco's `save_bg`, slot list,
+  details pane, prompts, Yes/No modal, status messages) from the same data and feeds mouse input back:
+  - Slot list input `0x00570F30` (mode in EAX): 30 slots, cursor `*(0x013D1AB0 + mode*4)`, first visible row
+    `*(0x013D1A5C + mode*4)`. Records at `0x0107C1A0 + mode*0x5E4 + 0x10 + slot*0x30` (`+0x10` status 7 = used,
+    `+0x12` location, `+0x14` play time in 1/30 s, `+0x24` difficulty, `+0x2C` number of saves).
+  - In-game save task `0x00571130` (sub-state = word at task+0x410): 7 list, 149/150 overwrite prompt, 120-122/300
+    saving, 153/154 saved, 200 delete prompt, 201/202/302 deleting, 203/204 deleted. Yes/No input `0x00570590`
+    (cursor `0x013D1A00`, 0 Yes / 1 No; call sites: `0x00571619` overwrite, `0x005717D8` delete).
+  - Title load (state 4, sub 2, `0x00571B40`): 1-7 list, 100-300 loading, 301-998 loaded.
+  - SH4's own menu-mouse flags (`0x005FF270/74`, rect hit tests `0x00405760`) are muted around the list/prompt input
+    while the HD screen is up; clicks are sent as Return/Escape taps. Saves live in `save\sh4.sav` (encrypted).
+  - Dev: `SH4_DEV_SAVE=<seconds>` runs the Room 302 notebook save event (`0x004CCDC0`), `SH4_LOG_SAVE=1` logs phases.
 - **HD title screen.** Title state `0x0052A760` (sub-state 2 fade-in, 3 menu, 4 leaving, 100/101 fade-out; next
   state `0x00655280`, fade `0x0109289C` 0..128) calls menu tick `0x00528A50` (sub-state 0 build, 1 main list from
   `0x00655138`, 2 New Game difficulty Easy/Normal/Hard). Both wrapped. With UI Style = Definitive the HD title
