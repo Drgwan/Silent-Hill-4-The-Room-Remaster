@@ -13,7 +13,8 @@ GEN_DIR = ROOT / "src" / "recomp" / "gen"
 
 # Keep in sync with the wrappers in src/game/ (search for "_gen(void)").
 HOOKED_FUNCS = [
-    "sub_00528A50",  # title main-menu tick -> "Options" opens the Remaster HD options menu
+    "sub_00528A50",  # title main-menu tick -> HD title input; "Options" opens the HD options menu
+    "sub_0052A760",  # title state -> HD title screen visibility and fades
     "sub_004F8E90",  # in-game pause tick -> HD pause menu drives SH4's pause actions
     "sub_004F8A30",  # in-game pause draw -> hidden when the HD pause is shown
 ]

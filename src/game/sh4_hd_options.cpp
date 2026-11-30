@@ -892,7 +892,7 @@ static void build_opt_rows_for_tab(int tab) {
 
     switch (tab) {
     case OPT_TAB_DISPLAY:
-        push(OPT_UI_STYLE,       OPT_KIND_ENUM, "UI Style",              "Definitive: the HD pause menu. Classic: Silent Hill 4's original 2004 pause menu.");
+        push(OPT_UI_STYLE,       OPT_KIND_ENUM, "UI Style",              "Definitive: HD title and pause menus. Classic: Silent Hill 4's original 2004 menus.");
         push(OPT_SCREEN_MODE,    OPT_KIND_ENUM, "Screen Mode",           "Switch between Windowed, Borderless, and Full Screen display.");
         push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
@@ -1406,7 +1406,7 @@ static void step_opt_row(OptId id, int delta) {
     if (delta == 0) return;
     switch (id) {
     case OPT_UI_STYLE:
-        // SH4: Definitive = HD pause menu; Classic = the game's original 2004 pause menu.
+        // SH4: Definitive = HD title + pause menus; Classic = the game's original 2004 menus.
         g_sh3_config.modern_mode = !g_sh3_config.modern_mode;
         play_opt_sfx(5u);
         sh3_save_config();
@@ -3683,4 +3683,341 @@ void modern_render_pause_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
     }
     if (out_black > 0.004f)
         dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(0, 0, 0, static_cast<int>(out_black * 255.0f)));
+}
+
+
+// ======================================================================================
+// SH4 HD title screen. Visual port of SH3: Definitive Edition's title (modern_render_title_menu):
+// full-screen background (assets/title_bg.png), logo, "press any key", glowing menu, prompts.
+// sh4_game.cpp wraps SH4's title state 0x0052A760 and its menu tick 0x00528A50; the menu
+// itself (cursor, New Game difficulty list, Continue/Load/Options/Exit) stays SH4's own.
+// ======================================================================================
+namespace {
+
+struct Sh4TitleUi {
+    bool initialized = false;
+    int last_state_frame = -1000;
+    uint32_t state_sub = 0;           // SH4 title state sub-state (2 fade-in, 3 menu, 100 fade-out)
+    float native_black = 1.0f;        // SH4's own title fade (0x0109289C / 128)
+    Uint64 open_ms = 0, sub_change_ms = 0, last_render_ms = 0, reveal_ms = 0;
+    bool press_any = false, reveal = false;
+    bool prev_any = true;
+    int last_menu_frame = -1000;
+    // Snapshot of SH4's menu, refreshed by the menu tick.
+    int mode = 1;                     // 1 main, 2 difficulty
+    int count = 0, selected = 0;
+    char labels[8][32] = {};
+    bool enabled[8] = {};
+    float glow[8] = {};
+    NormRect rects[8] = {};
+    bool prev_up = true, prev_down = true, prev_confirm = true, prev_cancel = true, prev_lmb = true;
+    float last_mx = -1.0f, last_my = -1.0f;
+    Uint64 repeat_next_ms = 0;
+    bool was_in_options = false;
+};
+Sh4TitleUi g_t4;
+bool g_t4_press_any_next = true;      // first title of the session, and after the attract movie
+
+}  // namespace
+
+bool modern_title_active(void) {
+    if (!g_sh3_config.modern_mode || !g_t4.initialized) return false;
+    if (rt_frame - g_t4.last_state_frame > 3) return false;
+    return g_t4.state_sub == 2u || g_t4.state_sub == 3u || g_t4.state_sub == 100u || g_t4.state_sub == 101u;
+}
+
+void modern_title_mark_bg_frame(void) {}
+
+void sh4_title_state_frame(uint32_t sub, float native_black, bool attract) {
+    Uint64 now = SDL_GetTicks();
+    if (!g_t4.initialized || rt_frame - g_t4.last_state_frame > 4) {
+        g_t4 = Sh4TitleUi{};
+        g_t4.initialized = true;
+        g_t4.open_ms = g_t4.sub_change_ms = now;
+        g_t4.press_any = g_t4_press_any_next;
+        g_t4_press_any_next = false;
+    }
+    if (attract) g_t4_press_any_next = true;   // idle: the attract movie starts
+    g_t4.last_state_frame = rt_frame;
+    g_t4.state_sub = sub;
+    g_t4.native_black = clamp_f(native_black, 0.0f, 1.0f);
+}
+
+// Called from the wrapped menu tick (sub-state 1 = main list, 2 = New Game difficulty list).
+// Returns 0 nothing, 1 move cursor to *out_idx, 2 confirm, 3 cancel. *out_input = any input seen.
+int sh4_title_menu_input(int mode, int count, const char *const *labels, const bool *enabled, int selected,
+                         int *out_idx, bool *out_input) {
+    *out_idx = selected;
+    *out_input = false;
+    Uint64 now = SDL_GetTicks();
+    if (mode != g_t4.mode) { g_t4.mode = mode; g_t4.sub_change_ms = now; }
+    g_t4.last_menu_frame = rt_frame;
+    g_t4.count = std::min(count, 8);
+    g_t4.selected = selected;
+    for (int i = 0; i < g_t4.count; i++) {
+        snprintf(g_t4.labels[i], sizeof(g_t4.labels[i]), "%s", labels[i]);
+        g_t4.enabled[i] = enabled[i];
+    }
+
+    uint32_t pad = dinput_pad_menu_mask();
+    bool up = dinput_key_down(SDL_SCANCODE_UP) || dinput_key_down(SDL_SCANCODE_W) || (pad & 1u);
+    bool down = dinput_key_down(SDL_SCANCODE_DOWN) || dinput_key_down(SDL_SCANCODE_S) || (pad & 2u);
+    bool confirm = dinput_key_down(SDL_SCANCODE_RETURN) || dinput_key_down(SDL_SCANCODE_KP_ENTER) ||
+                   dinput_key_down(SDL_SCANCODE_SPACE) || (pad & 16u);
+    bool cancel = dinput_key_down(SDL_SCANCODE_ESCAPE) || dinput_key_down(SDL_SCANCODE_BACKSPACE) || (pad & 32u);
+    float mx = 0.0f, my = 0.0f;
+    bool lmb = false, rmb = false;
+    bool has_mouse = rt_get_ui_mouse_norm(&mx, &my, &lmb, &rmb);
+    if (g_t4.was_in_options) {   // just back from the HD options: swallow held keys
+        g_t4.was_in_options = false;
+        g_t4.prev_up = g_t4.prev_down = g_t4.prev_confirm = g_t4.prev_cancel = g_t4.prev_lmb = true;
+        g_t4.sub_change_ms = now;
+    }
+    bool any = up || down || confirm || cancel || (has_mouse && lmb) || dinput_key_down(SDL_SCANCODE_LEFT) ||
+               dinput_key_down(SDL_SCANCODE_RIGHT) || pad != 0u;
+
+    if (g_t4.press_any) {
+        if (any && !g_t4.prev_any && g_t4.state_sub == 3u) {
+            g_t4.press_any = false;
+            g_t4.reveal = true;
+            g_t4.reveal_ms = now;
+            *out_input = true;
+            g_t4.prev_up = up; g_t4.prev_down = down; g_t4.prev_confirm = confirm;
+            g_t4.prev_cancel = cancel; g_t4.prev_lmb = has_mouse && lmb;
+            g_t4.prev_any = any;
+            return 4;   // play the "enter" sound
+        }
+        g_t4.prev_any = any;
+        return 0;
+    }
+    g_t4.prev_any = any;
+    if (g_t4.state_sub != 3u) return 0;
+    if (g_t4.reveal && now - g_t4.reveal_ms < 450u) {   // let the menu fade in first
+        g_t4.prev_up = up; g_t4.prev_down = down; g_t4.prev_confirm = confirm; g_t4.prev_cancel = cancel;
+        g_t4.prev_lmb = has_mouse && lmb;
+        return 0;
+    }
+
+    bool up_t = up && !g_t4.prev_up, down_t = down && !g_t4.prev_down;
+    if ((up || down) && !(up_t || down_t) && now >= g_t4.repeat_next_ms) {
+        up_t = up; down_t = down; g_t4.repeat_next_ms = now + 115u;
+    } else if (up_t || down_t) {
+        g_t4.repeat_next_ms = now + 320u;
+    }
+    bool confirm_t = confirm && !g_t4.prev_confirm, cancel_t = cancel && !g_t4.prev_cancel;
+    bool click = has_mouse && lmb && !g_t4.prev_lmb;
+    g_t4.prev_up = up; g_t4.prev_down = down; g_t4.prev_confirm = confirm; g_t4.prev_cancel = cancel;
+    g_t4.prev_lmb = has_mouse && lmb;
+    bool moved = has_mouse && (fabsf(mx - g_t4.last_mx) > 0.002f || fabsf(my - g_t4.last_my) > 0.002f);
+    if (has_mouse) { g_t4.last_mx = mx; g_t4.last_my = my; }
+    if (up_t || down_t || confirm_t || cancel_t || click || moved) *out_input = true;
+
+    if (cancel_t) return mode == 2 ? 3 : 0;
+    int target = selected;
+    bool hit_click = false;
+    if (has_mouse && (moved || click)) {
+        for (int i = 0; i < g_t4.count; i++) {
+            const NormRect &r = g_t4.rects[i];
+            if (mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) { target = i; hit_click = click; }
+        }
+    }
+    if (up_t && g_t4.count > 0) target = (selected + g_t4.count - 1) % g_t4.count;
+    if (down_t && g_t4.count > 0) target = (selected + 1) % g_t4.count;
+    if (target != selected) { *out_idx = target; return 1; }
+    if (confirm_t || hit_click) return 2;
+    return 0;
+}
+
+void sh4_title_note_options_open(void) { g_t4.was_in_options = true; }
+
+void modern_render_title_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
+    if (!modern_title_active() || sh4_options_open()) return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl || vp_w < 100.0f || vp_h < 100.0f) return;
+    ImFont *serif = d3d12_get_serif_font();
+    ImFont *sans = d3d12_get_sans_font();
+    if (!serif) serif = ImGui::GetFont();
+    if (!sans) sans = ImGui::GetFont();
+    const ImGuiIO &io = ImGui::GetIO();
+    const float disp_w = std::max(io.DisplaySize.x, 1.0f), disp_h = std::max(io.DisplaySize.y, 1.0f);
+
+    Uint64 now = SDL_GetTicks();
+    float dt = g_t4.last_render_ms ? clamp_f(static_cast<float>(now - g_t4.last_render_ms) * 0.001f, 0.0005f, 0.05f) : 1.0f / 60.0f;
+    g_t4.last_render_ms = now;
+    const float scale = clamp_f(vp_h / 1080.0f, 0.55f, 2.5f);
+    const float t_sec = static_cast<float>(now) * 0.001f;
+    const float pulse = 0.94f + 0.06f * sinf(t_sec * 2.4f);
+    const float glow_in = 1.0f - expf(-12.5f * dt), glow_out = 1.0f - expf(-8.5f * dt);
+    const bool menu_live = (rt_frame - g_t4.last_menu_frame) <= 3 && g_t4.count > 0;
+    const bool in_press_any = g_t4.press_any;
+    const float ui_fade = ease_out_cubic(clamp_f(static_cast<float>(now - g_t4.open_ms) * 0.001f / 0.50f, 0.0f, 1.0f));
+    const float sub_fade = ease_out_cubic(clamp_f(static_cast<float>(now - g_t4.sub_change_ms) * 0.001f / 0.24f, 0.0f, 1.0f));
+    const float rev_sec = g_t4.reveal ? clamp_f(static_cast<float>(now - g_t4.reveal_ms) * 0.001f, 0.0f, 2.0f)
+                                      : (in_press_any ? 0.0f : 2.0f);
+    const float logo_settle = in_press_any ? 0.0f : ease_out_cubic(clamp_f(rev_sec / 0.72f, 0.0f, 1.0f));
+    const float menu_alpha = (in_press_any || !menu_live) ? 0.0f : ui_fade * (0.15f + 0.85f * sub_fade);
+    const float cx = vp_x + vp_w * 0.50f;
+
+    {   // background (cover-fit) + bottom shade + centre veil
+        uint32_t bw = 0, bh = 0;
+        uint64_t bg = d3d12_get_title_bg_tex(&bw, &bh);
+        if (bg && bw && bh) {
+            float src = static_cast<float>(bw) / static_cast<float>(bh), dst = vp_w / vp_h;
+            float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+            if (dst > src) { float k = src / dst; v0 = (1.0f - k) * 0.5f; v1 = 1.0f - v0; }
+            else if (dst < src) { float k = dst / src; u0 = (1.0f - k) * 0.5f; u1 = 1.0f - u0; }
+            dl->AddImage(static_cast<ImTextureID>(bg), ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h),
+                         ImVec2(u0, v0), ImVec2(u1, v1), IM_COL32(255, 255, 255, 255));
+        } else {
+            dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(12, 6, 4, 255));
+        }
+        ImU32 b0 = IM_COL32(4, 2, 2, 0), b1 = IM_COL32(4, 2, 2, 212);
+        dl->AddRectFilledMultiColor(ImVec2(vp_x, vp_y + vp_h * 0.83f), ImVec2(vp_x + vp_w, vp_y + vp_h), b0, b0, b1, b1);
+        float veil = in_press_any ? 76.0f * ui_fade : 112.0f * menu_alpha;
+        if (veil > 1.0f)
+            draw_smooth_radial_glow(dl, cx, vp_y + vp_h * 0.57f, vp_w * 0.26f, vp_h * 0.28f, 10, 4, 3, static_cast<int>(veil));
+    }
+
+    {   // logo
+        uint32_t lw = 0, lh = 0;
+        uint64_t lt = d3d12_get_pause_logo_tex(&lw, &lh);
+        float float_y = (1.0f - logo_settle) * sinf(t_sec * 1.15f) * (3.2f * scale);
+        float lcy = vp_y + vp_h * (0.305f + (0.212f - 0.305f) * logo_settle) + float_y;
+        if (lt && lw && lh) {
+            float aspect = static_cast<float>(lw) / static_cast<float>(lh);
+            float zoom = 1.08f - 0.08f * logo_settle;
+            float w = vp_w * 0.365f * zoom, h = w / aspect, maxh = vp_h * 0.172f * zoom;
+            if (h > maxh) { h = maxh; w = h * aspect; }
+            float x0 = floorf(cx - w * 0.5f + 0.5f), y0 = floorf(lcy - h * 0.5f + 0.5f);
+            draw_smooth_radial_glow(dl, cx, lcy, w * 0.72f, h * 1.05f, 178, 52, 28,
+                                    static_cast<int>(ui_fade * (36.0f + 26.0f * (1.0f - logo_settle)) * pulse));
+            float sox = 3.0f * scale, soy = 4.0f * scale;
+            ImTextureID tid = static_cast<ImTextureID>(lt);
+            dl->AddImage(tid, ImVec2(x0 + sox, y0 + soy), ImVec2(x0 + w + sox, y0 + h + soy), ImVec2(0, 0), ImVec2(1, 1),
+                         IM_COL32(0, 0, 0, static_cast<int>(188.0f * ui_fade)));
+            dl->AddImage(tid, ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), ImVec2(0, 0), ImVec2(1, 1),
+                         IM_COL32(255, 255, 255, static_cast<int>(255.0f * ui_fade)));
+        } else {
+            draw_tracked_text_centered(dl, serif, 52.0f * scale, cx, lcy - 28.0f * scale, 6.0f * scale,
+                                       IM_COL32(248, 242, 232, static_cast<int>(255.0f * ui_fade)),
+                                       IM_COL32(0, 0, 0, static_cast<int>(220.0f * ui_fade)), 2.5f * scale,
+                                       "SILENT HILL 4: THE ROOM");
+        }
+    }
+
+    if (in_press_any || (g_t4.reveal && rev_sec < 0.78f)) {   // PRESS ANY KEY
+        const float pcy = vp_y + vp_h * 0.612f;
+        const bool is_pad = (rt_get_active_prompt_style() != PROMPT_KEYBOARD);
+        const char *txt = is_pad ? "PRESS ANY BUTTON TO ENTER" : "PRESS ANY KEY TO ENTER";
+        if (in_press_any) {
+            float pa = ui_fade * (0.54f + 0.46f * (0.5f + 0.5f * sinf(t_sec * 2.25f)));
+            float fsz = 25.0f * scale, tr = 4.4f * scale, tw = measure_tracked_text(serif, fsz, tr, txt);
+            draw_smooth_radial_glow(dl, cx, pcy, tw * 0.72f + 110.0f * scale, 38.0f * scale, 198, 52, 32, static_cast<int>(126.0f * pa));
+            draw_smooth_radial_glow(dl, cx, pcy, tw * 0.46f + 46.0f * scale, 16.0f * scale, 250, 146, 86, static_cast<int>(58.0f * pa));
+            draw_tracked_text_centered(dl, serif, fsz, cx, pcy - fsz * 0.52f, tr, IM_COL32(246, 238, 226, static_cast<int>(248.0f * pa)),
+                                       IM_COL32(0, 0, 0, static_cast<int>(224.0f * ui_fade)), 2.0f * scale, txt);
+        } else {
+            float et = clamp_f(rev_sec / 0.46f, 0.0f, 1.0f), ee = ease_out_cubic(et);
+            float ta = (1.0f - et) * (1.0f - et) * ui_fade;
+            float ft = clamp_f(rev_sec / 0.72f, 0.0f, 1.0f);
+            float fe = ft < 0.22f ? ft / 0.22f : (1.0f - (ft - 0.22f) / 0.78f) * (1.0f - (ft - 0.22f) / 0.78f);
+            float fw = (190.0f + 520.0f * ease_out_cubic(ft)) * scale, fh = (22.0f + 38.0f * (1.0f - ft * 0.55f)) * scale;
+            draw_smooth_radial_glow(dl, cx, pcy, fw, fh * 1.45f, 214, 56, 34, static_cast<int>(215.0f * fe));
+            draw_smooth_radial_glow(dl, cx, pcy, fw * 0.68f, fh * 0.52f, 255, 224, 188, static_cast<int>(165.0f * fe));
+            if (ta > 0.008f) {
+                float fsz = (25.0f + 3.2f * ee) * scale;
+                draw_tracked_text_centered(dl, serif, fsz, cx, pcy - fsz * 0.52f - 8.0f * ee * scale, (4.4f + 13.5f * ee) * scale,
+                                           IM_COL32(255, 246, 232, static_cast<int>(255.0f * ta)),
+                                           IM_COL32(0, 0, 0, static_cast<int>(210.0f * ta)), 2.0f * scale, txt);
+            }
+        }
+    }
+
+    if (menu_alpha > 0.005f) {   // menu stack
+        const bool is_sub = g_t4.mode == 2;
+        const float sub_dy = is_sub ? (1.0f - sub_fade) * 10.0f * scale : 0.0f;
+        if (is_sub) {
+            draw_tracked_text_centered(dl, serif, 23.0f * scale, cx, vp_y + vp_h * 0.365f + sub_dy, 4.2f * scale,
+                                       IM_COL32(236, 194, 158, static_cast<int>(232.0f * menu_alpha)),
+                                       IM_COL32(0, 0, 0, static_cast<int>(215.0f * menu_alpha)), 1.6f * scale, "NEW GAME");
+            draw_tracked_text_centered(dl, serif, 20.0f * scale, cx, vp_y + vp_h * 0.405f + sub_dy, 0.6f * scale,
+                                       IM_COL32(196, 184, 172, static_cast<int>(195.0f * menu_alpha)),
+                                       IM_COL32(0, 0, 0, static_cast<int>(200.0f * menu_alpha)), 1.3f * scale,
+                                       "Choose the difficulty level.");
+        }
+        const float isz = 38.0f * scale, itr = 1.0f * scale;
+        const float step = vp_h * 0.068f;
+        const float first = is_sub ? vp_y + vp_h * 0.495f + sub_dy : vp_y + vp_h * 0.438f;
+        for (int i = 0; i < g_t4.count; i++) {
+            float reveal = 1.0f, idy = 0.0f;
+            if (!is_sub && g_t4.reveal) {
+                float u = clamp_f((rev_sec - (0.22f + static_cast<float>(i) * 0.065f)) / 0.34f, 0.0f, 1.0f);
+                reveal = ease_out_cubic(u);
+                idy = (1.0f - reveal) * 14.0f * scale;
+            }
+            float ia = menu_alpha * reveal;
+            float target = (i == g_t4.selected) ? 1.0f : 0.0f;
+            g_t4.glow[i] += (target - g_t4.glow[i]) * (target > g_t4.glow[i] ? glow_in : glow_out);
+            float g = clamp_f(g_t4.glow[i], 0.0f, 1.0f);
+            const char *lbl = g_t4.labels[i];
+            float tw = measure_tracked_text(serif, isz, itr, lbl);
+            float cy = first + static_cast<float>(i) * step + idy;
+            float hw = std::max(tw * 0.5f + 46.0f * scale, 128.0f * scale);
+            g_t4.rects[i] = {(cx - hw) / disp_w, (cy - step * 0.46f) / disp_h, (cx + hw) / disp_w, (cy + step * 0.46f) / disp_h};
+            if (ia <= 0.005f) continue;
+            bool en = g_t4.enabled[i];
+            if (g > 0.005f) {
+                float gw = std::max(tw * 0.64f + 92.0f * scale, 165.0f * scale), gh = 38.0f * scale;
+                float gm = en ? 1.0f : 0.45f;
+                draw_smooth_radial_glow(dl, cx, cy, gw, gh, 206, 52, 32, static_cast<int>(184.0f * ia * g * pulse * gm));
+                draw_smooth_radial_glow(dl, cx, cy, gw * 0.64f, gh * 0.56f, 250, 128, 72, static_cast<int>(94.0f * ia * g * pulse * gm));
+            }
+            ImU32 col = en ? IM_COL32(static_cast<int>(186.0f + 69.0f * g), static_cast<int>(177.0f + 73.0f * g),
+                                      static_cast<int>(166.0f + 78.0f * g), static_cast<int>((196.0f + 59.0f * g) * ia))
+                           : IM_COL32(120, 112, 106, static_cast<int>((120.0f + 40.0f * g) * ia));
+            draw_tracked_text_centered(dl, serif, isz, cx, cy - isz * 0.52f, itr, col,
+                                       IM_COL32(0, 0, 0, static_cast<int>((208.0f + 38.0f * g) * ia)), 2.0f * scale, lbl);
+        }
+    }
+
+    float bar_a = (in_press_any || !menu_live) ? 0.0f
+                : (g_t4.reveal ? ui_fade * ease_out_cubic(clamp_f((rev_sec - 0.38f) / 0.38f, 0.0f, 1.0f)) : ui_fade);
+    if (bar_a > 0.01f) {   // prompts
+        const bool is_sub = g_t4.mode == 2;
+        float by = vp_y + vp_h * 0.944f, gap = 30.0f * scale;
+        float w_nav = measure_arrow_keycap_prompt(sans, serif, scale, "Navigate");
+        float w_sel = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CONFIRM, "Select");
+        float w_bak = is_sub ? measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CANCEL, "Back") + gap : 0.0f;
+        float nx = vp_x + (vp_w - (w_bak + w_nav + gap + w_sel)) * 0.5f;
+        if (is_sub) { draw_role_prompt(dl, sans, serif, nx, by, scale, bar_a, PROMPT_ROLE_CANCEL, "Back", &nx); nx += gap; }
+        draw_arrow_keycap_prompt(dl, sans, serif, nx, by, scale, bar_a, false, "Navigate", &nx);
+        nx += gap;
+        draw_role_prompt(dl, sans, serif, nx, by, scale, bar_a, PROMPT_ROLE_CONFIRM, "Select", nullptr);
+    }
+
+    if (ui_fade > 0.01f) {   // credits, bottom right
+        static const char *kBuild = "Silent Hill 4: The Room Remaster  |  Work in progress  (DX12)";
+        static const char *kCredit = "Port by Draco  -  based on Silent Hill 3: Definitive Edition by heather.masonn";
+        static const char *kCopy = "\xC2\xA9 1999-2004 Konami Computer Entertainment Tokyo";
+        const float rx = vp_x + vp_w * 0.968f;
+        const float sv = 14.0f * scale, sc = 16.0f * scale, sk = 13.5f * scale;
+        ImVec2 vsz = sans->CalcTextSizeA(sv, FLT_MAX, 0.0f, kBuild);
+        ImVec2 csz = serif->CalcTextSizeA(sc, FLT_MAX, 0.0f, kCredit);
+        ImVec2 ksz = serif->CalcTextSizeA(sk, FLT_MAX, 0.0f, kCopy);
+        float yk = vp_y + vp_h * 0.962f - ksz.y, yc = yk - csz.y - 3.5f * scale, yv = yc - vsz.y - 3.0f * scale;
+        ImU32 sh = IM_COL32(0, 0, 0, static_cast<int>(210.0f * ui_fade));
+        dl->AddText(sans, sv, ImVec2(rx - vsz.x + 1.2f * scale, yv + 1.4f * scale), sh, kBuild);
+        dl->AddText(sans, sv, ImVec2(rx - vsz.x, yv), IM_COL32(224, 212, 196, static_cast<int>(196.0f * ui_fade)), kBuild);
+        dl->AddText(serif, sc, ImVec2(rx - csz.x + 1.2f * scale, yc + 1.4f * scale), sh, kCredit);
+        dl->AddText(serif, sc, ImVec2(rx - csz.x, yc), IM_COL32(232, 202, 178, static_cast<int>(190.0f * ui_fade)), kCredit);
+        dl->AddText(serif, sk, ImVec2(rx - ksz.x + 1.1f * scale, yk + 1.3f * scale), sh, kCopy);
+        dl->AddText(serif, sk, ImVec2(rx - ksz.x, yk), IM_COL32(198, 186, 174, static_cast<int>(164.0f * ui_fade)), kCopy);
+    }
+
+    {   // fades: our open fade and SH4's own title fade-in / fade-out
+        float in_black = 1.0f - ease_out_cubic(clamp_f(static_cast<float>(now - g_t4.open_ms) * 0.001f / 0.30f, 0.0f, 1.0f));
+        float black = std::max(in_black, g_t4.native_black);
+        if (black > 0.004f)
+            dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(0, 0, 0, static_cast<int>(black * 255.0f + 0.5f)));
+    }
 }

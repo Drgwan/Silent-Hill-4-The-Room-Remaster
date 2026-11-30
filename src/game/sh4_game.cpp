@@ -54,41 +54,6 @@ static int title_options_index(void) {
     return -1;
 }
 
-extern "C" void sub_00528A50(void) {
-    if (sh4_options_open()) {
-        // HD menu is up over the title: keep the title idle and stop the attract-mode
-        // countdown so the intro movie doesn't start behind the menu.
-        if (static_cast<int32_t>(MEM32(kTitleIdleTimer)) < 600) MEM32(kTitleIdleTimer) = 600u;
-        g_eax = 0xFFFFFFFFu;
-        g_esp += 4u;  // ret
-        return;
-    }
-    if (sh4_options_take_game_options_request()) {
-        // "Original Game Options" chosen in the HD menu: confirm the title's Options item.
-        int idx = title_options_index();
-        if (idx >= 0) {
-            MEM8(kTitleConfirmFlag) = 1u;
-            g_eax = static_cast<uint32_t>(idx);
-            g_esp += 4u;  // ret
-            return;
-        }
-    }
-    uint8_t confirm_before = MEM8(kTitleConfirmFlag);
-    sub_00528A50_gen();
-    int32_t sel = static_cast<int32_t>(g_eax);
-    if (sel >= 0 && sel == title_options_index()) {
-        MEM8(kTitleConfirmFlag) = confirm_before;
-        g_eax = 0xFFFFFFFFu;   // title stays put; the HD menu takes over
-        sh4_options_open_from_title();
-    }
-}
-
-// ---- In-game pause: Escape / Start -> HD pause menu ----------------------------------
-// SH4's in-game menu dispatcher 0x004F9110 runs screen 2 (pause) as tick 0x004F8E90 +
-// draw 0x004F8A30. Pause cursor 0x0107BF68 (0 Resume, 1 Options, 2 Map, 3 Scrap Book,
-// 4 Quit To Title); current screen 0x0107BF54. With the Definitive UI style the native
-// text is not drawn and the HD pause (sh4_hd_options.cpp) takes the input; the chosen
-// item is then executed by SH4's own tick with a synthesized "confirm" press.
 extern "C" void sub_004F8E90_gen(void);
 extern "C" void sub_004F8A30_gen(void);
 extern "C" void sub_00521100(void);   // map available?
@@ -117,6 +82,160 @@ static void guest_cdecl1(void (*fn)(void), uint32_t arg) {
     g_esp += 4u;         // caller cleans the argument
 }
 
+
+// HD title: SH4's title state 0x0052A760 (sub-state 2 fade-in, 3 menu, 4 attract, 100 fade-out)
+// calls the menu tick 0x00528A50 (sub-state 0 build, 1 main list, 2 New Game difficulty list).
+// With UI Style = Definitive the HD title (sh4_hd_options.cpp) draws over the native title and
+// feeds the native menu: cursor moves via 0x00552490, confirm/cancel as synthesized key presses.
+extern "C" void sub_0052A760_gen(void);
+extern "C" void sub_00552490(void);   // menu_set_cursor(menu, index)
+
+static constexpr uint32_t kStateDepth     = 0x01236D48u;
+static constexpr uint32_t kStateStack     = 0x01236D4Cu;
+static constexpr uint32_t kTitleMenuObj   = 0x01092920u;
+static constexpr uint32_t kTitleCursor    = 0x00655198u;
+static constexpr uint32_t kTitleMainCur   = 0x01093AE0u;
+static constexpr uint32_t kTitleFade      = 0x0109289Cu;   // 0..128 (128 = black)
+static constexpr uint32_t kTitleNextState = 0x00655280u;   // state chosen on leaving the title
+static constexpr uint32_t kSavesExist     = 0x013D1A30u;
+static constexpr uint32_t kFrameRate      = 0x005D5248u;
+static constexpr uint32_t kKeyConfirmT    = 0x005FF28Cu;
+static constexpr uint32_t kKeyConfirmPrvT = 0x005FF2BCu;
+static constexpr uint32_t kKeyCancelT     = 0x005FF290u;
+static constexpr uint32_t kKeyCancelPrvT  = 0x005FF2C0u;
+
+static uint32_t child_substate(void) {
+    uint32_t d = MEM32(kStateDepth);
+    return d + 1u < 15u ? MEM32(kStateStack + (d + 1u) * 4u) : 0u;
+}
+
+extern "C" void sub_0052A760(void) {
+    float fade = MEMF(kTitleFade) / 128.0f;
+    if (!(fade >= 0.0f)) fade = 0.0f;
+    uint32_t sub = child_substate();
+    // Sub-state 4 = leaving the title; next state 2 (0x00655280) = idle timeout -> attract movie.
+    sh4_title_state_frame(sub, fade, sub == 4u && MEM32(kTitleNextState) == 2u);
+    sub_0052A760_gen();
+}
+
+static const char *title_item_label(uint32_t e) {
+    switch (MEM32(e + 4u)) {
+    case 6u: return MEM32(e + 12u) ? "Continue" : "New Game";
+    case 4u: return "Load Game";
+    case 5u: return "Options";
+    case 7u: return "Exit";
+    default: return "?";
+    }
+}
+
+static void title_set_cursor(int idx, bool main_list) {
+    g_esp -= 4u; MEM32(g_esp) = static_cast<uint32_t>(idx);
+    g_esp -= 4u; MEM32(g_esp) = kTitleMenuObj;
+    g_esp -= 4u; MEM32(g_esp) = 0u;
+    sub_00552490();
+    g_esp += 8u;
+    MEM32(kTitleCursor) = static_cast<uint32_t>(idx);
+    if (main_list) MEM32(kTitleMainCur) = static_cast<uint32_t>(idx);
+}
+
+extern "C" void sub_00528A10(void);   // title background idle? (menu accepts input)
+static int s_title_pending = 0;
+static int s_title_pending_frames = 0;
+
+extern "C" void sub_00528A50(void) {
+    if (sh4_options_open()) {
+        // HD menu is up over the title: keep the title idle and stop the attract-mode
+        // countdown so the intro movie doesn't start behind the menu.
+        if (static_cast<int32_t>(MEM32(kTitleIdleTimer)) < 600) MEM32(kTitleIdleTimer) = 600u;
+        sh4_title_note_options_open();
+        g_eax = 0xFFFFFFFFu;
+        g_esp += 4u;  // ret
+        return;
+    }
+    if (sh4_options_take_game_options_request()) {
+        // "Original Game Options" chosen in the HD menu: confirm the title's Options item.
+        int idx = title_options_index();
+        if (idx >= 0) {
+            MEM8(kTitleConfirmFlag) = 1u;
+            g_eax = static_cast<uint32_t>(idx);
+            g_esp += 4u;  // ret
+            return;
+        }
+    }
+
+    bool synth = false;
+    uint32_t c = 0, cp = 0, x = 0, xp = 0;
+    uint32_t sub = child_substate();
+    if (sh4_hd_pause_enabled() && (sub == 1u || sub == 2u)) {
+        const char *labels[8] = {};
+        bool enabled[8] = {};
+        int count = 0;
+        if (sub == 1u) {
+            bool saves = MEM32(kSavesExist) != 0u;
+            for (; count < 8; count++) {
+                uint32_t e = kTitleItems + static_cast<uint32_t>(count) * kTitleItemStride;
+                if (MEM32(e) == 0u) break;
+                labels[count] = title_item_label(e);
+                enabled[count] = !(MEM32(e + 12u) != 0u && !saves);
+            }
+        } else {
+            static const char *kDiff[3] = {"Easy", "Normal", "Hard"};
+            for (; count < 3; count++) { labels[count] = kDiff[count]; enabled[count] = true; }
+        }
+        int sel = static_cast<int>(MEM32(kTitleCursor));
+        if (sel < 0 || sel >= count) sel = 0;
+        int idx = sel;
+        bool input = false;
+        int act = sh4_title_menu_input(static_cast<int>(sub), count, labels, enabled, sel, &idx, &input);
+        if (input) MEM32(kTitleIdleTimer) = MEM32(kFrameRate) * 60u;   // same reset SH4 does on input
+        if (act == 1 && idx >= 0 && idx < count) {
+            title_set_cursor(idx, sub == 1u);
+            guest_cdecl1(sub_0056CC40, 0x9C40u);
+        } else if (act == 4) {
+            guest_cdecl1(sub_0056CC40, 0x9C47u);
+        } else if (act == 2 || act == 3) {
+            s_title_pending = act;
+            s_title_pending_frames = 90;
+        }
+        // The main list only reads input while its background scene is idle (0x00528A10);
+        // keep a confirm/cancel pending until SH4 is ready to take it.
+        int pend = s_title_pending;
+        if (pend && sub == 1u && guest_call0(sub_00528A10) == 0u) pend = 0;
+        if (pend) {
+            act = pend;
+            s_title_pending = 0;
+        } else if (s_title_pending && --s_title_pending_frames <= 0) {
+            s_title_pending = 0;
+        }
+        if (pend) {
+            c = MEM32(kKeyConfirmT); cp = MEM32(kKeyConfirmPrvT); x = MEM32(kKeyCancelT); xp = MEM32(kKeyCancelPrvT);
+            MEM32(kKeyConfirmT) = act == 2 ? 1u : 0u;
+            MEM32(kKeyConfirmPrvT) = 0u;
+            MEM32(kKeyCancelT) = act == 3 ? 1u : 0u;
+            MEM32(kKeyCancelPrvT) = 0u;
+            synth = true;
+        }
+    }
+
+    uint8_t confirm_before = MEM8(kTitleConfirmFlag);
+    sub_00528A50_gen();
+    if (synth) {
+        MEM32(kKeyConfirmT) = c; MEM32(kKeyConfirmPrvT) = cp; MEM32(kKeyCancelT) = x; MEM32(kKeyCancelPrvT) = xp;
+    }
+    int32_t sel = static_cast<int32_t>(g_eax);
+    if (sel >= 0 && sel == title_options_index()) {
+        MEM8(kTitleConfirmFlag) = confirm_before;
+        g_eax = 0xFFFFFFFFu;   // title stays put; the HD menu takes over
+        sh4_options_open_from_title();
+    }
+}
+
+// ---- In-game pause: Escape / Start -> HD pause menu ----------------------------------
+// SH4's in-game menu dispatcher 0x004F9110 runs screen 2 (pause) as tick 0x004F8E90 +
+// draw 0x004F8A30. Pause cursor 0x0107BF68 (0 Resume, 1 Options, 2 Map, 3 Scrap Book,
+// 4 Quit To Title); current screen 0x0107BF54. With the Definitive UI style the native
+// text is not drawn and the HD pause (sh4_hd_options.cpp) takes the input; the chosen
+// item is then executed by SH4's own tick with a synthesized "confirm" press.
 extern "C" void sub_004F8A30(void) {
     if (sh4_hd_pause_enabled()) {   // HD pause draws instead
         g_esp += 4u;                // ret
@@ -282,7 +401,6 @@ bool modern_hud_wants_frame(void) {
 void modern_render_hud(float x, float y, float w, float h) { sh4_hud_render(x, y, w, h); }
 
 // Menus / overlays (definitive_ui.h)
-bool modern_title_active(void) { return false; }
 bool modern_boot_splash_active(void) { return false; }
 // modern_options_active(): sh4_hd_options.cpp (HD options menu)
 bool classic_options_overlay_active(void) { return false; }
