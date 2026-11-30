@@ -121,13 +121,13 @@ static uint32_t sh4_wanted_fps(void) {
     }
     if (env >= 30 && env <= 240) return static_cast<uint32_t>(env);   // dev: any rate
     const int gf = g_sh3_config.game_fps;
-    uint32_t want = (gf == 60 || gf == 120 || gf == 144 || gf == 240)
+    uint32_t want = (gf == 60 || gf == 120)
                         ? static_cast<uint32_t>(g_sh3_config.game_fps) : 30u;
     // SH4 advances a fixed step per frame: with VSync the game can only run as fast as the display,
     // so never ask for more frames than the monitor shows (the game would slow down instead).
     if (g_sh3_config.vsync && want > 30u) {
         uint32_t hz = sh4_display_hz();
-        if (hz >= 50u && want > hz + 1u) want = (hz >= 240u) ? 240u : (hz >= 144u) ? 144u : (hz >= 120u) ? 120u : 60u;
+        if (hz >= 50u && want > hz + 1u) want = (hz >= 120u) ? 120u : 60u;
     }
     return want;
 }
@@ -824,9 +824,11 @@ void game_init(void) {
     // Hardware check: this build skips CheckSpec, leaving CPU class 0x00ED4F40 and video memory
     // 0x00ED4F58 at 0 = the weakest PC (default Realtime Shadow off, reduced engine paths, short
     // resolution list). Report what the top class of 2004 hardware would (as SH4 FusionFix does).
-    MEM32(0x00ED4F40u) = 4u;
-    MEM32(0x00ED4F58u) = 0x10000000u;
-    MEM32(0x00ED4F5Cu) = 0u;
+    if (!getenv("SH4_NO_HWCLASS")) {   // dev: SH4_NO_HWCLASS=1 keeps the original (unset) hardware class
+        MEM32(0x00ED4F40u) = 4u;
+        MEM32(0x00ED4F58u) = 0x10000000u;
+        MEM32(0x00ED4F5Cu) = 0u;
+    }
     if (const char *r = getenv("SH4_RENDER_RES")) {   // dev: SH4_RENDER_RES=2048x1536
         unsigned w = 0, h = 0;
         if (sscanf(r, "%ux%u", &w, &h) == 2 && w >= 320 && h >= 240 && w <= 8192 && h <= 8192) {

@@ -39,15 +39,19 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   ready texture `0x00413170` (-1 paces the loop like the original renderer), texture bits `0x004131C0`, release
   `0x00413B10`. Video: pl_mpeg; audio: minimp3 (pl_mpeg only decodes Layer II) through an SDL3 stream.
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
-- **Game frame rate 30 / 60 / 120 / 144 / 240 (Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its rate
+- **Game frame rate 30 / 60 / 120 (Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its rate
   from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the main
   loop with QPC period `0x00610DDC` = freq (`0x013DC398`) / rate; both are set in the end-of-frame wrapper
   `0x0055ABF0`. Most systems (walking, cutscenes, fades) already scale with the rate; the 30-only per-frame steps
   (turning, controller, boot splash) are scaled via `sh4_frame_step_scale` (apply_hooks FRAME_STEP_PATCHES).
-  Verified 30 / 60 / 120 / 144 / 240 with `SH4_GAME_FPS=n SH4_LOG_CAM=1` in Room 302: identical walk distance and
-  wall stop, strafe, turn end angle (2.8873..2.8881) and story timing (gameplay starts at the same second).
-  With VSync the rate is capped to the monitor's refresh (a fixed step per frame would otherwise slow the game).
+  Movement/turning/story timing match 30 at every rate. **144 and 240 are disabled:** above 120 the 3D world
+  renders black (text/HUD still draw; seen in the opening and Room 302 at 144 and 240, fine at 120). Saved
+  values above 120 load as 120. With VSync the rate is capped to the monitor refresh.
   Not yet verified: enemies, combat (weapon charge), bosses, hauntings.
+- **DLSS / DLAA size check.** NGX only accepts DLAA when render size == output size (DLSS: render <= output);
+  otherwise it reports success but writes nothing (black screen). The upscaler now skips DLSS/DLAA in those
+  cases (e.g. a windowed 1280x720 test window with a 2560x1440 game). Dev: `SH4_SL_VERBOSE=1` puts NGX's own
+  reasons in `sl.log`.
 - **Ray tracing (Graphics -> Ray Tracing: AO / Reflections / Path Tracing).** SH4 draws the world straight into the
   backbuffer, so the inherited scene-composite hook never fires; the RT pass now also runs at present time on the
   backbuffer before the upscaler (`d3d12_device.cpp`). Geometry capture already works for SH4's vertex shaders

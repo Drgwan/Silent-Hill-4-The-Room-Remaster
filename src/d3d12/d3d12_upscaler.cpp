@@ -1063,7 +1063,7 @@ void dx_upscaler_early_init(void) {
                 const wchar_t *plugin_paths[1] = {g_up.exe_dir.c_str()};
                 sl::Preferences pref{};
                 pref.showConsole = false;
-                pref.logLevel = sl::LogLevel::eDefault;
+                pref.logLevel = getenv("SH4_SL_VERBOSE") ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;   // dev
                 pref.pathsToPlugins = plugin_paths;
                 pref.numPathsToPlugins = 1u;
                 pref.pathToLogsAndData = g_up.exe_dir.c_str();
@@ -1657,7 +1657,19 @@ int dx_upscaler_on_scene_composite_out(DxRes *scene_rt, uint32_t want_out_w, uin
     bool force_reset = g_dx.temporal.camera_cut || (g_up.upscaled_serial + 1u != g_dx.frame_serial);
     bool ok = false;
 
-    if ((um == UPSCALER_DLSS || um == UPSCALER_DLAA) && g_up.sl_dlss_ok &&
+    // NGX rejects DLAA unless the render size equals the output size (and DLSS unless it is smaller); it
+    // then reports success but writes nothing, which shows a black screen. Skip it in those cases.
+    bool dlss_sizes_ok = true;
+    if (um == UPSCALER_DLAA || map_dlss_mode() == sl::DLSSMode::eDLAA) dlss_sizes_ok = (render_w == out_w && render_h == out_h);
+    else if (um == UPSCALER_DLSS) dlss_sizes_ok = (render_w <= out_w && render_h <= out_h);
+    if (!dlss_sizes_ok && (um == UPSCALER_DLSS || um == UPSCALER_DLAA)) {
+        static uint64_t last_warn = 0;
+        if (g_dx.frame_serial - last_warn > 600u) {
+            rt_log("DLSS/DLAA skipped: render %ux%u vs output %ux%u", render_w, render_h, out_w, out_h);
+            last_warn = g_dx.frame_serial;
+        }
+    }
+    if ((um == UPSCALER_DLSS || um == UPSCALER_DLAA) && dlss_sizes_ok && g_up.sl_dlss_ok &&
         g_up.p_slDLSSSetOptions && g_up.p_slSetTagForFrame && g_up.p_slEvaluateFeature && g_up.cur_frame_token) {
         sl::DLSSMode mode = map_dlss_mode();
         if (static_cast<int>(mode) != g_up.sl_last_dlss_mode ||
