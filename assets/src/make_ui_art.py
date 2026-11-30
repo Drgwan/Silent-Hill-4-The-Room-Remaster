@@ -262,11 +262,11 @@ def render(name, html, w, h, dest, transparent=False):
 
 
 if __name__ == "__main__":
-    render("title_bg", title_bg(), 1920, 1080, ASSETS / "title_bg.png")
-    render("options_bg", options_bg(), 1920, 1080, ASSETS / "options_bg.png")
-    render("save_bg", save_bg(), 1920, 1080, ASSETS / "save_bg.jpg")
+    # render("title_bg", title_bg(), 1920, 1080, ASSETS / "title_bg.png")  # replaced by Draco's artwork
+    # render("options_bg", options_bg(), 1920, 1080, ASSETS / "options_bg.png")  # replaced by Draco's artwork
+    # render("save_bg", save_bg(), 1920, 1080, ASSETS / "save_bg.jpg")  # replaced by Draco's artwork
     render("save_overlay", save_overlay(), 1920, 1080, ASSETS / "save_overlay.png", transparent=True)
-    render("warning_bg", warning_bg(), 1920, 1080, ASSETS / "warning_bg.png")
+    # render("warning_bg", warning_bg(), 1920, 1080, ASSETS / "warning_bg.png")  # replaced by Draco's artwork
     render("splash_4k", splash_4k(), 3840, 2160, ASSETS / "sh4r_splash_4k.png")
     render("logo", logo_png(), 1400, 361, ASSETS / "sh4r_logo.png", transparent=True)
     render("installer_bg", installer_bg(), 1080, 565, INSTALLER / "installer_bg.jpg")
