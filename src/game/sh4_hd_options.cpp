@@ -903,7 +903,7 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
         push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Game Frame Rate",       "30 FPS is the original. 60 FPS (Experimental) runs the game at 60: movement, camera and cutscenes are tested; combat and bosses are not yet.");
-        push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "Expands the horizontal field of view for widescreen monitors.");
+        push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "On: wide resolutions show extra picture at the sides with the original vertical view. Off: Silent Hill 4's PC behaviour (the whole view is zoomed out).");
         push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
         break;
 
@@ -1035,9 +1035,8 @@ static void ensure_opt_sel_visible(void) {
 static const char *sh4_locked_reason(OptId id) {
     const auto &st = g_sh3_config.stats;
     switch (id) {
-    case OPT_WIDESCREEN_HOR:
     case OPT_UI_WIDESCREEN:
-        return "Coming soon: needs the SH4 camera / viewport hook. 16:9 resolutions already render widescreen.";
+        return "Coming soon: the HD menus already fill 16:9; SH4's own 2D screens stay 4:3.";
     case OPT_UPSCALER:
     case OPT_UPSCALE_QUALITY:
         if (!st.dlss_supported && !st.fsr_upscale_supported) return "Your GPU supports neither DLSS nor FSR.";

@@ -106,6 +106,11 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
     2560x1440, game renders natively and is presented to the window). SH4 also keeps the preset in its option
     byte `0x01091AF0` (applied by `0x005242A0` from `0x00524320`), so the HD row writes both and the ini
     (`sh4_res_preset`) wins when SH4 reloads its settings. First run picks the largest preset that fits the desktop.
+  - Widescreen Hor+: projection `0x0041CB60` from the camera object (+0x40 FOV, +0x44 zoom, +0x48 vertical/
+    horizontal extent ratio, +0x4C/+0x50 near/far, dirty bit 0 of +0x280), built per frame by `0x00429DF0`.
+    For wide presets SH4 sets zoom = (4/3)/aspect (zooms out both ways); the `0x00429DF0` wrapper scales
+    +0x48 by the same factor so the vertical view matches 4:3 and only the sides widen (measured: equal
+    object height at 4:3 and 16:9; 1366x768/1920x1080/2560x1440 frame identically). Dev log `SH4_LOG_PROJ=1`.
   - Dev logging: `SH4_LOG_STATE=1`, `SH4_LOG_STATS=N`, `SH4_LOG_XF=N` (D3D calls during frame N).
   - Not yet: MSAA, ray tracing (shaders assume standard depth), HUD-less input for DLSS (HUD is in the same buffer).
 

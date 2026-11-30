@@ -21,6 +21,7 @@ HOOKED_FUNCS = [
     "sub_00570590",  # save Yes/No prompt input (HD save/load)
     "sub_00524320",  # SH4 apply options (HD Music/SFX volume)
     "sub_00526BE0",  # SH4 original options screen tick
+    "sub_00429DF0",  # camera projection build (widescreen Hor+)
     "sub_00413090",  # FMV player: run (sh4_movie.cpp)
     "sub_004130A0",  # FMV player: stop
     "sub_00413110",  # FMV player: ended

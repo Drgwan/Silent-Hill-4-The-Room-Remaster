@@ -160,6 +160,37 @@ void sh4_set_subtitles(bool on) {
     MEM8(kSh4OptSubtitles) = on ? 1u : 0u;
     g_sh3_config.sh3_subtitles = on ? 1 : 0;
 }
+extern "C" void sub_00429DF0_gen(void);
+// Widescreen Hor+. Camera object fields used by 0x0041CB60 (projection): +0x40 FOV, +0x44 zoom,
+// +0x48 vertical/horizontal extent ratio, +0x4C near, +0x50 far; dirty flag bit 0 of +0x280.
+// For wide resolutions SH4 sets zoom = (4/3)/aspect, which widens the view horizontally AND
+// vertically (everything looks smaller). Scaling +0x48 by the same factor keeps the original
+// vertical view, so a wide screen only adds picture at the sides - like SH3:DE's Hor+.
+static uint32_t s_hp_cam = 0;
+static float s_hp_base_k = 0.0f, s_hp_written_k = 0.0f;
+extern "C" void sub_00429DF0(void) {   // camera -> projection 0x00F8D510 / GPU copies
+    uint32_t cam = MEM32(g_esp + 4u);
+    if (cam) {
+        float k = MEMF(cam + 0x48u);
+        if (cam != s_hp_cam || k != s_hp_written_k) { s_hp_cam = cam; s_hp_base_k = k; }   // game (re)set it
+        float rw = static_cast<float>(MEM32(0x005D524Cu)), rh = static_cast<float>(MEM32(0x005D5250u));   // render size
+        float a = (rw > 0.0f && rh > 0.0f) ? (4.0f / 3.0f) / (rw / rh) : 1.0f;
+        if (!g_sh3_config.widescreen_fix || a >= 1.0f) a = 1.0f;
+        float want = s_hp_base_k * a;
+        if (want != k) {
+            MEMF(cam + 0x48u) = want;
+            MEM32(cam + 0x280u) |= 1u;   // rebuild the cached projection
+        }
+        s_hp_written_k = want;
+        static int last = -100;
+        if (getenv("SH4_LOG_PROJ") && rt_frame - last >= 30) {
+            last = rt_frame;
+            rt_log("SH4PROJ f=%d cam=%08X fov=%.4f zoom=%.4f k48=%.4f (base %.4f) near=%.2f far=%.1f", rt_frame, cam,
+                   MEMF(cam + 0x40u), MEMF(cam + 0x44u), MEMF(cam + 0x48u), s_hp_base_k, MEMF(cam + 0x4Cu), MEMF(cam + 0x50u));
+        }
+    }
+    sub_00429DF0_gen();
+}
 extern "C" void sub_00526BE0_gen(void);
 extern "C" void sub_00526BE0(void) {   // SH4's own options screen tick
     s_sh4_opt_menu_frame = rt_frame;
