@@ -1051,8 +1051,8 @@ static const char *sh4_locked_reason(OptId id) {
     case OPT_RT_AO:
     case OPT_RT_REFLECTIONS:
     case OPT_RT_PATHTRACING:
-        return st.dxr_supported ? "Coming soon: SH4's reversed depth buffer still needs RT shader support. "
-                                  "Your GPU supports DXR ray tracing."
+        return st.dxr_supported ? "Not available yet: Silent Hill 4 draws its world through vertex shaders, which the ray "
+                                  "tracer cannot capture yet. Your GPU supports DXR ray tracing."
                                 : "Ray tracing needs a DXR-capable GPU.";
     case OPT_AIM_CROSSHAIR:
         return "Silent Hill 4 aims at the nearest enemy automatically, so there is no free-aim reticle to show.";

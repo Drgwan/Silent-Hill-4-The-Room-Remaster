@@ -3085,7 +3085,10 @@ void dx_present_frame(void) {
         const char *every_s = getenv("SH3_SHOT_EVERY");
         int every = every_s ? atoi(every_s) : 60;
         if (every < 1) every = 60;
-        if (rt_frame == 1 || rt_frame == 30 || rt_frame == 60 || (rt_frame % every) == 0) {
+        static const int shot_from = getenv("SH3_SHOT_FROM") ? atoi(getenv("SH3_SHOT_FROM")) : -1;   // dev: every frame
+        static const int shot_to = getenv("SH3_SHOT_TO") ? atoi(getenv("SH3_SHOT_TO")) : -1;          // in [from, to]
+        bool in_range = shot_from >= 0 && rt_frame >= shot_from && rt_frame <= shot_to;
+        if (in_range || rt_frame == 1 || rt_frame == 30 || rt_frame == 60 || (rt_frame % every) == 0) {
             char path[512];
             snprintf(path, sizeof(path), "%s\\frame_%05d.ppm", shot_dir, rt_frame);
             capture_swapchain_ppm(sc_res, &sc_state, g_dx.sc_w, g_dx.sc_h, path);
