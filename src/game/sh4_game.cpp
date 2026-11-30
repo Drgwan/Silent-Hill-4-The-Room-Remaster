@@ -210,6 +210,15 @@ extern "C" void sub_0056E010(void) {
     sub_0056E010_gen();
     MEM32(0x013D6658u) = 0xFFFFFFFFu;   // nothing applied yet: the saved mode goes through
 }
+// Analog stick words (turn, move, camera x, camera y) -> proportional values (sh4_controls.cpp).
+extern "C" void sub_00407480_gen(void);
+extern "C" void sub_00407480(void) {
+    uint32_t a0 = MEM32(g_esp + 4u), a1 = MEM32(g_esp + 8u), a2 = MEM32(g_esp + 12u), a3 = MEM32(g_esp + 16u);
+    sub_00407480_gen();
+    if (a0 && a1 && a2 && a3)
+        sh4_controls_analog_words(reinterpret_cast<int16_t *>(GPTR(a0)), reinterpret_cast<int16_t *>(GPTR(a1)),
+                                  reinterpret_cast<int16_t *>(GPTR(a2)), reinterpret_cast<int16_t *>(GPTR(a3)));
+}
 extern "C" void sub_00526BE0_gen(void);
 extern "C" void sub_00526BE0(void) {   // SH4's own options screen tick
     s_sh4_opt_menu_frame = rt_frame;

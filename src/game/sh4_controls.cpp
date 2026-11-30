@@ -297,6 +297,23 @@ static void load_pad_targets(void) {
 }
 
 bool dinput_pad_bind_down(uint8_t pad_btn);
+void dinput_get_left_stick(float *out_x, float *out_y);
+
+// Proportional sticks. SH4's PC port reads its analog actions as on/off (0x00407480 returns the turn /
+// move / camera words already thresholded), so Henry only stood or ran and the camera jerked. With
+// Modern Controls the words come from the stick itself (as in the PS2 version): a light push walks.
+void sh4_controls_analog_words(int16_t *turn, int16_t *move, int16_t *cam_x, int16_t *cam_y) {
+    if (!sh4_modern_mkb() || !sh4_player_control_active()) return;
+    float lx = 0.0f, ly = 0.0f;
+    dinput_get_left_stick(&lx, &ly);   // radial deadzone, SDL: +y = down
+    auto word = [](float v) { return static_cast<int16_t>(std::clamp(v, -1.0f, 1.0f) * 32767.0f); };
+    if (lx != 0.0f || ly != 0.0f) {
+        *move = word(-ly);
+        // First person: the left stick strafes (sh4_controls_remap_pad); turning is the right stick.
+        *turn = sh4_first_person() ? 0 : word(lx);
+    }
+    (void)cam_x; (void)cam_y;   // right stick: removed from SH4's pad state in modern first person (our look)
+}
 
 // btn[12]: native button states (in/out). axes[4]: raw SDL stick values LX, LY, RX, RY (in/out).
 void sh4_controls_remap_pad(uint8_t *btn, int16_t *axes) {

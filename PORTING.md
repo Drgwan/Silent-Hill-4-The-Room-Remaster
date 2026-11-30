@@ -81,6 +81,9 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   - Cutscene Borders option: `0x004F4870` draws the bar sprites when `0x01079C24` / `0x01079B8C` are set; with
     the option off they are cleared for that call.
   - Safe mode (crash marker in the registry) is already neutralised by the runtime's registry layer.
+  - Proportional sticks: `0x00407480(turn*, move*, camX*, camY*)` returns SH4's analog action words already
+    thresholded (on/off), so Henry only stood or ran. With Modern Controls its wrapper writes the left stick's
+    real deflection (radial deadzone) during gameplay; first person keeps the stick X for strafing.
 - **SH4 settings in the HD menu.** SH4's options live at `0x01091AD0` (system data of `sh4.sav`, loaded by
   `0x00524470`, applied by `0x00524320`): BGM `0x01091ADD` / SE `0x01091ADE` (0..10, applied with
   `0x0056D3A0` / `0x0056C470`(vol*0.1)), Sound `0x01091ADF`, language `0x01091AE1` (1 = English), subtitles
