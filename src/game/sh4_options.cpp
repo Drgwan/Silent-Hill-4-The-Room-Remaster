@@ -1,7 +1,7 @@
 // Silent Hill 4: The Room - Remaster: options glue.
 //
 // Opens/closes the HD options menu (sh4_hd_options.cpp, ported from SH3: Definitive
-// Edition) and draws small HUD notices (toasts, the "Remaster Options" hint).
+// Edition), draws the HD pause menu and small HUD notices (toasts).
 #include "sh4_options.h"
 #include "game_config.h"
 #include "definitive_ui.h"
@@ -22,7 +22,6 @@ namespace {
 bool g_open = false;
 bool g_from_title = false;
 bool g_game_options_requested = false;
-constexpr Uint64 kHintMs = 25000;  // "F1 - Remaster Options" hint after launch
 
 void render_text_badge(float vp_x, float vp_y, float vp_w, float vp_h, const char *text, float alpha, bool top) {
     float scale = std::clamp(vp_h / 1080.0f, 0.75f, 2.0f);
@@ -45,6 +44,14 @@ void sh4_options_open_from_title(void) {
     g_open = true;
     rt_set_mouse_capture(false);
     rt_log("Remaster options opened from the title screen");
+}
+
+void sh4_options_open_from_pause(void) {
+    if (g_open) return;
+    g_from_title = true;   // "from a game menu": offers Original Game Options
+    g_open = true;
+    rt_set_mouse_capture(false);
+    rt_log("Remaster options opened from the pause menu");
 }
 
 bool sh4_options_from_title(void) { return g_open && g_from_title; }
@@ -78,13 +85,13 @@ bool sh4_hud_wants_frame(void) {
         dev_open_checked = true;
         if (getenv("SH4_OPEN_OPTIONS")) sh4_options_toggle();
     }
-    if (g_open) return true;
-    if (SDL_GetTicks() < kHintMs) return true;
+    if (g_open || modern_pause_menu_active()) return true;
     char tmp[8];
     return rt_get_toast(tmp, sizeof(tmp), nullptr);
 }
 
 void sh4_hud_render(float vp_x, float vp_y, float vp_w, float vp_h) {
+    modern_render_pause_menu(vp_x, vp_y, vp_w, vp_h);   // HD pause (hidden while options are open)
     if (g_open) {
         if (modern_options_menu_tick() != 0u) {
             g_open = false;
@@ -99,10 +106,5 @@ void sh4_hud_render(float vp_x, float vp_y, float vp_w, float vp_h) {
     float a = 1.0f;
     if (rt_get_toast(msg, sizeof(msg), &a)) {
         render_text_badge(vp_x, vp_y, vp_w, vp_h, msg, a, true);
-    }
-    Uint64 t = SDL_GetTicks();
-    if (t < kHintMs) {
-        float ha = (t > kHintMs - 1500) ? static_cast<float>(kHintMs - t) / 1500.0f : 1.0f;
-        render_text_badge(vp_x, vp_y, vp_w, vp_h, "F1  /  Back + Start  -  Remaster Options", ha, false);
     }
 }

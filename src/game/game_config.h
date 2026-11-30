@@ -154,7 +154,7 @@ struct Sh3RuntimeStats {
 };
 
 struct Sh3Config {
-    bool modern_mode = false;
+    bool modern_mode = true;   // SH4: Definitive (HD pause) by default
     bool widescreen_fix = true;
     bool widescreen_override = false;
     bool modern_ui_widescreen = true;

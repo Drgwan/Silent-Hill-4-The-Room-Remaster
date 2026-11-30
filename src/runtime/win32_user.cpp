@@ -495,11 +495,6 @@ void rt_pump_events(void) {
         } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             g_prompt_mouse_accum = 0.0f;
             set_detected_input_device(classify_gamepad_prompt_style(e.gbutton.which));
-            // Back/View + Start opens/closes the Remaster options menu.
-            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START) {
-                SDL_Gamepad *gp = SDL_GetGamepadFromID(e.gbutton.which);
-                if (gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK)) sh4_options_toggle();
-            }
         } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
             if (e.gaxis.value > 11000 || e.gaxis.value < -11000) {
                 g_prompt_mouse_accum = 0.0f;
@@ -517,11 +512,8 @@ void rt_pump_events(void) {
             g_prompt_mouse_accum = 0.0f;
             set_detected_input_device(PROMPT_KEYBOARD);
             bool no_mods = (e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL | SDL_KMOD_GUI)) == 0;
-            // SH3's F2/F3/F4 quick toggles (camera / UI style / crosshair) return with
-            // those features; for now F1 opens the Remaster options menu.
-            if (no_mods && e.key.scancode == SDL_SCANCODE_F1) {
-                sh4_options_toggle();
-            } else if ((no_mods && e.key.scancode == SDL_SCANCODE_F11) ||
+            // Remaster options open from the title "Options" and the HD pause menu (no hotkey).
+            if ((no_mods && e.key.scancode == SDL_SCANCODE_F11) ||
                        (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
                 int next = (g_sh3_config.screen_mode == SCREEN_WINDOWED) ? SCREEN_BORDERLESS : SCREEN_WINDOWED;
                 rt_set_screen_mode(next);

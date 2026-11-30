@@ -83,6 +83,78 @@ extern "C" void sub_00528A50(void) {
     }
 }
 
+// ---- In-game pause: Escape / Start -> HD pause menu ----------------------------------
+// SH4's in-game menu dispatcher 0x004F9110 runs screen 2 (pause) as tick 0x004F8E90 +
+// draw 0x004F8A30. Pause cursor 0x0107BF68 (0 Resume, 1 Options, 2 Map, 3 Scrap Book,
+// 4 Quit To Title); current screen 0x0107BF54. With the Definitive UI style the native
+// text is not drawn and the HD pause (sh4_hd_options.cpp) takes the input; the chosen
+// item is then executed by SH4's own tick with a synthesized "confirm" press.
+extern "C" void sub_004F8E90_gen(void);
+extern "C" void sub_004F8A30_gen(void);
+extern "C" void sub_00521100(void);   // map available?
+extern "C" void sub_0056CC40(void);   // play UI sound (cdecl, 1 arg)
+
+static constexpr uint32_t kPauseCursor   = 0x0107BF68u;
+static constexpr uint32_t kMenuScreen    = 0x0107BF54u;
+static constexpr uint32_t kKeyConfirm    = 0x005FF28Cu;   // read by 0x00405490 (==1 and prev==0)
+static constexpr uint32_t kKeyConfirmPrv = 0x005FF2BCu;
+static constexpr uint32_t kKeyCancel     = 0x005FF290u;   // read by 0x004054B0
+static constexpr uint32_t kDlgState      = 0x0108CF60u;   // yes/no dialog: 4 = answered
+static constexpr uint32_t kDlgChoice     = 0x0108CF90u;   // 1 = No
+
+static uint32_t guest_call0(void (*fn)(void)) {
+    g_esp -= 4u;
+    MEM32(g_esp) = 0u;   // return address (popped by the callee's ret)
+    fn();
+    return g_eax;
+}
+static void guest_cdecl1(void (*fn)(void), uint32_t arg) {
+    g_esp -= 4u;
+    MEM32(g_esp) = arg;
+    g_esp -= 4u;
+    MEM32(g_esp) = 0u;
+    fn();
+    g_esp += 4u;         // caller cleans the argument
+}
+
+extern "C" void sub_004F8A30(void) {
+    if (sh4_hd_pause_enabled()) {   // HD pause draws instead
+        g_esp += 4u;                // ret
+        return;
+    }
+    sub_004F8A30_gen();
+}
+
+extern "C" void sub_004F8E90(void) {
+    if (!sh4_hd_pause_enabled()) {
+        sub_004F8E90_gen();
+        return;
+    }
+    bool map_ok = guest_call0(sub_00521100) != 0u;
+    int sfx = 0;
+    int act = sh4_pause_tick(map_ok, &sfx);
+    if (sfx) guest_cdecl1(sub_0056CC40, static_cast<uint32_t>(sfx));
+    if (act == 100) {
+        // Quit To Title, confirmed in the HD dialog: same result as answering "Yes" in SH4's own
+        // dialog (screen 9 sees an answered dialog and starts the return to the title).
+        MEM32(kMenuScreen) = 9u;
+        MEM32(kDlgState) = 4u;
+        MEM32(kDlgChoice) = 0u;
+    } else if (act >= 0 && act <= 4) {
+        uint32_t c = MEM32(kKeyConfirm), cp = MEM32(kKeyConfirmPrv), x = MEM32(kKeyCancel);
+        MEM32(kPauseCursor) = static_cast<uint32_t>(act);
+        MEM32(kKeyConfirm) = 1u;
+        MEM32(kKeyConfirmPrv) = 0u;
+        MEM32(kKeyCancel) = 0u;
+        sub_004F8E90_gen();            // executes the item and returns to our caller
+        MEM32(kKeyConfirm) = c;
+        MEM32(kKeyConfirmPrv) = cp;
+        MEM32(kKeyCancel) = x;
+        return;
+    }
+    g_esp += 4u;   // ret
+}
+
 extern "C" void sh4_movie_open_skipped(uint32_t player_va, uint32_t path_va) {
     const char *path = path_va ? GSTR(path_va) : "?";
     rt_log("FMV skipped (DirectShow playback not implemented yet): player=0x%08X path=%s", player_va, path);
@@ -215,8 +287,6 @@ bool modern_boot_splash_active(void) { return false; }
 // modern_options_active(): sh4_hd_options.cpp (HD options menu)
 bool classic_options_overlay_active(void) { return false; }
 bool classic_definitive_options_active(void) { return false; }
-bool modern_pause_menu_active(void) { return false; }
-float modern_pause_blur_strength(void) { return 0.0f; }
 bool modern_inventory_active(void) { return false; }
 float modern_inventory_blur_strength(void) { return 0.0f; }
 bool modern_can_snapshot_world_bg(void) { return false; }

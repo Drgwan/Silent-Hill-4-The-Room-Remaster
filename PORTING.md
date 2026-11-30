@@ -26,7 +26,7 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
 - **HD options menu (SH3:DE style):** `src/game/sh4_hd_options.cpp` is the SH3:DE options screen ported
   verbatim, with every SH3 game-memory access redirected to private storage (no SH4 memory is touched).
   Opens from the title screen's **Options** (wrapper on the title tick `0x00528A50`; cursor `0x00655198`,
-  items `0x00655138`, item state 5 = Options) and anywhere with **F1 / Back+Start**. Live now: screen mode,
+  items `0x00655138`, item state 5 = Options) and from the HD pause menu (no hotkey). Live now: screen mode,
   VSync, FXAA/SMAA, 16x AF, post-processing, gamma, master volume, control scheme, button prompts.
   Shown as "Coming Soon" (reason in the footer): UI style, resolution, FPS, widescreen, DLSS/DLAA/FSR/Frame
   Gen/Reflex, ray tracing, OTS camera + sensitivity, keybinds, SH4-native volumes/subtitles.
@@ -34,6 +34,14 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
 - FMV: the DirectShow movie open (`0x00413880`) reports failure, so the game skips cutscene movies instead
   of crashing (real FMV playback still to do).
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
+- **HD pause menu (Escape / Start in game).** SH4's in-game menu dispatcher `0x004F9110` runs screen 2 (pause)
+  as tick `0x004F8E90` + draw `0x004F8A30` (wrapped). Cursor `0x0107BF68` (0 Resume, 1 Options, 2 Map,
+  3 Scrap Book, 4 Quit To Title), screen `0x0107BF54`, play mode `0x00FD5C20` (2 = paused). With UI Style =
+  Definitive the native text isn't drawn; the HD pause (SH3:DE look) takes input and runs the chosen item through
+  SH4's own tick with a synthesized confirm (`0x005FF28C/2BC`). Quit uses the native dialog result
+  (`0x0108CF60`=4, `0x0108CF90`=0). UI Style = Classic keeps SH4's original pause. Options opens the HD options.
+- Recompiler coverage: `0x004F0FC0` (return-to-title callback) and `0x004C1EC0` were only reachable through
+  pointers; seeded in `observed_seeds.txt`. `scripts/recomp/find_missing_callbacks.py` lists such candidates.
 - **DLSS / DLAA / FSR / Frame Generation / Reflex: working in-game.** Pieces:
   - Game state: SH4 state stack depth `0x01236D48`, states `0x01236D4C[15]`; level 0 = 1 boot, 3 title, 6 game
     (`ga::kGameState`, in-game value 6).
