@@ -908,7 +908,7 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_SCREEN_MODE,    OPT_KIND_ENUM, "Screen Mode",           "Switch between Windowed, Borderless, and Full Screen display.");
         push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
-        push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Game Frame Rate",       "30 FPS is the original. 60 / 120 run the game itself that fast (movement, camera and cutscenes keep the original speed). With VSync it is limited to your monitor's refresh rate.");
+        push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Game Frame Rate",       "30 FPS is the original. 60 / 120 / 144 / 240 run the game itself that fast (movement, camera and cutscenes keep the original speed). With VSync it is limited to your monitor's refresh rate.");
         push(OPT_CINEMA_BARS,    OPT_KIND_ENUM, "Cutscene Borders",      "On: the original black borders in story scenes. Off: scenes fill the screen.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "On: wide resolutions show extra picture at the sides with the original vertical view. Off: Silent Hill 4's PC behaviour (the whole view is zoomed out).");
         push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
@@ -1112,7 +1112,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
     case OPT_FPS_CAP: {
         int f = g_sh3_config.game_fps;
         uint32_t run = sh4_game_fps();
-        if (f == 60 || f == 120) {
+        if (f == 60 || f == 120 || f == 144 || f == 240) {
             if (run != 0u && run < static_cast<uint32_t>(f)) snprintf(buf, cap, "%d FPS (display: %u)", f, run);
             else snprintf(buf, cap, "%d FPS", f);
         } else {
@@ -1432,11 +1432,10 @@ static void step_opt_row(OptId id, int delta) {
         sh3_save_config();
         break;
     case OPT_FPS_CAP: {
-        // 144 / 240 are disabled: above 120 SH4 draws its 3D world black (cause under investigation).
-        static const int kRates[3] = {30, 60, 120};
+        static const int kRates[5] = {30, 60, 120, 144, 240};
         int pos = 0;
-        for (int i = 0; i < 3; i++) if (kRates[i] == g_sh3_config.game_fps) pos = i;
-        pos = (pos + (delta < 0 ? -1 : 1) + 3) % 3;
+        for (int i = 0; i < 5; i++) if (kRates[i] == g_sh3_config.game_fps) pos = i;
+        pos = (pos + (delta < 0 ? -1 : 1) + 5) % 5;
         g_sh3_config.game_fps = kRates[pos];   // applied at the end of the frame
         play_opt_sfx(5u);
         sh3_save_config();

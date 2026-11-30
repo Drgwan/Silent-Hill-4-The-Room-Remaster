@@ -26,6 +26,8 @@ HOOKED_FUNCS = [
     "sub_0056E010",  # sound init (Stereo fix)
     "sub_00407480",  # analog stick words (proportional sticks)
     "sub_0042CCD0",  # boot state (Skip Intro)
+    "sub_00565CB0",  # fade start (fractional steps at high FPS)
+    "sub_00565CD0",  # fade update
     "sub_00413090",  # FMV player: run (sh4_movie.cpp)
     "sub_004130A0",  # FMV player: stop
     "sub_00413110",  # FMV player: ended

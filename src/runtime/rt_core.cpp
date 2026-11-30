@@ -714,7 +714,7 @@ static void read_ini(void) {
         if (sscanf(line, " skip_intro = %u", &a) == 1) g_sh3_config.sh4_skip_intro = (a != 0);
         if (sscanf(line, " sh4_language = %u", &a) == 1 && ((a >= 1u && a <= 5u) || a == 9u)) g_sh3_config.sh4_language = static_cast<int>(a);
         if (sscanf(line, " sh4_cfg_rev = %u", &a) == 1) cfg_rev = static_cast<int>(a);
-        if (sscanf(line, " game_fps = %u", &a) == 1) g_sh3_config.game_fps = (a >= 120u) ? 120 : (a >= 60u) ? 60 : 30;   // 144/240 disabled (black 3D)
+        if (sscanf(line, " game_fps = %u", &a) == 1) g_sh3_config.game_fps = (a == 60u || a == 120u || a == 144u || a == 240u) ? static_cast<int>(a) : 30;
         if (sscanf(line, " widescreen_fix = %u", &a) == 1) g_sh3_config.widescreen_fix = (a != 0);
         if (sscanf(line, " modern_ui_widescreen = %u", &a) == 1) g_sh3_config.modern_ui_widescreen = (a != 0);
         if (sscanf(line, " stretch_fill = %u", &a) == 1) g_sh3_config.widescreen_override = (a != 0);

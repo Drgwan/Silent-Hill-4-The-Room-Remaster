@@ -121,13 +121,13 @@ static uint32_t sh4_wanted_fps(void) {
     }
     if (env >= 30 && env <= 240) return static_cast<uint32_t>(env);   // dev: any rate
     const int gf = g_sh3_config.game_fps;
-    uint32_t want = (gf == 60 || gf == 120)
+    uint32_t want = (gf == 60 || gf == 120 || gf == 144 || gf == 240)
                         ? static_cast<uint32_t>(g_sh3_config.game_fps) : 30u;
     // SH4 advances a fixed step per frame: with VSync the game can only run as fast as the display,
     // so never ask for more frames than the monitor shows (the game would slow down instead).
     if (g_sh3_config.vsync && want > 30u) {
         uint32_t hz = sh4_display_hz();
-        if (hz >= 50u && want > hz + 1u) want = (hz >= 120u) ? 120u : 60u;
+        if (hz >= 50u && want > hz + 1u) want = (hz >= 240u) ? 240u : (hz >= 144u) ? 144u : (hz >= 120u) ? 120u : 60u;
     }
     return want;
 }
@@ -268,6 +268,31 @@ extern "C" void sub_00429DF0(void) {   // camera -> projection 0x00F8D510 / GPU 
         }
     }
     sub_00429DF0_gen();
+}
+// ---- Screen fades at high frame rates ------------------------------------------------------------
+// 0x00565CB0(target, step) starts a fade; 0x00565CD0 moves the fade value 0x0137F98C toward the target
+// 0x0137F990 by step 0x0137F988 every frame. 63 callers pass step = 0x80 / frame rate (a one-second fade),
+// which integer-divides to 0 above 128 FPS - the fade never finishes and the world stays black behind
+// the text. Such steps are replaced by the exact 128 / rate, applied through a fractional accumulator.
+static double s_fade_frac = 0.0, s_fade_acc = 0.0;
+extern "C" void sub_00565CB0_gen(void);
+extern "C" void sub_00565CB0(void) {
+    uint32_t step = MEM32(g_esp + 8u);
+    uint32_t rate = MEM32(0x005D5248u);
+    s_fade_acc = 0.0;
+    s_fade_frac = (rate > 30u && step == 0x80u / rate) ? 128.0 / static_cast<double>(rate) : 0.0;
+    sub_00565CB0_gen();
+}
+extern "C" void sub_00565CD0_gen(void);
+extern "C" void sub_00565CD0(void) {
+    if (s_fade_frac <= 0.0) { sub_00565CD0_gen(); return; }
+    s_fade_acc += s_fade_frac;
+    uint32_t whole = static_cast<uint32_t>(s_fade_acc);
+    s_fade_acc -= whole;
+    uint32_t saved = MEM32(0x0137F988u);
+    MEM32(0x0137F988u) = whole;
+    sub_00565CD0_gen();
+    MEM32(0x0137F988u) = saved;
 }
 // ---- PC port fixes ---------------------------------------------------------------------------
 // Cutscene borders: 0x004F4870 draws the black bar sprites when 0x01079C24 / 0x01079B8C are set.

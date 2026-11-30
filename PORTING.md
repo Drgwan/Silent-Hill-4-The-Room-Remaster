@@ -39,14 +39,16 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   ready texture `0x00413170` (-1 paces the loop like the original renderer), texture bits `0x004131C0`, release
   `0x00413B10`. Video: pl_mpeg; audio: minimp3 (pl_mpeg only decodes Layer II) through an SDL3 stream.
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
-- **Game frame rate 30 / 60 / 120 (Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its rate
-  from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the main
-  loop with QPC period `0x00610DDC` = freq (`0x013DC398`) / rate; both are set in the end-of-frame wrapper
+- **Game frame rate 30 / 60 / 120 / 144 / 240 (Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its
+  rate from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the
+  main loop with QPC period `0x00610DDC` = freq (`0x013DC398`) / rate; both are set in the end-of-frame wrapper
   `0x0055ABF0`. Most systems (walking, cutscenes, fades) already scale with the rate; the 30-only per-frame steps
   (turning, controller, boot splash) are scaled via `sh4_frame_step_scale` (apply_hooks FRAME_STEP_PATCHES).
-  Movement/turning/story timing match 30 at every rate. **144 and 240 are disabled:** above 120 the 3D world
-  renders black (text/HUD still draw; seen in the opening and Room 302 at 144 and 240, fine at 120). Saved
-  values above 120 load as 120. With VSync the rate is capped to the monitor refresh.
+  **Fades:** 63 callers of the fade start `0x00565CB0(target, step)` pass step = `0x80 / rate`, which is 0 above
+  128 FPS, so the fade update `0x00565CD0` (value `0x0137F98C` -> target `0x0137F990` by step `0x0137F988`) never
+  finished and the world stayed black behind the text. The wrappers apply the exact `128 / rate` through a
+  fractional accumulator. Verified at 144 and 240: opening text over the room, Room 302 gameplay visible;
+  movement/turning/story timing match 30. With VSync the rate is capped to the monitor refresh.
   Not yet verified: enemies, combat (weapon charge), bosses, hauntings.
 - **DLSS / DLAA size check.** NGX only accepts DLAA when render size == output size (DLSS: render <= output);
   otherwise it reports success but writes nothing (black screen). The upscaler now skips DLSS/DLAA in those
