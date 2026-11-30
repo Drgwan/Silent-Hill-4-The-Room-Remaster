@@ -1407,7 +1407,7 @@ static void step_opt_row(OptId id, int delta) {
         if (n > 0) {
             int next = (cur + delta + n) % n;
             sh4_res_preset_request(next);
-            play_opt_sfx(5u);
+            sh3_save_config();
         }
         break;
     }

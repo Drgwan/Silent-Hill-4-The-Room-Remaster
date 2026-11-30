@@ -102,7 +102,10 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
     present time on the backbuffer + depth + motion vectors (`dx_upscaler_on_scene_composite_out`), output at the
     displayed viewport size. `0x012E7C40` is a post-effect copy, not the scene.
   - Resolution: game presets (640x480 … 3840x2160) — requested index `0x00610DD4`, applied `0x00610DD8`, size
-    `0x005D524C/50`; the per-frame loop resets the device when they differ. The HD menu's Resolution row drives it.
+    `0x005D524C/50`; the per-frame loop `0x004148E0` resets the device when they differ (verified: Reset to
+    2560x1440, game renders natively and is presented to the window). SH4 also keeps the preset in its option
+    byte `0x01091AF0` (applied by `0x005242A0` from `0x00524320`), so the HD row writes both and the ini
+    (`sh4_res_preset`) wins when SH4 reloads its settings. First run picks the largest preset that fits the desktop.
   - Dev logging: `SH4_LOG_STATE=1`, `SH4_LOG_STATS=N`, `SH4_LOG_XF=N` (D3D calls during frame N).
   - Not yet: MSAA, ray tracing (shaders assume standard depth), HUD-less input for DLSS (HUD is in the same buffer).
 

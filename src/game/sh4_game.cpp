@@ -174,10 +174,13 @@ extern "C" void sub_00524320(void) {   // SH4: apply options
         if (bgm <= 10) cb = bgm;
         if (se <= 10) cs = se;
         g_sh3_config.sh3_subtitles = MEM8(kSh4OptSubtitles) ? 1 : 0;
+        if (MEM8(0x01091AF0u) <= 5u) g_sh3_config.sh4_res_preset = MEM8(0x01091AF0u);
     } else {           // settings (re)loaded from the save file: the remaster's value wins
         if (cb >= 0 && cb <= 10) MEM8(kSh4OptBgm) = static_cast<uint8_t>(cb);
         if (cs >= 0 && cs <= 10) MEM8(kSh4OptSe) = static_cast<uint8_t>(cs);
         if (g_sh3_config.sh3_subtitles >= 0) MEM8(kSh4OptSubtitles) = g_sh3_config.sh3_subtitles ? 1u : 0u;
+        if (g_sh3_config.sh4_res_preset >= 0 && g_sh3_config.sh4_res_preset <= 5)
+            MEM8(0x01091AF0u) = static_cast<uint8_t>(g_sh3_config.sh4_res_preset);
     }
     s_known_bgm = MEM8(kSh4OptBgm);
     s_known_se = MEM8(kSh4OptSe);
@@ -622,9 +625,12 @@ static const uint32_t kSh4ResPresets[6][2] = {
 int sh4_res_preset_count(void) { return 6; }
 int sh4_res_preset_requested(void) { return static_cast<int>(MEM32(kSh4ResReq) % 6u); }
 int sh4_res_preset_applied(void) { return static_cast<int>(MEM32(kSh4ResCur)); }
+static constexpr uint32_t kSh4OptResolution = 0x01091AF0u;   // SH4 option byte (applied via 0x005242A0)
 void sh4_res_preset_request(int idx) {
     if (idx < 0 || idx > 5) return;
     MEM32(kSh4ResReq) = static_cast<uint32_t>(idx);
+    MEM8(kSh4OptResolution) = static_cast<uint8_t>(idx);
+    g_sh3_config.sh4_res_preset = idx;
     rt_log("SH4: resolution preset %d (%ux%u) requested", idx, kSh4ResPresets[idx][0], kSh4ResPresets[idx][1]);
 }
 void sh4_res_preset_size(int idx, uint32_t *w, uint32_t *h) {
@@ -651,7 +657,22 @@ void game_init(void) {
             MEM32(kSh4RenderH) = h;
         }
     }
-    rt_log("game_init (SH4): game render size %ux%u", MEM32(kSh4RenderW), MEM32(kSh4RenderH));
+    if (g_sh3_config.sh4_res_preset < 0) {
+        // First run: the largest preset that fits the display (native up to 4K).
+        int best = 1;
+        DEVMODEW dm = {};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm)) {
+            rt_log("SH4: desktop %lux%lu", dm.dmPelsWidth, dm.dmPelsHeight);
+            for (int i = 0; i < 6; i++)
+                if (kSh4ResPresets[i][0] <= dm.dmPelsWidth && kSh4ResPresets[i][1] <= dm.dmPelsHeight &&
+                    kSh4ResPresets[i][1] >= kSh4ResPresets[best][1]) best = i;
+        }
+        g_sh3_config.sh4_res_preset = best;
+    }
+    if (!getenv("SH4_RENDER_RES")) MEM32(kSh4ResReq) = static_cast<uint32_t>(g_sh3_config.sh4_res_preset);   // applied by the frame loop
+    rt_log("game_init (SH4): game render size %ux%u, resolution preset %d", MEM32(kSh4RenderW), MEM32(kSh4RenderH),
+           g_sh3_config.sh4_res_preset);
     rt_log("game_init (SH4): display=%ux%u render=%ux%u screen_mode=%d vsync=%d fps_cap=%d",
            g_sh3_config.default_game_w, g_sh3_config.default_game_h,
            g_sh3_config.render_res_w, g_sh3_config.render_res_h,
