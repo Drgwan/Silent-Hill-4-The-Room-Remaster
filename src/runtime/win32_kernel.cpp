@@ -632,10 +632,17 @@ SH3_WINAPI(mm_timeKillEvent, "timeKillEvent", 1) {
     return 97u;
 }
 
+extern "C" bool sh4_redirect_data_path(const char *host, char *out, size_t cap);   // game layer (languages)
+
 static uint32_t open_guest_file(const char *guest, uint32_t access, uint32_t disposition) {
     char path[512];
     rt_path(guest, path, sizeof(path));
     bool write = (access & 0x40000000u) != 0;
+    if (!write) {
+        char alt[512];
+        if (sh4_redirect_data_path(path, alt, sizeof(alt))) memcpy(path, alt, strlen(alt) + 1);
+    }
+    if (getenv("SH4_LOG_FILES")) rt_log("open %s (%s)", path, write ? "w" : "r");
     struct _stat64 st{};
     bool exists = (_stat64(path, &st) == 0);
 

@@ -61,6 +61,9 @@ int sh4_audio_volume(int which);              // 0 BGM, 1 SE: SH4 volume 0..10 (
 void sh4_audio_set_volume(int which, int v);
 bool sh4_subtitles_on(void);
 int sh4_language_index(void);
+int sh4_current_language(void);
+void sh4_set_language(int v);
+bool sh4_arabic_installed(void);
 void sh4_set_subtitles(bool on);
 
 const char *modern_dik_display_name(uint8_t dik);   // input_names.cpp
@@ -1000,7 +1003,9 @@ static void build_opt_rows_for_tab(int tab) {
     case OPT_TAB_GENERAL:
         push(OPT_SKIP_INTRO,     OPT_KIND_ENUM, "Skip Intro",           "On: the game starts at the title menu, skipping the logos and the boot screens.");
         push(OPT_SUBTITLES,     OPT_KIND_ENUM, "Subtitles",            "Silent Hill 4's subtitles for dialogue and cutscenes (same as Subtitles in the original options).");
-        push(OPT_LANGUAGE,      OPT_KIND_ENUM, "Language",             "Selects the in-game text and subtitle language.");
+        push(OPT_LANGUAGE,      OPT_KIND_ENUM, "Language",             sh4_arabic_installed()
+            ? "Text and subtitle language. Restart the game afterwards so every text (items, memos, menus) switches. Arabic: community translation by the Al-Hulm Al-Mutajaddid team (etrdream.com)."
+            : "Text and subtitle language. Restart the game afterwards so every text (items, memos, menus) switches. Arabic appears once installed with scripts\\install_arabic.ps1 (see README).");
         if (sh4_options_from_title()) {
             push(OPT_SH4_GAME_OPTIONS, OPT_KIND_SUBMENU, "Original Game Options",
                  "Opens Silent Hill 4's own options screen (brightness, volume, subtitles, controls).");
@@ -1064,8 +1069,6 @@ static const char *sh4_locked_reason(OptId id) {
     case OPT_EDIT_KEYBINDS:
         if (!g_sh3_config.sh4_modern_mkb) return "Turn on Modern Controls to rebind (Classic uses Silent Hill 4's own layout).";
         return nullptr;
-    case OPT_LANGUAGE:
-        return "Change it in Original Game Options (Option 3): Silent Hill 4 has to reload its text for a new language.";
     default:
         return nullptr;
     }
@@ -1077,7 +1080,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%s", "Auto-Aim");
         return;
     }
-    if (sh4_locked_reason(id) && id != OPT_LANGUAGE) {
+    if (sh4_locked_reason(id)) {
         snprintf(buf, cap, "%s", "Coming Soon");
         return;
     }
@@ -1273,9 +1276,10 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
 
     case OPT_SUBTITLES:      snprintf(buf, cap, "%s", sh4_subtitles_on() ? "On" : "Off"); break;
     case OPT_LANGUAGE: {
-        static const char *kLang[8] = {"Japanese", "English", "French", "German", "Italian", "Spanish", "Korean", "Chinese"};
-        int v = std::clamp(sh4_language_index(), 0, 7);   // SH4 0x01091AE1 (read-only here)
-        snprintf(buf, cap, "%s", kLang[v]);
+        static const char *kLang[6] = {"English", "English", "French", "German", "Italian", "Spanish"};
+        int v = sh4_current_language();
+        if (v == 9) snprintf(buf, cap, "%s", "Arabic");
+        else snprintf(buf, cap, "%s", kLang[std::clamp(v, 1, 5)]);
         break;
     }
     case OPT_BLOOD_COLOR: {
@@ -1347,9 +1351,6 @@ static void set_opt_slider_norm(OptId id, float t, bool play_tick) {
         v = floorf(v * 20.0f + 0.5f) / 20.0f;
         if (fabsf(v - g_sh3_config.dx12_gamma) > 0.001f) {
             g_sh3_config.dx12_gamma = v;
-            MEMF(0x00BCC098u) = v;
-            MEMF(0x00BCC09Cu) = v;
-            MEMF(0x00BCC0A0u) = v;
             apply_sh3_ini_float(0x0068EEA8u, v);
             apply_sh3_ini_float(0x0068EEA0u, v);
             apply_sh3_ini_float(0x0068EE98u, v);
@@ -1725,10 +1726,13 @@ static void step_opt_row(OptId id, int delta) {
         break;
     }
     case OPT_LANGUAGE: {
-        int nv = (static_cast<int>(MEM8(0x070E66B1u)) + delta + 8) % 8;
-        MEM8(0x00BCC1A1u) = static_cast<uint8_t>(nv);
-        g_sh3_config.sh3_language = nv;
-        apply_sh3_u32_setter(0x0060CAD0u, static_cast<uint32_t>(nv));
+        // English, French, German, Italian, Spanish, Arabic (only when the translation is installed)
+        static const int kOrder[6] = {1, 2, 3, 4, 5, 9};
+        int n = sh4_arabic_installed() ? 6 : 5;
+        int cur = sh4_current_language(), pos = 0;
+        for (int k = 0; k < n; k++) if (kOrder[k] == cur) pos = k;
+        pos = (pos + (delta < 0 ? -1 : 1) + n) % n;
+        sh4_set_language(kOrder[pos]);
         play_opt_sfx(5u);
         sh3_save_config();
         break;
@@ -2183,84 +2187,9 @@ void modern_options_on_close_cleanup(void) {
 static bool g_saved_native_opts_applied = false;
 
 static void apply_saved_native_options_once(void) {
-    if (g_saved_native_opts_applied) return;
+    // SH3:DE pushed its saved settings into SH3's memory here. On SH4 every setting is applied through
+    // SH4's own option bytes (sh4_game.cpp, 0x00524320 wrapper), so nothing is written from here.
     g_saved_native_opts_applied = true;
-    bool prev_dirty = g_opt.native_sys_dirty;
-    if (g_sh3_config.sh3_shadows >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_shadows ? 1 : 0);
-        MEM8(0x00BCC1BAu) = nv;
-        apply_sh3_ini_int(0x006942ACu, nv);
-    }
-    if (g_sh3_config.sh3_lens_flare >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_lens_flare ? 1 : 0);
-        MEM8(0x00BCC1B9u) = nv;
-        apply_sh3_ini_int(0x00691250u, nv);
-    }
-    if (g_sh3_config.sh3_noise_effect >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_noise_effect ? 1 : 0);
-        MEM8(0x00BCC1AEu) = nv;
-        apply_sh3_u32_setter(0x0060CCE0u, nv);
-    }
-    // Music / SFX volume are SH4 settings now: applied in sh4_game.cpp (sub_00524320 wrapper).
-    if (g_sh3_config.sh3_sound_output >= 0) {
-        uint8_t nv = (g_sh3_config.sh3_sound_output == 2) ? 2u : 0u;
-        MEM8(0x00BCC1A5u) = nv;
-        apply_sh3_u32_setter(0x0060CBD0u, nv);
-        apply_sh3_u32_setter(0x0046BAA0u, (nv == 2u) ? 1u : 0u);
-    }
-    if (g_sh3_config.sh3_vibration >= 0) {
-        int nv = std::clamp(g_sh3_config.sh3_vibration, 0, 3);
-        MEM8(0x00BCC1A4u) = static_cast<uint8_t>(nv);
-        apply_sh3_u32_setter(0x0060CB10u, static_cast<uint32_t>(nv));
-    }
-    if (g_sh3_config.sh3_language >= 0) {
-        int nv = std::clamp(g_sh3_config.sh3_language, 0, 7);
-        MEM8(0x00BCC1A1u) = static_cast<uint8_t>(nv);
-        apply_sh3_u32_setter(0x0060CAD0u, static_cast<uint32_t>(nv));
-    }
-    if (g_sh3_config.sh3_blood_color >= 0) {
-        int nv = std::clamp(g_sh3_config.sh3_blood_color, 0, 3);
-        MEM8(0x00BCC1AAu) = static_cast<uint8_t>(nv);
-        apply_sh3_u32_setter(0x0060CC20u, static_cast<uint32_t>(nv));
-    } else if (MEM8(0x00BCC1AAu) > 3u) {
-        MEM8(0x00BCC1AAu) = 0u;
-    }
-    if (g_sh3_config.sh3_blood_volume >= 0) {
-        int nv = std::clamp(g_sh3_config.sh3_blood_volume, 0, 2);
-        MEM8(0x00BCC1ABu) = static_cast<uint8_t>(nv);
-        apply_sh3_u32_setter(0x0060CC40u, static_cast<uint32_t>(nv));
-    }
-    if (g_sh3_config.sh3_walk_run >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_walk_run ? 1 : 0);
-        MEM8(0x00BCC1ACu) = nv;
-        apply_sh3_u32_setter(0x0060CC60u, nv);
-    }
-    if (g_sh3_config.sh3_map_zoom >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_map_zoom ? 1 : 0);
-        MEM8(0x00BCC1ADu) = nv;
-        apply_sh3_u32_setter(0x0060CCC0u, nv);
-    }
-    if (g_sh3_config.sh3_low_health >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_low_health ? 1 : 0);
-        MEM8(0x00BCC1B0u) = nv;
-        apply_sh3_u32_setter(0x0060CB90u, nv);
-    }
-    if (g_sh3_config.sh3_display_sharp >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_display_sharp ? 1 : 0);
-        MEM8(0x00BCC1AFu) = nv;
-        apply_sh3_u32_setter(0x0060CF20u, nv);
-        InvGuestGuard guard;
-        guest_call(nv ? 0x00426D30u : 0x00426D50u, 0, nullptr, 0);
-    }
-    if (g_sh3_config.sh3_control_type >= 0) {
-        uint8_t nv = static_cast<uint8_t>(g_sh3_config.sh3_control_type ? 1 : 0);
-        MEM8(0x00BCC1A8u) = nv;
-        apply_sh3_u32_setter(0x0060CC80u, nv);
-    }
-    MEMF(0x00BCC098u) = g_sh3_config.dx12_gamma;
-    MEMF(0x00BCC09Cu) = g_sh3_config.dx12_gamma;
-    MEMF(0x00BCC0A0u) = g_sh3_config.dx12_gamma;
-    g_opt.native_sys_dirty = prev_dirty;
 }
 
 uint32_t modern_options_menu_tick(void) {
@@ -2273,9 +2202,6 @@ uint32_t modern_options_menu_tick(void) {
 
 
     if (fresh_open) {
-        if (MEM8(0x00BCC1AAu) > 3u) {
-            MEM8(0x00BCC1AAu) = 0u;
-        }
         g_opt.active = true;
         g_opt.closing = false;
         g_opt.open_ms = now_ms;

@@ -64,7 +64,18 @@
 * **UI Modes:** switch between a **Modern UI** and the **Classic Original UI** anytime.
 * **Controllers:** plug-and-play Xbox, PlayStation and KB/M with live button prompts (fixes the dead triggers / right stick of the original PC port).
 * **PC Port Fixes:** restored hauntings, proper widescreen menus, 30 FPS+ cutscenes, crash fixes.
+* **Languages:** English, French, German, Italian and Spanish from Options, plus **Arabic** (community translation, see below) — loaded from its own folder, so the game's files stay untouched.
 * **Config File:** settings save automatically to an `.ini` inside your game folder.
+
+### Arabic / العربية
+
+The Arabic translation is the work of the **الحلم المتجدد (Al-Hulm Al-Mutajaddid)** team — [etrdream.com/game/silent-hill-4](https://etrdream.com/game/silent-hill-4/) (also on [Nexus Mods](https://www.nexusmods.com/silenthill4theroom/mods/24)). It is not included in this repository; all rights belong to the team. To use it with the remaster:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_arabic.ps1 -GameDir "C:\Path\To\Silent Hill 4"
+```
+
+The script downloads the team's official archive and copies only its `data` files to `Silent Hill 4\languages\arabic\data\` (their patched exe is not needed). Then pick **Options → General → Language → Arabic** and restart the game.
 
 ## Progress
 
@@ -109,6 +120,7 @@ Detailed technical roadmap: [PORTING.md](PORTING.md).
 
 * This project is a fork of **[Silent Hill 3: Definitive Edition](https://github.com/kuriimusoftcake/Silent-Hill-3-Definitive-Edition)** by **heather.masonn** (`detachedstar` / `nyeowie`). Its game-agnostic engine — the D3D8 → D3D12 renderer, upscaler integration, SDL3 input/audio layers, Win32 runtime and installer — is the foundation of this project. Huge thanks.
 * Static recompilation by **xboxrecomp** (MIT, sp00nz).
+* Arabic translation: the **الحلم المتجدد (Al-Hulm Al-Mutajaddid)** team — technical work **AdamSaeed**; translation, proofreading and testing **AdamSaeed** and **منصور (Mansour)** ([etrdream.com](https://etrdream.com/game/silent-hill-4/)). Used with the remaster as an optional download; all rights reserved by the team.
 * PC-port bug research: **[ThirteenAG's Silent Hill 4 FusionFix](https://github.com/ThirteenAG/WidescreenFixesPack)** (GPL-3.0) documented the hardware-class, Stereo and cutscene-border issues; the fixes here are reimplemented for the recompiled game.
 * Third-party libraries: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 * Logo lettering: **[Cinzel](https://github.com/NDISCOVER/Cinzel)** Black (SIL OFL 1.1), the closest free match to the original logo's Lucian Bold, with an eroded print texture ([`assets/src/sh4_logo.py`](assets/src/sh4_logo.py)).

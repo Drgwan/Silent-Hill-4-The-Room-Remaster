@@ -56,6 +56,18 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   `rt_trace_cs.hlsl`, `0.01` per unit in `rt_composite_cs.hlsl`: SH4 is ~100 units/m, SH3 ~1000). Verified with
   `dx12_rt_debug=2` (AO view shows the room geometry correctly) and A/B frames. Flashlight Shadows stays locked
   (no flashlight in SH4). Dev: `SH4_LOG_RT=1` logs why a frame skipped RT and per-pass triangle counts.
+- **Languages (Options -> Language, ini `sh4_language`).** SH4's text language is option byte `0x01091AE1`
+  (1 English, 2 French, 3 German, 4 Italian, 5 Spanish; the config loader `0x00524630` resets other values to 1).
+  `data\message_*_<b|f|g|i|s>.bin` are picked by it; `message_common_eu`, `item_msg`, `memo_msg` load at boot,
+  area files on area load, so a change needs a restart for all text. Applied in the `0x00524320` wrapper (the
+  remaster's value wins when a save loads; a change in SH4's own screen is adopted). Verified FR/DE/IT/ES intro.
+  **Arabic** (`sh4_language=9`) = English + the Al-Hulm Al-Mutajaddid translation files: `open_guest_file`
+  asks `sh4_redirect_data_path`, which serves any `data\X` that exists under `languages\arabic\data\X`
+  (13 files: the `_b` messages, `message_common_eu`, `fontdata_kr`). Their patched exe only carries unrelated
+  gameplay tweaks (mouse invert, default gamma), so it is not needed. Verified: intro text in Arabic, joined
+  letters, right-to-left. `scripts/install_arabic.ps1` downloads their official archive into that folder.
+  Removed SH3:DE leftovers that wrote SH3 addresses into SH4 memory (`0x00BCC098..A0` gamma,
+  `0x00BCC1AA`, the boot-time SH3 option push).
 - **HD boot warning.** Boot splash `0x00518E30` (wrapped): slide `0x0108FA90` (0 Konami, 1 KCET, 2 warning), sub-states
   1 fade-in / 2 hold / 3 fade-out, fade `0x0108F990` (0..128). Slide 2 is drawn as `assets/warning_bg.png` + the
   warning text (SH3:DE disclaimer style) under SH4's own fade; skipping still works natively.

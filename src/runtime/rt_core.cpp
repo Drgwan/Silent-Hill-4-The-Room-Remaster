@@ -569,6 +569,7 @@ void sh3_save_config(void) {
     if (g_sh3_config.sh4_res_preset >= 0) fprintf(f, "sh4_res_preset=%d\n", g_sh3_config.sh4_res_preset);
     fprintf(f, "cutscene_borders=%d\n", g_sh3_config.sh4_cinema_bars ? 1 : 0);
     fprintf(f, "skip_intro=%d\n", g_sh3_config.sh4_skip_intro ? 1 : 0);
+    if (g_sh3_config.sh4_language >= 0) fprintf(f, "sh4_language=%d\n", g_sh3_config.sh4_language);
     fprintf(f, "sh4_cfg_rev=2\n");
     fprintf(f, "widescreen_fix=%d\n", g_sh3_config.widescreen_fix ? 1 : 0);
     fprintf(f, "modern_ui_widescreen=%d\n", g_sh3_config.modern_ui_widescreen ? 1 : 0);
@@ -644,7 +645,6 @@ void sh3_save_config(void) {
     if (g_sh3_config.sh3_sound_output >= 0)  fprintf(f, "sound_output=%d\n", g_sh3_config.sh3_sound_output);
     if (g_sh3_config.sh3_vibration >= 0)     fprintf(f, "vibration=%d\n", g_sh3_config.sh3_vibration);
     if (g_sh3_config.sh3_subtitles >= 0)     fprintf(f, "subtitles=%d\n", g_sh3_config.sh3_subtitles);
-    if (g_sh3_config.sh3_language >= 0)      fprintf(f, "language=%d\n", g_sh3_config.sh3_language);
     if (g_sh3_config.sh3_blood_color >= 0)   fprintf(f, "blood_color=%d\n", g_sh3_config.sh3_blood_color);
     if (g_sh3_config.sh3_blood_volume >= 0)  fprintf(f, "blood_volume=%d\n", g_sh3_config.sh3_blood_volume);
     if (g_sh3_config.sh3_walk_run >= 0)      fprintf(f, "walk_run=%d\n", g_sh3_config.sh3_walk_run);
@@ -712,6 +712,7 @@ static void read_ini(void) {
         if (sscanf(line, " sh4_res_preset = %u", &a) == 1 && a <= 5u) g_sh3_config.sh4_res_preset = static_cast<int>(a);
         if (sscanf(line, " cutscene_borders = %u", &a) == 1) g_sh3_config.sh4_cinema_bars = (a != 0);
         if (sscanf(line, " skip_intro = %u", &a) == 1) g_sh3_config.sh4_skip_intro = (a != 0);
+        if (sscanf(line, " sh4_language = %u", &a) == 1 && ((a >= 1u && a <= 5u) || a == 9u)) g_sh3_config.sh4_language = static_cast<int>(a);
         if (sscanf(line, " sh4_cfg_rev = %u", &a) == 1) cfg_rev = static_cast<int>(a);
         if (sscanf(line, " game_fps = %u", &a) == 1) g_sh3_config.game_fps = (a == 60u || a == 120u || a == 144u || a == 240u) ? static_cast<int>(a) : 30;
         if (sscanf(line, " widescreen_fix = %u", &a) == 1) g_sh3_config.widescreen_fix = (a != 0);
@@ -791,7 +792,6 @@ static void read_ini(void) {
         if (sscanf(line, " sound_output = %u", &a) == 1 && (a == 0u || a == 2u)) g_sh3_config.sh3_sound_output = static_cast<int>(a);
         if (sscanf(line, " vibration = %u", &a) == 1 && a <= 3u) g_sh3_config.sh3_vibration = static_cast<int>(a);
         if (sscanf(line, " subtitles = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_subtitles = static_cast<int>(a);
-        if (sscanf(line, " language = %u", &a) == 1 && a <= 7u) g_sh3_config.sh3_language = static_cast<int>(a);
         if (sscanf(line, " blood_color = %u", &a) == 1 && a <= 3u) g_sh3_config.sh3_blood_color = static_cast<int>(a);
         if (sscanf(line, " blood_volume = %u", &a) == 1 && a <= 2u) g_sh3_config.sh3_blood_volume = static_cast<int>(a);
         if (sscanf(line, " walk_run = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_walk_run = static_cast<int>(a);

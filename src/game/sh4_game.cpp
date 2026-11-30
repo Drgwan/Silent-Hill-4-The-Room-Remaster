@@ -176,6 +176,63 @@ void sh4_audio_set_volume(int which, int v) {
 }
 static constexpr uint32_t kSh4OptSubtitles = 0x01091AE2u;   // read live through 0x00525480
 int sh4_language_index(void) { return MEM8(0x01091AE1u); }   // 0 Japanese, 1 English, 2 French, 3 German, 4 Italian, 5 Spanish
+
+// ---- Languages --------------------------------------------------------------------------------------
+// SH4 keeps its text language in option byte 0x01091AE1 (valid 1..5; the config loader 0x00524630 resets
+// anything else to English) and loads data\message_*_<b|f|g|i|s>.bin by it. Arabic is the community
+// translation by the "Al-Hulm Al-Mutajaddid" team (etrdream.com): it replaces the English files and the
+// font page fontdata_kr.bin. The remaster never overwrites game files: with Arabic selected, any data file
+// that exists under languages\arabic\data\ is opened from there instead.
+static constexpr uint32_t kSh4OptLanguage = 0x01091AE1u;
+static int s_arabic_installed = -1;
+bool sh4_arabic_installed(void) {
+    if (s_arabic_installed < 0) {
+        char p[512];
+        rt_path("languages\\arabic\\data\\message_common_eu.bin", p, sizeof(p));
+        DWORD a = GetFileAttributesA(p);
+        s_arabic_installed = (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+        rt_log("SH4: Arabic translation %s (%s)", s_arabic_installed ? "found" : "not installed", p);
+    }
+    return s_arabic_installed == 1;
+}
+static bool sh4_arabic_active(void) { return g_sh3_config.sh4_language == 9 && sh4_arabic_installed(); }
+// 1..5 = SH4 language, 9 = Arabic
+int sh4_current_language(void) {
+    int b = MEM8(kSh4OptLanguage);
+    if (b == 1 && sh4_arabic_active()) return 9;
+    return (b >= 1 && b <= 5) ? b : 1;
+}
+void sh4_set_language(int v) {
+    if (v == 9 && !sh4_arabic_installed()) v = 1;
+    if (!((v >= 1 && v <= 5) || v == 9)) v = 1;
+    g_sh3_config.sh4_language = v;
+    MEM8(kSh4OptLanguage) = static_cast<uint8_t>(v == 9 ? 1 : v);
+    rt_log("SH4: language -> %d", v);
+}
+// Called by the file layer (open_guest_file) with the resolved host path of every file the game opens.
+extern "C" bool sh4_redirect_data_path(const char *host, char *out, size_t cap) {
+    if (!host || g_sh3_config.sh4_language != 9) return false;
+    const char *p = host;
+    const char *data = nullptr;
+    if (_strnicmp(p, "data", 4) == 0 && (p[4] == '\\' || p[4] == '/')) data = p + 5;   // relative "data\..."
+    for (const char *s = p; *s; s++) {   // or the last "\data\" component of an absolute path
+        if ((s[0] == '\\' || s[0] == '/') && _strnicmp(s + 1, "data", 4) == 0 && (s[5] == '\\' || s[5] == '/')) data = s + 6;
+    }
+    if (!data || !*data) return false;
+    if (!sh4_arabic_installed()) return false;
+    char alt[512];
+    rt_path("languages\\arabic\\data\\", alt, sizeof(alt));
+    size_t n = strlen(alt);
+    if (n + strlen(data) + 1 > sizeof(alt)) return false;
+    memcpy(alt + n, data, strlen(data) + 1);
+    DWORD a = GetFileAttributesA(alt);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    if (strlen(alt) + 1 > cap) return false;
+    memcpy(out, alt, strlen(alt) + 1);
+    static int logged = 0;
+    if (logged < 40) { logged++; rt_log("SH4: Arabic file %s", data); }
+    return true;
+}
 bool sh4_subtitles_on(void) { return MEM8(kSh4OptSubtitles) != 0u; }
 void sh4_set_subtitles(bool on) {
     MEM8(kSh4OptSubtitles) = on ? 1u : 0u;
@@ -274,12 +331,17 @@ extern "C" void sub_00524320(void) {   // SH4: apply options
         if (se <= 10) cs = se;
         g_sh3_config.sh3_subtitles = MEM8(kSh4OptSubtitles) ? 1 : 0;
         if (MEM8(0x01091AF0u) <= 5u) g_sh3_config.sh4_res_preset = MEM8(0x01091AF0u);
+        int lb = MEM8(kSh4OptLanguage);   // a language picked in SH4's own screen (Arabic stays on English)
+        if (lb >= 1 && lb <= 5 && !(lb == 1 && g_sh3_config.sh4_language == 9)) g_sh3_config.sh4_language = lb;
     } else {           // settings (re)loaded from the save file: the remaster's value wins
         if (cb >= 0 && cb <= 10) MEM8(kSh4OptBgm) = static_cast<uint8_t>(cb);
         if (cs >= 0 && cs <= 10) MEM8(kSh4OptSe) = static_cast<uint8_t>(cs);
         if (g_sh3_config.sh3_subtitles >= 0) MEM8(kSh4OptSubtitles) = g_sh3_config.sh3_subtitles ? 1u : 0u;
         if (g_sh3_config.sh4_res_preset >= 0 && g_sh3_config.sh4_res_preset <= 5)
             MEM8(0x01091AF0u) = static_cast<uint8_t>(g_sh3_config.sh4_res_preset);
+        int l = g_sh3_config.sh4_language;
+        if (l >= 1 && l <= 5) MEM8(kSh4OptLanguage) = static_cast<uint8_t>(l);
+        else if (l == 9) MEM8(kSh4OptLanguage) = 1u;
     }
     s_known_bgm = MEM8(kSh4OptBgm);
     s_known_se = MEM8(kSh4OptSe);

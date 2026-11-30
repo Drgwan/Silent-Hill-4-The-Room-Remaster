@@ -167,7 +167,9 @@ struct Sh3Config {
     int fps_cap = FPS_CAP_60;
     int sh4_res_preset = -1;
     bool sh4_cinema_bars = true;
-    bool sh4_skip_intro = false;  // SH4: boot straight to the title menu  // SH4: cutscene black borders (original framing)      // SH4: resolution preset 0..5 (-1 = pick from the display)
+    bool sh4_skip_intro = false;  // SH4: boot straight to the title menu
+    int  sh4_language = -1;       // SH4 text language: 1 English, 2 French, 3 German, 4 Italian, 5 Spanish,
+                                  // 9 Arabic (English + files from languages\arabic\data); -1 = keep the game's  // SH4: cutscene black borders (original framing)      // SH4: resolution preset 0..5 (-1 = pick from the display)
     bool sh4_modern_mkb = true;   // SH4: modern mouse & keyboard (mouse look, A/D strafe)
     int game_fps = 30;          // SH4 game logic rate: 30 (original), 60 / 120 / 144
 
