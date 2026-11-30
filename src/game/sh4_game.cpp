@@ -191,6 +191,25 @@ extern "C" void sub_00429DF0(void) {   // camera -> projection 0x00F8D510 / GPU 
     }
     sub_00429DF0_gen();
 }
+// ---- PC port fixes ---------------------------------------------------------------------------
+// Cutscene borders: 0x004F4870 draws the black bar sprites when 0x01079C24 / 0x01079B8C are set.
+extern "C" void sub_004F4870_gen(void);
+extern "C" void sub_004F4870(void) {
+    if (g_sh3_config.sh4_cinema_bars) { sub_004F4870_gen(); return; }
+    uint32_t a = MEM32(0x01079C24u), b = MEM32(0x01079B8Cu);
+    MEM32(0x01079C24u) = 0u;
+    MEM32(0x01079B8Cu) = 0u;
+    sub_004F4870_gen();
+    MEM32(0x01079C24u) = a;
+    MEM32(0x01079B8Cu) = b;
+}
+// Stereo: the sound init 0x0056E010 seeds the "applied output mode" cache 0x013D6658 with 1, so
+// 0x0056C420(mode) skipped applying a saved Stereo setting and sounds played without panning.
+extern "C" void sub_0056E010_gen(void);
+extern "C" void sub_0056E010(void) {
+    sub_0056E010_gen();
+    MEM32(0x013D6658u) = 0xFFFFFFFFu;   // nothing applied yet: the saved mode goes through
+}
 extern "C" void sub_00526BE0_gen(void);
 extern "C" void sub_00526BE0(void) {   // SH4's own options screen tick
     s_sh4_opt_menu_frame = rt_frame;
@@ -689,6 +708,12 @@ bool game_override_backbuffer_size(uint32_t *w, uint32_t *h) {
 }
 
 void game_init(void) {
+    // Hardware check: this build skips CheckSpec, leaving CPU class 0x00ED4F40 and video memory
+    // 0x00ED4F58 at 0 = the weakest PC (default Realtime Shadow off, reduced engine paths, short
+    // resolution list). Report what the top class of 2004 hardware would (as SH4 FusionFix does).
+    MEM32(0x00ED4F40u) = 4u;
+    MEM32(0x00ED4F58u) = 0x10000000u;
+    MEM32(0x00ED4F5Cu) = 0u;
     if (const char *r = getenv("SH4_RENDER_RES")) {   // dev: SH4_RENDER_RES=2048x1536
         unsigned w = 0, h = 0;
         if (sscanf(r, "%ux%u", &w, &h) == 2 && w >= 320 && h >= 240 && w <= 8192 && h <= 8192) {

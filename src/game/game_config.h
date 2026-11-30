@@ -165,7 +165,8 @@ struct Sh3Config {
 
     int screen_mode = SCREEN_BORDERLESS;
     int fps_cap = FPS_CAP_60;
-    int sh4_res_preset = -1;      // SH4: resolution preset 0..5 (-1 = pick from the display)
+    int sh4_res_preset = -1;
+    bool sh4_cinema_bars = true;  // SH4: cutscene black borders (original framing)      // SH4: resolution preset 0..5 (-1 = pick from the display)
     bool sh4_modern_mkb = true;   // SH4: modern mouse & keyboard (mouse look, A/D strafe)
     int game_fps = 30;          // SH4 game logic rate: 30 (original) or 60 (experimental)
 

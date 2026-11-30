@@ -567,6 +567,7 @@ void sh3_save_config(void) {
     fprintf(f, "game_fps=%d\n", g_sh3_config.game_fps);
     fprintf(f, "modern_mkb=%d\n", g_sh3_config.sh4_modern_mkb ? 1 : 0);
     if (g_sh3_config.sh4_res_preset >= 0) fprintf(f, "sh4_res_preset=%d\n", g_sh3_config.sh4_res_preset);
+    fprintf(f, "cutscene_borders=%d\n", g_sh3_config.sh4_cinema_bars ? 1 : 0);
     fprintf(f, "sh4_cfg_rev=2\n");
     fprintf(f, "widescreen_fix=%d\n", g_sh3_config.widescreen_fix ? 1 : 0);
     fprintf(f, "modern_ui_widescreen=%d\n", g_sh3_config.modern_ui_widescreen ? 1 : 0);
@@ -708,6 +709,7 @@ static void read_ini(void) {
         if (sscanf(line, " fps_cap = %u", &a) == 1 && a <= 4) g_sh3_config.fps_cap = static_cast<int>(a);
         if (sscanf(line, " modern_mkb = %u", &a) == 1) g_sh3_config.sh4_modern_mkb = (a != 0);
         if (sscanf(line, " sh4_res_preset = %u", &a) == 1 && a <= 5u) g_sh3_config.sh4_res_preset = static_cast<int>(a);
+        if (sscanf(line, " cutscene_borders = %u", &a) == 1) g_sh3_config.sh4_cinema_bars = (a != 0);
         if (sscanf(line, " sh4_cfg_rev = %u", &a) == 1) cfg_rev = static_cast<int>(a);
         if (sscanf(line, " game_fps = %u", &a) == 1) g_sh3_config.game_fps = (a == 60u) ? 60 : 30;
         if (sscanf(line, " widescreen_fix = %u", &a) == 1) g_sh3_config.widescreen_fix = (a != 0);

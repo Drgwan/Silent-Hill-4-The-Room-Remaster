@@ -72,6 +72,15 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   slots map to SH4's DirectInput buttons (`input.ini` Pad_* = 0x3n80 -> button n) in `sh4_controls_remap_pad`;
   in first person the left stick strafes (SH4 MoveLeft/Right buttons) and the right stick turns/looks through
   the same path as the mouse; Run is click-to-toggle. Modern Controls = Off restores SH4's original input.
+- **PC port fixes** (research credit: ThirteenAG's SH4 FusionFix):
+  - Hardware class: this GOG build jumps over the CheckSpec code (`0x0041464B`), leaving CPU class `0x00ED4F40`
+    and video memory `0x00ED4F58` at 0 (weakest PC: Realtime Shadow defaulted off in `0x00524470`, reduced
+    paths in `0x00409A30` / `0x00412360`, short resolution list in `0x004025B0`). `game_init` sets 4 / 256 MB.
+  - Stereo: sound init `0x0056E010` seeds the applied-mode cache `0x013D6658` with 1, so `0x0056C420(mode)`
+    never applied a saved Stereo setting; the wrapper resets the cache to -1 after init.
+  - Cutscene Borders option: `0x004F4870` draws the bar sprites when `0x01079C24` / `0x01079B8C` are set; with
+    the option off they are cleared for that call.
+  - Safe mode (crash marker in the registry) is already neutralised by the runtime's registry layer.
 - **SH4 settings in the HD menu.** SH4's options live at `0x01091AD0` (system data of `sh4.sav`, loaded by
   `0x00524470`, applied by `0x00524320`): BGM `0x01091ADD` / SE `0x01091ADE` (0..10, applied with
   `0x0056D3A0` / `0x0056C470`(vol*0.1)), Sound `0x01091ADF`, language `0x01091AE1` (1 = English), subtitles

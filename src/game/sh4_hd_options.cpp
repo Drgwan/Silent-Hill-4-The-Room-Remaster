@@ -589,6 +589,7 @@ enum OptId : int {
     OPT_SFX_VOL,
     OPT_SOUND_OUT,
     OPT_CONTROL_SCHEME,
+    OPT_CINEMA_BARS,
     OPT_MODERN_CONTROLS,
     OPT_BUTTON_PROMPTS,
     OPT_CAM_MODE,
@@ -903,6 +904,7 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
         push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Game Frame Rate",       "30 FPS is the original. 60 FPS (Experimental) runs the game at 60: movement, camera and cutscenes are tested; combat and bosses are not yet.");
+        push(OPT_CINEMA_BARS,    OPT_KIND_ENUM, "Cutscene Borders",      "On: the original black borders in story scenes. Off: scenes fill the screen.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "On: wide resolutions show extra picture at the sides with the original vertical view. Off: Silent Hill 4's PC behaviour (the whole view is zoomed out).");
         push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
         break;
@@ -1224,6 +1226,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%s", kPrompts[bp]);
         break;
     }
+    case OPT_CINEMA_BARS:    snprintf(buf, cap, "%s", g_sh3_config.sh4_cinema_bars ? "On" : "Off"); break;
     case OPT_MODERN_CONTROLS: snprintf(buf, cap, "%s", g_sh3_config.sh4_modern_mkb ? "On" : "Off"); break;
     case OPT_CAM_MODE:       snprintf(buf, cap, "%s", g_sh3_config.camera_mode == CAM_OTS ? "Over-the-Shoulder" : "Original"); break;
     case OPT_MOUSE_SENS: {
@@ -1654,6 +1657,10 @@ static void step_opt_row(OptId id, int delta) {
     case OPT_BUTTON_PROMPTS:
         g_sh3_config.button_prompts = (g_sh3_config.button_prompts + delta + 4) % 4;
         play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_CINEMA_BARS:
+        g_sh3_config.sh4_cinema_bars = !g_sh3_config.sh4_cinema_bars;
         sh3_save_config();
         break;
     case OPT_MODERN_CONTROLS:
