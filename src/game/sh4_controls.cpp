@@ -40,6 +40,7 @@ float s_fp_pitch = 0.0f;                       // pending first-person look pitc
 float s_ots_dyaw = 0.0f, s_ots_dpitch = 0.0f;   // pending OTS camera rotation
 int s_tp_ctrl_frame = -100;                      // last frame a third-person turn step ran
 int s_any_ctrl_frame = -100;                     // last frame any player control step ran (1P or 3P)
+bool s_fp_pitch_by_mouse = false;                // the first-person pitch was moved by our mouse look
 bool s_captured = false;
 bool s_kb_move = false;          // OTS: a WASD key is held
 bool s_pose_held = false;        // weapon readied (RMB / Pose key)
@@ -85,19 +86,27 @@ void sh4_controls_note_ctrl(void) { s_any_ctrl_frame = rt_frame; }
 
 // Frame generation only in real gameplay: the player control step ran within the last few frames, in game,
 // no menu. Cutscenes, FMVs, text boxes, memo/item/map screens stop the control step, and generated frames
-// smear text there. Off immediately; back on after 20 steady gameplay frames.
+// smear text there. Toggling DLSS-G rapidly can hang the GPU (a PC froze while it flipped every few
+// frames as the control step dropped out briefly during interactions), so switches need steady states:
+// on after 1.5 s of continuous gameplay, off after 0.25 s without control, at most one switch per 3 s.
 bool sh4_fg_gameplay_now(void) {
-    static int s_on_since = -1;
-    static int s_last_logged = -1;
-    bool now = MEM32(kStateTop) == 6u && !menus_open() && rt_frame - s_any_ctrl_frame <= 3;
-    if (!now) s_on_since = -1;
-    else if (s_on_since < 0) s_on_since = rt_frame;
-    bool ok = now && rt_frame - s_on_since >= 20;
-    if ((ok ? 1 : 0) != s_last_logged) {
-        rt_log("SH4FG f=%d gameplay=%d (state %u)", rt_frame, ok ? 1 : 0, MEM32(kStateTop));
-        s_last_logged = ok ? 1 : 0;
+    static bool s_ok = false;
+    static Uint64 s_since = 0, s_last_switch = 0;
+    static bool s_prev_now = false;
+    const Uint64 t = SDL_GetTicks();
+    const bool now = MEM32(kStateTop) == 6u && !menus_open() && rt_frame - s_any_ctrl_frame <= 3;
+    if (now != s_prev_now) { s_prev_now = now; s_since = t; }
+    const Uint64 steady = t - s_since;
+    const bool may_switch = t - s_last_switch >= 3000u || s_last_switch == 0u;
+    bool want = s_ok;
+    if (!s_ok && now && steady >= 1500u && may_switch) want = true;
+    if (s_ok && !now && steady >= 250u && may_switch) want = false;
+    if (want != s_ok) {
+        s_ok = want;
+        s_last_switch = t;
+        rt_log("SH4FG f=%d gameplay=%d (state %u)", rt_frame, s_ok ? 1 : 0, MEM32(kStateTop));
     }
-    return ok;
+    return s_ok;
 }
 
 void sh4_controls_note_tp_turn(void) {
@@ -114,6 +123,7 @@ void sh4_controls_note_tp_turn(void) {
         float cur = MEMF(kViewPitch);
         float want = std::clamp(cur + s_fp_pitch, kPitchMin, kPitchMax);
         MEMF(p + 0x80u) += want - cur;
+        if (want != cur) s_fp_pitch_by_mouse = true;
     }
     s_fp_pitch = 0.0f;
 }
@@ -153,13 +163,20 @@ void sh4_controls_frame(void) {
         const bool fp_active = active && sh4_first_person();
         const uint32_t world = MEM32(kWorld);
         // (not when a menu opens: the pause/options screens shouldn't change where you were looking)
-        const bool lost_to_game = s_fp_was_active && !fp_active && MEM32(kStateTop) == 6u && !menus_open();
-        if (lost_to_game || (s_last_world == 1u && world != 1u)) {
+        // Control drops out for a few frames during interactions: only level after 0.4 s without it.
+        static Uint64 s_lost_at = 0;
+        const Uint64 tnow = SDL_GetTicks();
+        if (fp_active || !s_fp_was_active) s_lost_at = 0;
+        else if (s_lost_at == 0) s_lost_at = tnow;
+        const bool lost_to_game = s_fp_was_active && !fp_active && MEM32(kStateTop) == 6u && !menus_open() &&
+                                  s_lost_at != 0 && tnow - s_lost_at >= 400u;
+        if (s_fp_pitch_by_mouse && (lost_to_game || (s_last_world == 1u && world != 1u))) {
+            s_fp_pitch_by_mouse = false;   // only undo our own mouse pitch, never a scripted one
             if (fabsf(MEMF(kViewPitch)) > 1e-4f) rt_log("SH4 view pitch %.3f -> 0 (control ended)", MEMF(kViewPitch));
             MEMF(kViewPitch) = 0.0f;
             if (uint32_t p = MEM32(kPlayerPtr)) MEMF(p + 0x80u) = 0.0f;
         }
-        if (fp_active || lost_to_game || world != 1u) s_fp_was_active = fp_active;
+        if (fp_active || lost_to_game || world != 1u) { s_fp_was_active = fp_active; if (!fp_active) s_lost_at = 0; }
         s_last_world = world;
     }
     if (!active) { s_yaw = s_pitch = s_fp_pitch = s_ots_dyaw = s_ots_dpitch = 0.0f; return; }
@@ -414,6 +431,8 @@ struct Ots {
     float yaw = 0.0f, pitch = 0.08f;
     float game_yaw = 0.0f;
     float dist = 0.0f, shoulder = -1.0f;
+    float game_fov = 0.0f;      // the room's own vertical FOV (restored when the OTS camera turns off)
+    float our_fov = -1.0f;      // the vertical FOV we wrote last frame
     float follow[3] = {};       // smoothed pivot position (lags Henry slightly, smooths stairs/bob)
     float aim = 0.0f;           // 0 = explore framing, 1 = weapon-ready framing (eased)
     float mat[16];
@@ -477,6 +496,9 @@ float cast_seg(const float a[3], const float b[3]) {
     return 1.0f;
 }
 
+}  // namespace
+bool dx_get_scene_projection(float out16[16], float *out_screen_aspect);
+namespace {
 bool ots_wanted(void) {
     return sh4_modern_mkb() && g_sh3_config.camera_mode == CAM_OTS && !sh4_first_person() &&
            MEM32(kPlayerPtr) != 0u && sh4_player_control_active();
@@ -488,8 +510,42 @@ bool sh4_ots_active(void) { return g_ots.active; }
 void sh4_ots_after_camera_publish(void) {
     if (!ots_wanted()) {
         if (g_ots.active) rt_log("SH4OTS off");
+        // Hand the FOV back to the room's camera if nothing else has set it since.
+        if (g_ots.our_fov > 0.0f && MEMF(kCamFov) == g_ots.our_fov && g_ots.game_fov > 0.0f) MEMF(kCamFov) = g_ots.game_fov;
+        g_ots.our_fov = -1.0f;
         g_ots.active = false;
         return;
+    }
+    // FOV: SH4 keeps a full vertical FOV in radians at 0x00FD5B80 (default 30 deg; each fixed camera sets
+    // its own, so without this the shoulder camera zoomed differently in every room). The sliders are
+    // horizontal degrees at the screen's aspect (view +0x48).
+    {
+        const float cur = MEMF(kCamFov);
+        if (cur != g_ots.our_fov && cur > 0.05f && cur < 3.0f) g_ots.game_fov = cur;
+        float aspect = 16.0f / 9.0f;
+        if (uint32_t view = MEM32(0x012E4160u)) {
+            float a = MEMF(view + 0x48u);
+            if (a > 0.5f && a < 5.0f) aspect = a;
+        }
+        const float h_ots = std::clamp(g_sh3_config.fov_ots, 55.0f, 100.0f);
+        const float h_aim = std::clamp(g_sh3_config.fov_aim, 40.0f, 85.0f);
+        const float h = (h_ots + (h_aim - h_ots) * g_ots.aim) * 0.01745329f;
+        // The projection also applies a zoom factor (view +0x44) and the widescreen aspect, so measure
+        // what is really on screen: k = tan(written/2) * P[5] maps the written angle to the shown one.
+        static float s_k = 1.0f;
+        float P[16];
+        float screen_ar = 0.0f;
+        if (g_ots.our_fov > 0.0f && dx_get_scene_projection(P, &screen_ar)) {
+            const float k = tanf(g_ots.our_fov * 0.5f) * fabsf(P[5]);
+            if (k > 0.2f && k < 5.0f) s_k += (k - s_k) * 0.25f;
+            if (screen_ar > 0.5f && screen_ar < 5.0f) aspect = screen_ar;   // what the player sees
+        }
+        const float tan_v = tanf(h * 0.5f) / aspect;            // wanted on screen
+        g_ots.our_fov = 2.0f * atanf(tan_v * s_k);
+        MEMF(kCamFov) = g_ots.our_fov;
+        if (getenv("SH4_LOG_CTRL") && rt_frame % 60 == 0)
+            rt_log("SH4FOV h=%.1f aspect=%.3f k=%.3f written=%.3f shown_v=%.1f", h * 57.2958f, aspect, s_k, g_ots.our_fov,
+                   2.0f * atanf(tan_v) * 57.2958f);
     }
     // Remember the game's own camera heading (for camera-relative movement).
     float gf_x = MEMF(kCamWorld + 0x20u), gf_z = MEMF(kCamWorld + 0x28u);

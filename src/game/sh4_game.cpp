@@ -120,6 +120,7 @@ static uint32_t sh4_wanted_fps(void) {
         env = e ? atoi(e) : 0;
     }
     if (env >= 30 && env <= 240) return static_cast<uint32_t>(env);   // dev: any rate
+    if (!kSh4HighFpsEnabled) return 30u;                               // parked (see game_config.h)
     const int gf = g_sh3_config.game_fps;
     uint32_t want = (gf == 60 || gf == 120 || gf == 144 || gf == 240)
                         ? static_cast<uint32_t>(g_sh3_config.game_fps) : 30u;

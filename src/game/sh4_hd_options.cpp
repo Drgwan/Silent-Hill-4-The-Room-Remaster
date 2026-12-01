@@ -600,6 +600,8 @@ enum OptId : int {
     OPT_CAM_MODE,
     OPT_MOUSE_SENS,
     OPT_PAD_SENS,
+    OPT_FOV_OTS,
+    OPT_FOV_AIM,
     OPT_INVERT_Y,
     OPT_AIM_CROSSHAIR,
     OPT_VIBRATION,
@@ -990,6 +992,8 @@ static void build_opt_rows_for_tab(int tab) {
             } else {
                 push(OPT_PAD_SENS,   OPT_KIND_SLIDER,  "Controller Sensitivity", "Adjusts right-stick speed of the over-the-shoulder camera.");
             }
+            push(OPT_FOV_OTS,        OPT_KIND_SLIDER,  "Camera FOV",        "Horizontal field of view of the over-the-shoulder camera while exploring (75 is close to Silent Hill 2 remake).");
+            push(OPT_FOV_AIM,        OPT_KIND_SLIDER,  "Aiming FOV",        "Field of view while a weapon is readied: lower zooms in for precise aim.");
             push(OPT_INVERT_Y,       OPT_KIND_ENUM,    "Invert Y-Axis",     "Inverts vertical camera look and aiming direction.");
             push(OPT_AIM_CROSSHAIR,  OPT_KIND_ENUM,    "Aim Crosshair",     "Displays a clean aiming reticle while readying a firearm.");
             if (g_sh3_config.control_scheme != SCHEME_KB_MOUSE) {
@@ -1064,6 +1068,16 @@ static const char *sh4_locked_reason(OptId id) {
     case OPT_RT_REFLECTIONS:
     case OPT_RT_PATHTRACING:
         return st.dxr_supported ? nullptr : "Ray tracing needs a DXR-capable GPU.";
+    case OPT_FPS_CAP:
+        if (!kSh4HighFpsEnabled)
+            return "Locked at 30 FPS, the rate Silent Hill 4 was made for: higher rates still change some speeds "
+                   "(NPCs, street traffic). Use Frame Generation for smoother motion. Higher rates return in a later update.";
+        return nullptr;
+    case OPT_FOV_OTS:
+    case OPT_FOV_AIM:
+        if (!g_sh3_config.sh4_modern_mkb || g_sh3_config.camera_mode != CAM_OTS)
+            return "Only for the Over-the-Shoulder camera (Modern Controls on, Camera Mode: Over-the-Shoulder).";
+        return nullptr;
     case OPT_AIM_CROSSHAIR:
         return "Silent Hill 4 aims at the nearest enemy automatically, so there is no free-aim reticle to show.";
     case OPT_EDIT_KEYBINDS:
@@ -1110,7 +1124,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
     }
     case OPT_VSYNC:          snprintf(buf, cap, "%s", g_sh3_config.vsync ? "On" : "Off"); break;
     case OPT_FPS_CAP: {
-        int f = g_sh3_config.game_fps;
+        int f = kSh4HighFpsEnabled ? g_sh3_config.game_fps : 30;
         uint32_t run = sh4_game_fps();
         if (f == 60 || f == 120 || f == 144 || f == 240) {
             if (run != 0u && run < static_cast<uint32_t>(f)) snprintf(buf, cap, "%d FPS (display: %u)", f, run);
@@ -1255,6 +1269,18 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%.2f", v);
         break;
     }
+    case OPT_FOV_OTS: {
+        float v = clamp_f(g_sh3_config.fov_ots, 55.0f, 100.0f);
+        if (out_slider_t) *out_slider_t = (v - 55.0f) / (100.0f - 55.0f);
+        snprintf(buf, cap, "%.0f\xC2\xB0", v);
+        break;
+    }
+    case OPT_FOV_AIM: {
+        float v = clamp_f(g_sh3_config.fov_aim, 40.0f, 85.0f);
+        if (out_slider_t) *out_slider_t = (v - 40.0f) / (85.0f - 40.0f);
+        snprintf(buf, cap, "%.0f\xC2\xB0", v);
+        break;
+    }
     case OPT_INVERT_Y:       snprintf(buf, cap, "%s", g_sh3_config.invert_y ? "On" : "Off"); break;
     case OPT_AIM_CROSSHAIR:  snprintf(buf, cap, "%s", g_sh3_config.modern_hud ? "On" : "Off"); break;
     case OPT_VIBRATION: {
@@ -1379,6 +1405,22 @@ static void set_opt_slider_norm(OptId id, float t, bool play_tick) {
         v = floorf(v * 20.0f + 0.5f) / 20.0f;
         if (fabsf(v - g_sh3_config.mouse_sensitivity) > 0.001f) {
             g_sh3_config.mouse_sensitivity = v;
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
+    case OPT_FOV_OTS: {
+        float v = floorf(55.0f + t * (100.0f - 55.0f) + 0.5f);
+        if (fabsf(v - g_sh3_config.fov_ots) > 0.01f) {
+            g_sh3_config.fov_ots = v;
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
+    case OPT_FOV_AIM: {
+        float v = floorf(40.0f + t * (85.0f - 40.0f) + 0.5f);
+        if (fabsf(v - g_sh3_config.fov_aim) > 0.01f) {
+            g_sh3_config.fov_aim = v;
             if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
         }
         break;
@@ -1700,6 +1742,18 @@ static void step_opt_row(OptId id, int delta) {
     case OPT_PAD_SENS: {
         float v = clamp_f(g_sh3_config.controller_sensitivity + static_cast<float>(delta) * 0.1f, 0.2f, 3.0f);
         set_opt_slider_norm(OPT_PAD_SENS, (v - 0.2f) / (3.0f - 0.2f), true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_FOV_OTS: {
+        float v = clamp_f(g_sh3_config.fov_ots + static_cast<float>(delta), 55.0f, 100.0f);
+        set_opt_slider_norm(OPT_FOV_OTS, (v - 55.0f) / (100.0f - 55.0f), true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_FOV_AIM: {
+        float v = clamp_f(g_sh3_config.fov_aim + static_cast<float>(delta), 40.0f, 85.0f);
+        set_opt_slider_norm(OPT_FOV_AIM, (v - 40.0f) / (85.0f - 40.0f), true);
         sh3_save_config();
         break;
     }

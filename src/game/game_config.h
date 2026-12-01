@@ -1,4 +1,9 @@
 #pragma once
+
+// Game frame rates above 30 are parked until the end of the project: the game was made for 30 and
+// higher rates still change some speeds (NPCs, street traffic). The code stays (sh4_game.cpp: fades,
+// auto rate, frame steps); flip this to bring back the Game Frame Rate option. Dev: SH4_GAME_FPS=<n>.
+constexpr bool kSh4HighFpsEnabled = false;
 #include <cstdint>
 
 enum Sh3ScreenMode : int {
@@ -179,7 +184,7 @@ struct Sh3Config {
     float mouse_sensitivity = 1.0f;
     float controller_sensitivity = 1.0f;
     bool invert_y = false;
-    float fov_ots = 70.0f;
+    float fov_ots = 75.0f;   // horizontal degrees (SH4 OTS camera)
     float fov_aim = 62.0f;
 
     bool dx12_aniso_16x = true;

@@ -2233,3 +2233,13 @@ ID3D12PipelineState *shader_bind_and_get_pso(
 
     return pso_ptr;
 }
+
+
+// Game code (SH4 OTS camera FOV) reads back the last scene projection to measure the FOV actually shown.
+bool dx_get_scene_projection(float out16[16], float *out_screen_aspect) {
+    const float *p = g_dx.temporal.cur_proj;
+    if (fabsf(p[0]) < 1e-3f || fabsf(p[5]) < 1e-3f) return false;
+    memcpy(out16, p, 64);
+    if (out_screen_aspect) *out_screen_aspect = (g_dx.sc_w && g_dx.sc_h) ? float(g_dx.sc_w) / float(g_dx.sc_h) : 16.0f / 9.0f;
+    return true;
+}

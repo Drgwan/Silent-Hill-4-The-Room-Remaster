@@ -727,8 +727,8 @@ static void read_ini(void) {
         if (sscanf(line, " mouse_sensitivity = %f", &fv) == 1 && fv >= 0.1f && fv <= 5.0f) g_sh3_config.mouse_sensitivity = fv;
         if (sscanf(line, " controller_sensitivity = %f", &fv) == 1 && fv >= 0.1f && fv <= 5.0f) g_sh3_config.controller_sensitivity = fv;
         if (sscanf(line, " invert_y = %u", &a) == 1) g_sh3_config.invert_y = (a != 0);
-        if (sscanf(line, " fov_ots = %f", &fv) == 1 && fv >= 45.0f && fv <= 110.0f) g_sh3_config.fov_ots = fv;
-        if (sscanf(line, " fov_aim = %f", &fv) == 1 && fv >= 35.0f && fv <= 85.0f) g_sh3_config.fov_aim = fv;
+        if (sscanf(line, " fov_ots = %f", &fv) == 1 && fv >= 55.0f && fv <= 100.0f) g_sh3_config.fov_ots = fv;
+        if (sscanf(line, " fov_aim = %f", &fv) == 1 && fv >= 40.0f && fv <= 85.0f) g_sh3_config.fov_aim = fv;
         if (sscanf(line, " dx12_aniso_16x = %u", &a) == 1) g_sh3_config.dx12_aniso_16x = (a != 0);
         if (sscanf(line, " dx12_postprocess = %u", &a) == 1) g_sh3_config.dx12_postprocess = (a != 0);
         if (sscanf(line, " dx12_exposure = %f", &fv) == 1 && fv >= 0.5f && fv <= 2.0f) g_sh3_config.dx12_exposure = fv;
