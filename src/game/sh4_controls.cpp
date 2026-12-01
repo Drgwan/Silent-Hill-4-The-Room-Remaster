@@ -75,7 +75,9 @@ bool sh4_first_person(void) { return MEM32(kWorld) == 1u; }
 
 bool sh4_player_control_active(void) {
     if (MEM32(kStateTop) != 6u || menus_open()) return false;
-    if (sh4_first_person()) return MEM32(kWorld) == 1u && MEM32(0x00FD5AA0u) == 0u;
+    // First person: only while SH4's player control step actually runs (not in the hole crawl,
+    // scripted turns or events, where mouse look would fight the game's own camera).
+    if (sh4_first_person()) return MEM32(kWorld) == 1u && MEM32(0x00FD5AA0u) == 0u && rt_frame - s_any_ctrl_frame <= 3;
     return rt_frame - s_tp_ctrl_frame <= 3;
 }
 
@@ -141,6 +143,24 @@ void sh4_controls_frame(void) {
     if ((dx != 0.0f || dy != 0.0f) && getenv("SH4_LOG_CTRL")) {
         static int n = 0;
         if (n++ % 15 == 0) rt_log("SH4MOUSE f=%d dx=%.2f dy=%.2f active=%d fp=%d", rt_frame, dx, dy, active ? 1 : 0, sh4_first_person() ? 1 : 0);
+    }
+    // Mouse look leaves the Room 302 view pitched; the original's look button always re-centres. When
+    // control ends in first person (hole crawl, events) or Henry leaves the room, level the view so
+    // scripted cameras start straight (the hole tunnel was tilted down: "feels tall").
+    {
+        static bool s_fp_was_active = false;
+        static uint32_t s_last_world = 0;
+        const bool fp_active = active && sh4_first_person();
+        const uint32_t world = MEM32(kWorld);
+        // (not when a menu opens: the pause/options screens shouldn't change where you were looking)
+        const bool lost_to_game = s_fp_was_active && !fp_active && MEM32(kStateTop) == 6u && !menus_open();
+        if (lost_to_game || (s_last_world == 1u && world != 1u)) {
+            if (fabsf(MEMF(kViewPitch)) > 1e-4f) rt_log("SH4 view pitch %.3f -> 0 (control ended)", MEMF(kViewPitch));
+            MEMF(kViewPitch) = 0.0f;
+            if (uint32_t p = MEM32(kPlayerPtr)) MEMF(p + 0x80u) = 0.0f;
+        }
+        if (fp_active || lost_to_game || world != 1u) s_fp_was_active = fp_active;
+        s_last_world = world;
     }
     if (!active) { s_yaw = s_pitch = s_fp_pitch = s_ots_dyaw = s_ots_dpitch = 0.0f; return; }
 
@@ -394,6 +414,8 @@ struct Ots {
     float yaw = 0.0f, pitch = 0.08f;
     float game_yaw = 0.0f;
     float dist = 0.0f, shoulder = -1.0f;
+    float follow[3] = {};       // smoothed pivot position (lags Henry slightly, smooths stairs/bob)
+    float aim = 0.0f;           // 0 = explore framing, 1 = weapon-ready framing (eased)
     float mat[16];
     Uint64 last_perf = 0;
     uint32_t world = 0, room = 0;
@@ -484,9 +506,11 @@ void sh4_ots_after_camera_publish(void) {
     bool reset = !g_ots.active || world != g_ots.world || room != g_ots.room || tdx * tdx + tdz * tdz > 600.0f * 600.0f;
     if (reset) {
         g_ots.yaw = wrap_pi(MEMF(p + 0x84u));
-        g_ots.pitch = -0.16f;
+        g_ots.pitch = -0.12f;
         g_ots.dist = 0.0f;
         g_ots.shoulder = -1.0f;
+        g_ots.follow[0] = px; g_ots.follow[1] = py; g_ots.follow[2] = pz;
+        g_ots.aim = s_pose_held ? 1.0f : 0.0f;
         g_ots.world = world; g_ots.room = room;
         s_ots_dyaw = s_ots_dpitch = 0.0f;
         rt_log("SH4OTS on world=%u room=%u yaw=%.2f ctrl_type=%u", world, room, g_ots.yaw, MEM8(kCtrlType));
@@ -507,6 +531,11 @@ void sh4_ots_after_camera_publish(void) {
     s_ots_dyaw += rsx * 2.4f * c_sens * dt;
     s_ots_dpitch -= rsy * 1.8f * c_sens * dt * (g_sh3_config.invert_y ? -1.0f : 1.0f);
 
+    // Aiming: ease into the closer framing and turn slower for precise aim (Silent Hill 2 remake style).
+    g_ots.aim += ((s_pose_held ? 1.0f : 0.0f) - g_ots.aim) * (1.0f - expf(-9.0f * dt));
+    const float turn_scale = 1.0f - 0.3f * g_ots.aim;
+    s_ots_dyaw *= turn_scale;
+    s_ots_dpitch *= turn_scale;
     g_ots.yaw = wrap_pi(g_ots.yaw + s_ots_dyaw);
     g_ots.pitch = std::clamp(g_ots.pitch + s_ots_dpitch, -0.9f, 0.75f);
     s_ots_dyaw = s_ots_dpitch = 0.0f;
@@ -517,12 +546,31 @@ void sh4_ots_after_camera_publish(void) {
     float up[3] = {fwd[1] * right[2] - fwd[2] * right[1], fwd[2] * right[0] - fwd[0] * right[2],
                    fwd[0] * right[1] - fwd[1] * right[0]};
 
-    // Framing: Henry on the left third, head just under the top third (SH3:DE proportions).
-    const float want_shoulder = 150.0f, pivot_h = 255.0f, want_dist = 640.0f;
-    const float pad = 45.0f;
-    float alpha = 1.0f - expf(-8.0f * dt);
+    // Framing (Silent Hill 2 remake style; SH4 units ~5.5 mm, eye = feet - 300): a close camera over
+    // the right shoulder - ~1.7 m back, ~0.55 m right, pivot just under the eyes - Henry on the left
+    // third, framed from the thighs up with headroom. Aiming eases in to ~1.1 m. Looking up brings the camera in (it would sink into the
+    // floor), looking down pulls it back a little.
+    const float a = g_ots.aim;
+    const float want_shoulder = 100.0f + (82.0f - 100.0f) * a;
+    const float pivot_h = 292.0f + (292.0f - 292.0f) * a;
+    const float look_up = std::clamp(g_ots.pitch / 0.75f, 0.0f, 1.0f);     // +pitch = looking up
+    const float look_down = std::clamp(-g_ots.pitch / 0.9f, 0.0f, 1.0f);
+    const float want_dist = (305.0f + (205.0f - 305.0f) * a) * (1.0f - 0.38f * look_up + 0.12f * look_down);
+    const float pad = 30.0f;
     float ease_out = 1.0f - expf(-4.0f * dt);
-    float spine[3] = {px, py - pivot_h, pz};
+    // Follow: the pivot trails Henry a little (horizontal ~0.07 s, vertical ~0.16 s) so the camera
+    // glides instead of copying every animation bob and stair step; never more than 60 units behind.
+    {
+        const float kh = 1.0f - expf(-14.0f * dt), kv = 1.0f - expf(-6.0f * dt);
+        g_ots.follow[0] += (px - g_ots.follow[0]) * kh;
+        g_ots.follow[2] += (pz - g_ots.follow[2]) * kh;
+        g_ots.follow[1] += (py - g_ots.follow[1]) * kv;
+        float lx = g_ots.follow[0] - px, lz = g_ots.follow[2] - pz;
+        float lag = sqrtf(lx * lx + lz * lz);
+        if (lag > 60.0f) { g_ots.follow[0] = px + lx * 60.0f / lag; g_ots.follow[2] = pz + lz * 60.0f / lag; }
+        if (fabsf(g_ots.follow[1] - py) > 80.0f) g_ots.follow[1] = py + std::copysign(80.0f, g_ots.follow[1] - py);
+    }
+    float spine[3] = {g_ots.follow[0], g_ots.follow[1] - pivot_h, g_ots.follow[2]};
 
     // Shoulder offset: never push the pivot through a wall to Henry's right.
     float sh_end[3] = {spine[0] + right[0] * (want_shoulder + pad), spine[1], spine[2] + right[2] * (want_shoulder + pad)};
@@ -531,23 +579,22 @@ void sh4_ots_after_camera_publish(void) {
     if (g_ots.shoulder < 0.0f || tgt_sh < g_ots.shoulder) g_ots.shoulder = tgt_sh;
     else g_ots.shoulder += (tgt_sh - g_ots.shoulder) * ease_out;
     // Keep Henry in frame when the boom is short: scale the shoulder offset with the boom.
-    float sh_eff = g_ots.shoulder * std::clamp(g_ots.dist / 420.0f, 0.25f, 1.0f);
+    float sh_eff = g_ots.shoulder * std::clamp(g_ots.dist / 200.0f, 0.35f, 1.0f);
     float pivot[3] = {spine[0] + right[0] * sh_eff, spine[1], spine[2] + right[2] * sh_eff};
 
     // Boom: pull in instantly when something is between Henry and the camera, ease back out.
     float tgt_dist = want_dist;
-    static const float kOff[5][2] = {{0, 0}, {40, 0}, {-40, 0}, {0, 30}, {0, -30}};
+    static const float kOff[5][2] = {{0, 0}, {28, 0}, {-28, 0}, {0, 22}, {0, -22}};
     for (int i = 0; i < 5; i++) {
         float o[3] = {right[0] * kOff[i][0] + up[0] * kOff[i][1], right[1] * kOff[i][0] + up[1] * kOff[i][1],
                       right[2] * kOff[i][0] + up[2] * kOff[i][1]};
         float reach = want_dist + pad;
         float end_p[3] = {pivot[0] - fwd[0] * reach + o[0], pivot[1] - fwd[1] * reach + o[1], pivot[2] - fwd[2] * reach + o[2]};
         float t = cast_seg(pivot, end_p);
-        if (t < 1.0f) tgt_dist = std::min(tgt_dist, std::max(40.0f, t * reach - pad));
+        if (t < 1.0f) tgt_dist = std::min(tgt_dist, std::max(35.0f, t * reach - pad));
     }
     if (g_ots.dist <= 0.0f || tgt_dist < g_ots.dist) g_ots.dist = tgt_dist;
-    else g_ots.dist += (tgt_dist - g_ots.dist) * ease_out;
-    (void)alpha;
+    else g_ots.dist += (tgt_dist - g_ots.dist) * (1.0f - expf(-(4.0f + 6.0f * a) * dt));   // snappier when aiming
     float eye[3] = {pivot[0] - fwd[0] * g_ots.dist, pivot[1] - fwd[1] * g_ots.dist, pivot[2] - fwd[2] * g_ots.dist};
     if (getenv("SH4_LOG_CTRL") && rt_frame % 30 == 0)
         rt_log("SH4OTS f=%d yaw=%.2f pitch=%.2f dist=%.0f sh=%.0f casts=%d hits=%d head=%.2f",

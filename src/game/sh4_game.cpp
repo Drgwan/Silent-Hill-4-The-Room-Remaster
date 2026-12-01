@@ -600,13 +600,115 @@ static void sh4_dev_warp_tick(void) {
     warp_world = -1;   // once
 }
 
+// Auto frame rate: SH4 advances a fixed 1/rate step per frame, so when the PC can't render the chosen
+// rate (path tracing, 4K, ...) the whole game runs in slow motion (measured: "120" rendering at 75 FPS
+// played cutscenes and walking at ~0.6x). The governor measures the real frame period and the frame's
+// work time (QPC ns; the frame started at its deadline 0x00ECB330, set by the main loop after this
+// wrapper) and runs the game at the highest rate it can actually hold: down after 0.75 s below 92 %,
+// up after 3 s with the work fitting in 80 % of the next rate's frame. Loading hitches are ignored.
+static uint32_t s_auto_rate = 0;      // rate the game runs at (applied only at safe points)
+static uint32_t s_auto_reco = 0;      // rate the governor recommends
+uint32_t sh4_effective_fps(void) { return s_auto_rate ? s_auto_rate : 30u; }
+// Objects store the rate when they are created (cutscene / animation speeds, timers): a rate change in
+// the middle of a scene plays it at old/new speed (measured: a scene loaded at 120 then run at 72 played
+// at 0.6x). So the rate only changes at safe points - a world/room change (before the new room's
+// objects are set up) or outside gameplay (title, loading) - and the governor only recommends.
+static uint32_t sh4_auto_rate(uint32_t want) {
+    static const bool off = [] { const char *e = getenv("SH4_FPS_AUTO"); return e && e[0] == '0'; }();
+    static const uint32_t kLadder[] = {30u, 40u, 45u, 50u, 60u, 72u, 80u, 90u, 100u, 120u, 144u, 165u, 240u};
+    static uint64_t last_ns = 0;
+    static double ema_dt = 0.0, ema_work = 0.0, down_t = 0.0, up_t = 0.0;
+    // Up-steps only see CPU work; a GPU-bound PC (path tracing) looks idle and then fails the new rate.
+    // After a failed up-step the rate is capped there and the wait before retrying doubles (20 s .. 10 min).
+    static double clock_s = 0.0, last_up_s = -100.0, ceiling_until_s = 0.0, backoff_s = 20.0;
+    static uint32_t ceiling = 0u, last_world = 0xFFFFFFFFu, last_room = 0xFFFFFFFFu;
+    LARGE_INTEGER q, f;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    const uint64_t now = static_cast<uint64_t>((static_cast<double>(q.QuadPart) * 1e9) / static_cast<double>(f.QuadPart));
+    const uint64_t deadline = static_cast<uint64_t>(MEM32(0x00ECB330u)) | (static_cast<uint64_t>(MEM32(0x00ECB334u)) << 32);
+    uint32_t &run = s_auto_rate, &reco = s_auto_reco;
+
+    // Safe point?
+    const uint32_t world = MEM32(0x00FD5A90u), room = MEM32(0x00FD5A94u);
+    const bool safe = run == 0u || MEM32(0x01236D4Cu) != 6u || world != last_world || room != last_room;
+    last_world = world;
+    last_room = room;
+
+    if (off || want <= 30u) {
+        reco = want;
+        if (safe) run = want;
+        last_ns = now;
+        ema_dt = ema_work = down_t = up_t = 0.0;
+        return run ? run : want;
+    }
+    static uint32_t last_want = 0u;
+    if (want != last_want) { reco = want; last_want = want; ceiling = 0u; }   // new choice in Options
+    if (reco == 0u || reco > want) reco = want;
+    if (safe && run != reco) {
+        if (run) rt_log("Game frame rate auto: now running at %u (safe point: %s)", reco,
+                        MEM32(0x01236D4Cu) != 6u ? "not in game" : "room change");
+        run = reco;
+        ema_dt = 1.0 / run;
+        down_t = up_t = 0.0;
+    }
+    if (last_ns == 0u) { last_ns = now; return run; }
+    const double dt = static_cast<double>(now - last_ns) * 1e-9;
+    const uint64_t start = (deadline > last_ns && deadline < now) ? deadline : last_ns;
+    const double work = static_cast<double>(now - start) * 1e-9;
+    last_ns = now;
+    if (dt > 0.1 || dt <= 0.0) return run;   // loading / hitch: don't judge on it
+    clock_s += dt;
+    if (ema_dt <= 0.0) { ema_dt = dt; ema_work = work; }
+    ema_dt += (dt - ema_dt) * 0.05;
+    ema_work += (work - ema_work) * 0.05;
+    const double fps = 1.0 / ema_dt;
+    // Down: the PC can't hold the running rate.
+    if (run > 30u && fps < run * 0.92) {
+        down_t += dt;
+        if (down_t > 0.75) {
+            uint32_t to = 30u;
+            for (uint32_t r : kLadder) if (r <= want && r <= fps * 0.97) to = r;
+            if (to < reco) {
+                rt_log("Game frame rate auto: %u -> %u at the next room change (PC renders %.0f FPS)", run, to, fps);
+                if (clock_s - last_up_s < 15.0) {   // the last up-step didn't hold: stay below it for a while
+                    ceiling = to;
+                    ceiling_until_s = clock_s + backoff_s;
+                    backoff_s = std::min(backoff_s * 2.0, 600.0);
+                }
+                reco = to;
+            }
+            down_t = 0.0;
+        }
+    } else {
+        down_t = 0.0;
+    }
+    // Up: holding the running rate with CPU headroom for the next one.
+    uint32_t next = 0u;
+    for (uint32_t r : kLadder) if (r > run && r <= want) { next = r; break; }
+    if (ceiling && clock_s >= ceiling_until_s) ceiling = 0u;
+    if (ceiling && next > ceiling) next = 0u;
+    if (next && reco <= run && fps >= run * 0.97 && ema_work < 0.80 / next) {
+        up_t += dt;
+        if (up_t > 3.0) {
+            rt_log("Game frame rate auto: %u -> %u at the next room change (frame work %.1f ms)", run, next, ema_work * 1e3);
+            reco = next;
+            last_up_s = clock_s;
+            up_t = 0.0;
+        }
+    } else {
+        up_t = 0.0;
+    }
+    return run;
+}
+
 extern "C" void sub_0055ABF0(void) {
     sub_0055ABF0_gen();
-    uint32_t want = sh4_wanted_fps();
+    uint32_t want = sh4_auto_rate(sh4_wanted_fps());
     uint64_t freq = static_cast<uint64_t>(MEM32(0x013DC398u)) | (static_cast<uint64_t>(MEM32(0x013DC39Cu)) << 32);
     if (freq == 0u) return;
     if (want != s_game_fps || MEM32(0x005D5248u) != want) {
-        rt_log("Game frame rate %u -> %u", MEM32(0x005D5248u), want);
+        if (want == sh4_wanted_fps()) rt_log("Game frame rate %u -> %u", MEM32(0x005D5248u), want);
         s_game_fps = want;
     }
     MEM32(0x005D5248u) = want;
