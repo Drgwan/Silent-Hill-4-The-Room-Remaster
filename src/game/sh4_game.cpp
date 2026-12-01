@@ -736,6 +736,10 @@ void sh4_dev_command(const char *line) {
     if (sscanf(line, "equip %x", &id) == 1) s_dev_equip = static_cast<int>(id);
     else if (sscanf(line, "warp %d %d", &w, &e) == 2) { s_dev_warp_w = w; s_dev_warp_e = e; }
     else if (strncmp(line, "chars", 5) == 0) s_dev_chars = true;
+    else {
+        float r[6];
+        if (sscanf(line, "rig %f %f %f %f %f %f", &r[0], &r[1], &r[2], &r[3], &r[4], &r[5]) == 6) sh4_ots_set_rig(r);
+    }
 }
 static void sh4_dev_commands_tick(void) {
     if (MEM32(0x01236D4Cu) != 6u) return;

@@ -546,6 +546,14 @@ struct Ots {
     Uint64 off_ms = 0;          // when it last handed over (a short gap resumes instead of resetting)
 } g_ots;
 
+// Shoulder-camera rig (tuned against Silent Hill 2 remake footage), at reference horizontal FOVs 75 / 62:
+// [0..2] walking / melee: boom, shoulder offset, pivot height above the feet; [3..5] the same aiming a gun.
+// Dev: SH4_KEYFILE "rig d s p ad as ap" changes it live.
+float s_rig[6] = {290.0f, 110.0f, 315.0f, 230.0f, 170.0f, 330.0f};
+bool ots_gun_aim(void) {
+    const uint32_t w = MEM32(0x010A1164u);
+    return s_pose_held && (w == 0x10u || w == 0x11u);   // pistol, revolver (melee keeps the walking framing)
+}
 float wrap_pi(float a) {
     while (a > 3.14159265f) a -= 6.28318531f;
     while (a < -3.14159265f) a += 6.28318531f;
@@ -777,7 +785,7 @@ void sh4_ots_after_camera_publish(void) {
         g_ots.side = 0.0f;
         g_ots.lift = 0.0f;
         g_ots.follow[0] = px; g_ots.follow[1] = py; g_ots.follow[2] = pz;
-        g_ots.aim = s_pose_held ? 1.0f : 0.0f;
+        g_ots.aim = ots_gun_aim() ? 1.0f : 0.0f;
         g_ots.world = world; g_ots.room = room;
         s_ots_dyaw = s_ots_dpitch = 0.0f;
         rt_log("SH4OTS on world=%u room=%u yaw=%.2f ctrl_type=%u", world, room, g_ots.yaw, MEM8(kCtrlType));
@@ -799,7 +807,7 @@ void sh4_ots_after_camera_publish(void) {
     s_ots_dpitch -= rsy * 1.8f * c_sens * dt * (g_sh3_config.invert_y ? -1.0f : 1.0f);
 
     // Aiming: ease into the closer framing and turn slower for precise aim (Silent Hill 2 remake style).
-    g_ots.aim += ((s_pose_held ? 1.0f : 0.0f) - g_ots.aim) * (1.0f - expf(-9.0f * dt));
+    g_ots.aim += ((ots_gun_aim() ? 1.0f : 0.0f) - g_ots.aim) * (1.0f - expf(-9.0f * dt));
     const float turn_scale = 1.0f - 0.3f * g_ots.aim;
     s_ots_dyaw *= turn_scale;
     s_ots_dpitch *= turn_scale;
@@ -813,28 +821,40 @@ void sh4_ots_after_camera_publish(void) {
     float up[3] = {fwd[1] * right[2] - fwd[2] * right[1], fwd[2] * right[0] - fwd[0] * right[2],
                    fwd[0] * right[1] - fwd[1] * right[0]};
 
-    // Framing (Silent Hill 2 remake style; SH4 units ~5.5 mm, eye = feet - 300): a close camera over
-    // the right shoulder - ~1.7 m back, ~0.55 m right, pivot just under the eyes - Henry on the left
-    // third, framed from the thighs up with headroom. Aiming eases in to ~1.1 m. Looking up brings the camera in (it would sink into the
+    // Framing (Silent Hill 2 remake; SH4 units ~5.5 mm, eye = feet - 300). Walking / melee: Henry left
+    // of centre (head ~35 % across, ~38 % down), waist up. Aiming a gun: tight over the right shoulder, his
+    // head and shoulder at the left edge, the target at the centre. The rig is defined at the default FOVs
+    // (75 / 62 deg): the boom follows the FOV setting (dolly) so Henry keeps the same size on screen and the
+    // slider only widens the view around him. Looking up brings the camera in (it would sink into the
     // floor), looking down pulls it back a little.
     const float a = g_ots.aim;
-    const float want_shoulder = 100.0f + (82.0f - 100.0f) * a;
-    const float pivot_h = 292.0f + (292.0f - 292.0f) * a;
+    const float want_shoulder = s_rig[1] + (s_rig[4] - s_rig[1]) * a;
+    const float pivot_h = s_rig[2] + (s_rig[5] - s_rig[2]) * a;
     const float look_up = std::clamp(g_ots.pitch / 0.75f, 0.0f, 1.0f);     // +pitch = looking up
     const float look_down = std::clamp(-g_ots.pitch / 0.9f, 0.0f, 1.0f);
-    const float want_dist = (305.0f + (205.0f - 305.0f) * a) * (1.0f - 0.38f * look_up + 0.12f * look_down);
+    float dolly = 1.0f;
+    {
+        const float h_ref = (75.0f + (62.0f - 75.0f) * a) * 0.00872665f;   // half angles
+        const float h_ots = std::clamp(g_sh3_config.fov_ots, 55.0f, 100.0f), h_aim = std::clamp(g_sh3_config.fov_aim, 40.0f, 85.0f);
+        const float h_cur = (h_ots + (h_aim - h_ots) * a) * 0.00872665f;
+        dolly = std::clamp(tanf(h_ref) / tanf(h_cur), 0.5f, 1.6f);
+    }
+    // Melee ready stance: Henry leans back toward the camera, so give him ~12 % more room.
+    const float melee = (s_pose_held && a < 0.5f) ? 1.12f : 1.0f;
+    const float want_dist = (s_rig[0] + (s_rig[3] - s_rig[0]) * a) * dolly * melee * (1.0f - 0.38f * look_up + 0.12f * look_down);
     const float pad = 30.0f;
     float ease_out = 1.0f - expf(-4.0f * dt);
     // Follow: the pivot trails Henry a little (horizontal ~0.07 s, vertical ~0.16 s) so the camera
     // glides instead of copying every animation bob and stair step; never more than 60 units behind.
     {
-        const float kh = 1.0f - expf(-14.0f * dt), kv = 1.0f - expf(-6.0f * dt);
+        const float kh = 1.0f - expf(-30.0f * dt), kv = 1.0f - expf(-6.0f * dt);
         g_ots.follow[0] += (px - g_ots.follow[0]) * kh;
         g_ots.follow[2] += (pz - g_ots.follow[2]) * kh;
         g_ots.follow[1] += (py - g_ots.follow[1]) * kv;
         float lx = g_ots.follow[0] - px, lz = g_ots.follow[2] - pz;
         float lag = sqrtf(lx * lx + lz * lz);
-        if (lag > 60.0f) { g_ots.follow[0] = px + lx * 60.0f / lag; g_ots.follow[2] = pz + lz * 60.0f / lag; }
+        // (at most 12 units: a longer trail made Henry much smaller on screen walking than standing)
+        if (lag > 12.0f) { g_ots.follow[0] = px + lx * 12.0f / lag; g_ots.follow[2] = pz + lz * 12.0f / lag; }
         if (fabsf(g_ots.follow[1] - py) > 80.0f) g_ots.follow[1] = py + std::copysign(80.0f, g_ots.follow[1] - py);
     }
     float spine[3] = {g_ots.follow[0], g_ots.follow[1] - pivot_h, g_ots.follow[2]};
@@ -997,6 +1017,10 @@ uint32_t free_aim_pick(bool gun) {
 }
 }  // namespace
 
+void sh4_ots_set_rig(const float v[6]) {
+    for (int i = 0; i < 6; i++) s_rig[i] = v[i];
+    rt_log("SH4OTS rig walk %.0f/%.0f/%.0f aim %.0f/%.0f/%.0f", v[0], v[1], v[2], v[3], v[4], v[5]);
+}
 bool sh4_free_aim_active(void) { return sh4_modern_mkb() && g_ots.active && g_ots.frame >= rt_frame - 2; }
 bool sh4_crosshair_wanted(void) {
     return g_sh3_config.modern_hud && sh4_free_aim_active() && s_pose_held && gun_equipped() && !menus_open() &&

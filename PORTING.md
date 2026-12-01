@@ -191,6 +191,11 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
       crosshair; with melee the lock is re-picked when it leaves the cone. All re-acquisitions (aim
       `0x0053CDA0`, shot `0x0053CF60`, others) call `0x005415E0`, so nothing bypasses it.
     - Crosshair: `sh4_options.cpp` (ImGui HUD pass), option Aim Crosshair (`modern_hud`), gun + aiming only.
+    - Framing matched to Silent Hill 2 remake footage (`s_rig` in `sh4_controls.cpp`; dev keyfile `rig d s p ad as ap`):
+      walking / melee / empty hands: boom 290, shoulder 110, pivot 315 - Henry left of centre, waist up; gun aim:
+      boom 230, shoulder 170, pivot 330 - head and shoulder at the left edge, target centre. Defined at 75/62 deg
+      FOV; the boom dollies with the FOV slider so Henry keeps his size. Follow lag capped at 12 units (a longer
+      trail made him shrink while walking). Melee ready stance +12 % distance.
     - Facing converges on the crosshair point (the locked enemy, else where the camera ray hits a wall, max
       3000 units), not parallel to the camera - the camera sits right of Henry, so the gun pointed left of
       the target.

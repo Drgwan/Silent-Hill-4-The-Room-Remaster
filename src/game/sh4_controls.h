@@ -17,6 +17,7 @@ void sh4_collision_mesh_set(uint32_t mesh_va);
 // Free aim with the shoulder camera (sh4_controls.cpp): target search 0x005415E0 wrapper, per-frame
 // lock-on follow, crosshair state for the HUD.
 bool sh4_free_aim_active(void);
+void sh4_ots_set_rig(const float v[6]);   // dev: live framing values
 bool sh4_free_aim_search(uint32_t *out);
 void sh4_free_aim_frame(void);
 bool sh4_crosshair_wanted(void);
