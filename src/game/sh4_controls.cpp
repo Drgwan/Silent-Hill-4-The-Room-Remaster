@@ -145,7 +145,9 @@ void sh4_controls_frame(void) {
         s_was_focused = focused;
     }
     if (s_test_n < 0) load_test_mouse();
-    bool active = sh4_modern_mkb() && sh4_player_control_active();
+    // The shoulder camera stays on through attacks (the control step pauses during a swing): keep the
+    // mouse captured and turning there too - releasing it showed the cursor and dropped clicks mid-combo.
+    bool active = sh4_modern_mkb() && (sh4_player_control_active() || sh4_ots_active());
 
     bool want_capture = active && s_test_n == 0;
     // Every frame (cheap when nothing changed): re-captures after a menu, alt-tab or click-in.
@@ -277,7 +279,10 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
                    g_sh3_config.key_free_look);
         }
     }
-    if (!sh4_modern_mkb() || size < 0xD1u || !sh4_player_control_active()) { s_kb_move = s_pose_held = false; return; }
+    if (!sh4_modern_mkb() || size < 0xD1u || !(sh4_player_control_active() || sh4_ots_active())) {
+        s_kb_move = s_pose_held = false;
+        return;
+    }
     load_sh4_targets();
     const Sh4Targets &t = s_tg;
     uint8_t phys[256];
@@ -306,7 +311,13 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
     auto set = [&](uint8_t target, bool on) { if (on && target < size) k[target] = 0x80u; };
 
     bool f = down(cfg.key_forward), bk = down(cfg.key_backward), l = down(cfg.key_left), r = down(cfg.key_right);
-    if (sh4_ots_active()) {
+    const bool stance = down(cfg.key_aim);
+    if (sh4_ots_active() && stance) {
+        // Fight stance: SH4 moves Henry with its own stance controls (step forward / back, side-step) -
+        // the camera-relative trick below presses only "forward", so every key walked forward.
+        s_kb_move = false;
+        set(t.fwd, f); set(t.back, bk); set(t.sl, l); set(t.sr, r);
+    } else if (sh4_ots_active()) {
         // Over-the-shoulder: move relative to the camera (SH3:DE style). SH4 gets "forward" and the
         // heading is set to camera yaw + input angle after 0x0052F260. Turning is the mouse / camera.
         float fx = (f ? 1.0f : 0.0f) - (bk ? 1.0f : 0.0f);
@@ -517,6 +528,9 @@ namespace {
 bool ots_wanted(void) {
     if (!sh4_modern_mkb() || g_sh3_config.camera_mode != CAM_OTS || sh4_first_person() || MEM32(kPlayerPtr) == 0u)
         return false;
+    // World 10 is the hole passage between Room 302 and the other worlds: Henry walks a straight tunnel
+    // while SH4 moves its own camera inside it. Our camera ended up outside the tunnel mesh (white void).
+    if (MEM32(kWorld) == 10u) return false;
     // SH4 pauses the player control step during attacks, pickups and short interactions (pulling the
     // steel pipe off the wall flipped between our camera and the fixed one every half second). Like the
     // Silent Hill 2 remake, keep the shoulder camera through such gaps; hand over only for cutscenes
@@ -542,7 +556,23 @@ void sh4_ots_frame_end(void) {
 }
 
 void sh4_ots_after_camera_publish(void) {
-    if (!ots_wanted()) {
+    // Never replace a first-person view: if SH4's own camera (just published to 0x00FD5B00) sits at
+    // Henry's eyes (eye = feet - 300, Y down), the game is showing first person - Room 302, the hole
+    // passages, peep holes, scripted looks - and keeps its camera.
+    bool game_fp = false;
+    if (uint32_t pl = MEM32(kPlayerPtr)) {
+        const float ex = MEMF(kCamWorld + 0x30u), ey = MEMF(kCamWorld + 0x34u), ez = MEMF(kCamWorld + 0x38u);
+        const float hx = MEMF(pl + 0x40u), hy = MEMF(pl + 0x44u) - kEyeH, hz = MEMF(pl + 0x48u);
+        const float dx = ex - hx, dy = ey - hy, dz = ez - hz;
+        // Only trust it when the matrix is the game's (not our own republished one from this frame).
+        if (!(g_ots.active && g_ots.frame == rt_frame)) game_fp = dx * dx + dy * dy + dz * dz < 110.0f * 110.0f;
+    }
+    static bool s_fp_logged = false;
+    if (game_fp != s_fp_logged) {
+        rt_log("SH4OTS %s (game camera %s first person)", game_fp ? "held off" : "allowed", game_fp ? "is" : "is not");
+        s_fp_logged = game_fp;
+    }
+    if (game_fp || !ots_wanted()) {
         if (g_ots.active) rt_log("SH4OTS off");
         // Hand the FOV back to the room's camera if nothing else has set it since.
         if (g_ots.our_fov > 0.0f && MEMF(kCamFov) == g_ots.our_fov && g_ots.game_fov > 0.0f) MEMF(kCamFov) = g_ots.game_fov;
