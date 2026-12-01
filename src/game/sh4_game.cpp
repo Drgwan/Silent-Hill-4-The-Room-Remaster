@@ -208,13 +208,13 @@ int sh4_current_language(void) {
     if (b == 1 && sh4_arabic_active()) return 9;
     return (b >= 1 && b <= 5) ? b : 1;
 }
-static void sh4_reload_text(bool arabic);
+static void sh4_reload_text(int lang);
 void sh4_set_language(int v) {
     if (v == 9 && !sh4_arabic_installed()) v = 1;
     if (!((v >= 1 && v <= 5) || v == 9)) v = 1;
     const int was = sh4_current_language();
     g_sh3_config.sh4_language = v;
-    if ((was == 9) != (v == 9) && (was == 1 || was == 9) && (v == 1 || v == 9)) sh4_reload_text(v == 9);
+    if (was != v) sh4_reload_text(v);
     MEM8(kSh4OptLanguage) = static_cast<uint8_t>(v == 9 ? 1 : v);
     rt_log("SH4: language -> %d", v);
 }
@@ -242,19 +242,20 @@ extern "C" bool sh4_redirect_data_path(const char *host, char *out, size_t cap) 
     if (logged < 40) { logged++; rt_log("SH4: Arabic file %s", data); }
     return true;
 }
-// ---- Live language switch (English <-> Arabic) ------------------------------------------------------
-// Both use language byte 1, so SH4 never reloads its text when you switch between them in game: text it
-// already read (common text and the font page at boot, items/memos at New Game/Load, each room's text
-// on entry) stayed in the old language. Every read of a data\message_*.bin is remembered (guest buffer,
-// file offset, size, checksum of what was read); on a switch each still-intact chunk is read again from
-// the other language's file, in place. A chunk is only rewritten if the buffer still holds exactly what
-// SH4 read (checksum) and the new file's chunk is not larger, so a freed/reused or parsed buffer is
-// never touched; such text switches on the next room/load instead.
+// ---- Live language switch ----------------------------------------------------------------------------
+// SH4 reads its text once (common text and the glyph page at boot, items/memos at New Game/Load, each
+// room's text on entry), so switching language in game left that text in the old language - and English
+// and Arabic even share language byte 1. Every read of a data\message_*.bin / fontdata_kr.bin is
+// remembered (guest buffer, size SH4 asked for, checksum, which language it holds). Whenever the
+// language changes - by any route through the list - each chunk holding another language is read again,
+// in place, from the target language's file: message_*_<b|f|g|i|s>.bin by suffix, Arabic from
+// languages\arabic\data\. A chunk is rewritten only if the buffer still holds exactly what was read
+// (checksum) and the new file fits the buffer SH4 set aside; otherwise it switches on the next load.
 namespace {
-struct TextChunk { char name[48]; uint32_t dst, off, n, cap; uint64_t sum; };
+struct TextChunk { char name[48]; uint32_t dst, off, n, cap; uint64_t sum; int lang; };   // lang: 1..5, 9, 0 = any non-Arabic
 std::mutex g_txt_mx;
 std::vector<TextChunk> g_txt;
-std::unordered_map<uint32_t, std::string> g_txt_open;   // handle -> data file name
+std::unordered_map<uint32_t, std::pair<std::string, int>> g_txt_open;   // handle -> (data file name, language)
 uint64_t txt_sum(const uint8_t *p, uint32_t n) {
     uint64_t h = 1469598103934665603ull;
     for (uint32_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
@@ -263,12 +264,31 @@ uint64_t txt_sum(const uint8_t *p, uint32_t n) {
 bool is_text_file(const char *name) {   // the text, and the glyph page the Arabic translation replaces
     return (_strnicmp(name, "message_", 8) == 0 || _stricmp(name, "fontdata_kr.bin") == 0) && strlen(name) < 48;
 }
+const char kLangSuffix[6] = {0, 'b', 'f', 'g', 'i', 's'};   // SH4 language byte 1..5
+// message_xxx_<suffix>.bin -> pointer to the suffix letter, or nullptr (common_eu, fontdata_kr)
+char *lang_suffix(char *name) {
+    size_t n = strlen(name);
+    if (n < 7 || _stricmp(name + n - 4, ".bin") != 0 || name[n - 6] != '_') return nullptr;
+    char c = static_cast<char>(tolower(static_cast<unsigned char>(name[n - 5])));
+    for (int l = 1; l <= 5; l++) if (c == kLangSuffix[l]) return name + n - 5;
+    return nullptr;
+}
+int chunk_lang(const char *name, bool arabic_dir) {
+    if (arabic_dir) return 9;
+    char tmp[48];
+    snprintf(tmp, sizeof(tmp), "%s", name);
+    char *s = lang_suffix(tmp);
+    if (!s) return 0;
+    for (int l = 1; l <= 5; l++) if (tolower(static_cast<unsigned char>(*s)) == kLangSuffix[l]) return l;
+    return 0;
+}
 }  // namespace
 extern "C" void sh4_file_opened(uint32_t handle, const char *host) {
     const char *base = host;
     for (const char *s = host; *s; s++) if (*s == '\\' || *s == '/') base = s + 1;
+    const bool arabic_dir = strstr(host, "languages\\arabic") != nullptr || strstr(host, "languages/arabic") != nullptr;
     std::lock_guard<std::mutex> lk(g_txt_mx);
-    if (is_text_file(base)) g_txt_open[handle] = base;
+    if (is_text_file(base)) g_txt_open[handle] = {base, chunk_lang(base, arabic_dir)};
     else g_txt_open.erase(handle);
 }
 extern "C" void sh4_file_closed(uint32_t handle) {
@@ -281,42 +301,58 @@ extern "C" void sh4_file_read(uint32_t handle, uint32_t at, uint32_t dst, uint32
     if (it == g_txt_open.end()) return;
     // a buffer that now holds this chunk no longer holds whatever was recorded there before
     g_txt.erase(std::remove_if(g_txt.begin(), g_txt.end(), [&](const TextChunk &c) {
-        return (c.dst < dst + n && dst < c.dst + c.n) || (_stricmp(c.name, it->second.c_str()) == 0 && c.off == at);
+        return c.dst < dst + n && dst < c.dst + c.n;
     }), g_txt.end());
     TextChunk c{};
-    snprintf(c.name, sizeof(c.name), "%s", it->second.c_str());
-    c.dst = dst; c.off = at; c.n = n; c.cap = asked > n ? asked : n;   // SH4 asks for its table size
+    snprintf(c.name, sizeof(c.name), "%s", it->second.first.c_str());
+    c.dst = dst; c.off = at; c.n = n; c.cap = asked > n ? asked : n;   // SH4 asks for its buffer size
     c.sum = txt_sum(static_cast<const uint8_t *>(GPTR(dst)), n);
+    c.lang = it->second.second;
     g_txt.push_back(c);
     if (g_txt.size() > 64) g_txt.erase(g_txt.begin());
-    if (getenv("SH4_LOG_FILES")) rt_log("SH4TXT read %s off=%u n=%u asked=%u -> %08X", c.name, at, n, asked, dst);
+    if (getenv("SH4_LOG_FILES")) rt_log("SH4TXT read %s off=%u n=%u asked=%u lang=%d -> %08X", c.name, at, n, asked, c.lang, dst);
 }
-static void sh4_reload_text(bool arabic) {
+static void sh4_reload_text(int lang) {   // lang 1..5 or 9
     std::lock_guard<std::mutex> lk(g_txt_mx);
+    const bool arabic = lang == 9;
+    const int sfx = arabic ? 1 : lang;
     int done = 0, skipped = 0;
     bool font = false;
     for (TextChunk &c : g_txt) {
-        if (txt_sum(static_cast<const uint8_t *>(GPTR(c.dst)), c.n) != c.sum) { skipped++; continue; }   // changed since
-        char p[512], rel[96];
-        snprintf(rel, sizeof(rel), "%s\\%s", arabic ? "languages\\arabic\\data" : "data", c.name);
-        rt_path(rel, p, sizeof(p));
+        char want_name[48];
+        snprintf(want_name, sizeof(want_name), "%s", c.name);
+        int want_lang;
+        if (char *s = lang_suffix(want_name)) { *s = kLangSuffix[sfx]; want_lang = arabic ? 9 : sfx; }
+        else want_lang = arabic ? 9 : 0;
+        if (c.lang == want_lang || (c.lang != 9 && want_lang == 0)) continue;   // already right
+        if (c.off != 0 || txt_sum(static_cast<const uint8_t *>(GPTR(c.dst)), c.n) != c.sum) { skipped++; continue; }
+        char p[512], rel[128];
+        p[0] = 0;
+        if (arabic) {
+            snprintf(rel, sizeof(rel), "languages\\arabic\\data\\%s", want_name);
+            rt_path(rel, p, sizeof(p));
+            DWORD a = GetFileAttributesA(p);
+            if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) p[0] = 0;
+        }
+        if (!p[0]) { snprintf(rel, sizeof(rel), "data\\%s", want_name); rt_path(rel, p, sizeof(p)); }
         FILE *f = fopen(p, "rb");
         if (!f) { skipped++; continue; }
         _fseeki64(f, 0, SEEK_END);
-        int64_t size = _ftelli64(f);
-        // whole-file reads only (what SH4 does for text): the new file must fit the buffer SH4 set aside
-        if (c.off != 0 || size <= 0 || size > static_cast<int64_t>(c.cap)) { fclose(f); skipped++; continue; }
+        const int64_t size = _ftelli64(f);
+        if (size <= 0 || size > static_cast<int64_t>(c.cap)) { fclose(f); skipped++; continue; }   // doesn't fit
         _fseeki64(f, 0, SEEK_SET);
         uint8_t *dst = static_cast<uint8_t *>(GPTR(c.dst));
-        size_t got = fread(dst, 1, static_cast<size_t>(size), f);
+        const size_t got = fread(dst, 1, static_cast<size_t>(size), f);
         fclose(f);
         if (got < c.n) memset(dst + got, 0, c.n - got);   // clear the old, longer tail
         c.n = static_cast<uint32_t>(got);
         c.sum = txt_sum(dst, c.n);
+        c.lang = strstr(p, "languages\\arabic") ? 9 : (lang_suffix(want_name) ? sfx : 0);
+        snprintf(c.name, sizeof(c.name), "%s", want_name);
         if (_stricmp(c.name, "fontdata_kr.bin") == 0) font = true;
         done++;
     }
-    rt_log("SH4: text reloaded in %s (%d part(s), %d left for the next room/load)", arabic ? "Arabic" : "English", done, skipped);
+    rt_log("SH4: text reloaded for language %d (%d part(s), %d left for the next room/load)", lang, done, skipped);
     if (font) {
         // SH4 caches drawn glyphs (285 slots, 0x0125BBC8, looked up by 0x00556F40): letters already drawn
         // kept the old page's shapes. Its own reset (as in the font init 0x00559EE0) marks every slot free,
@@ -331,6 +367,30 @@ void sh4_set_subtitles(bool on) {
     MEM8(kSh4OptSubtitles) = on ? 1u : 0u;
     g_sh3_config.sh3_subtitles = on ? 1 : 0;
 }
+// ---- Fixes ported from Steam006's "Silent Hill 4 PC Fix" ------------------------------------------
+// (scripts/recomp/apply_hooks.py CODE_PATCHES puts these into the game code). Credit: Steam006.
+// Map aspect: SH4's 640x480 2D space is stretched to the render size; scale the map's height by
+// aspect / (4/3) so it keeps its shape (zooms in) instead of being stretched sideways.
+extern "C" float sh4_map_zoom_scale(void) {
+    const float rw = static_cast<float>(MEM32(0x005D524Cu)), rh = static_cast<float>(MEM32(0x005D5250u));
+    if (rw <= 0.0f || rh <= 0.0f) return 1.0f;
+    return std::clamp((rw / rh) / (4.0f / 3.0f), 0.5f, 4.0f);
+}
+// Background screen (the frame frozen behind SH4's own pause menu): screen-sized instead of 4096x4096.
+extern "C" unsigned int sh4_bg_screen_size(void) {
+    uint32_t w = MEM32(0x005D524Cu), h = MEM32(0x005D5250u);
+    if (w == 0u || h == 0u) { w = rt_res_w; h = rt_res_h; }
+    uint32_t s = std::max(w, h);
+    if (s < 512u) s = 4096u;   // not known yet: keep SH4's size
+    return std::min(s, 16384u);
+}
+extern "C" unsigned int sh4_bg_screen_extent_bits(void) {
+    const float f = static_cast<float>(sh4_bg_screen_size()) - 0.5f;
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
 extern "C" void sub_00429DF0_gen(void);
 // Widescreen Hor+. Camera object fields used by 0x0041CB60 (projection): +0x40 FOV, +0x44 zoom,
 // +0x48 vertical/horizontal extent ratio, +0x4C near, +0x50 far; dirty flag bit 0 of +0x280.
@@ -830,10 +890,18 @@ extern "C" void sub_0055ABF0(void) {
     sh4_ctrl_probe_tick();
     sh4_controls_frame();
     {   // Dev: SH4_TEST_LANG="secs,lang" switches the language like the options row does (live switch test).
-        static float tl_at = -1.0f;
-        static int tl_lang = 0;
-        if (tl_at < -0.5f) { tl_at = 0.0f; if (const char *e = getenv("SH4_TEST_LANG")) sscanf(e, "%f,%d", &tl_at, &tl_lang); }
-        if (tl_lang && SDL_GetTicks() >= static_cast<Uint64>(tl_at * 1000.0f)) { sh4_set_language(tl_lang); tl_lang = 0; }
+        // "secs,lang[;secs,lang...]"
+        static float tl_at[16];
+        static int tl_lang[16], tl_n = -1, tl_i = 0;
+        if (tl_n < 0) {
+            tl_n = 0;
+            for (const char *e = getenv("SH4_TEST_LANG"); e && *e && tl_n < 16;) {
+                if (sscanf(e, "%f,%d", &tl_at[tl_n], &tl_lang[tl_n]) == 2) tl_n++;
+                e = strchr(e, ';');
+                if (e) e++;
+            }
+        }
+        if (tl_i < tl_n && SDL_GetTicks() >= static_cast<Uint64>(tl_at[tl_i] * 1000.0f)) sh4_set_language(tl_lang[tl_i++]);
     }
     {   // Position trail (always on, 1/s): lets a bug at "4:21" in a player's video be found and re-created.
         static Uint64 s_next_pos = 0;
