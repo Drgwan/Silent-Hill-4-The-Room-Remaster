@@ -458,6 +458,7 @@ extern "C" void sub_00571130(void) {
         else if (sub == 153u || sub == 154u) sh4_saveload_status_frame(4);
         else if (sub == 201u || sub == 202u || sub == 302u) sh4_saveload_status_frame(5);
         else if (sub == 203u || sub == 204u) sh4_saveload_status_frame(6);
+        else if (sub >= 7u) sh4_saveload_hold_frame(false);   // between list / question / message: keep HD up
     }
     sub_00571130_gen();
 }
@@ -1086,6 +1087,9 @@ bool modern_hud_wants_frame(void) {
         if (ls >= 1u && ls < 100u) sh4_saveload_early(false);
         if (ls >= 100u && ls <= 300u) sh4_saveload_status_frame(1);
         else if (ls > 300u && ls <= 998u) sh4_saveload_status_frame(2);
+        else if (ls >= 999u) sh4_saveload_hold_frame(true);   // closing (back to the title)
+    } else if (sh4_hd_pause_enabled() && MEM32(0x01236D4Cu) == 4u && MEM32(0x01236D50u) >= 3u) {
+        sh4_saveload_hold_frame(true);                          // title load state leaving
     }
     // Dev aid: SH4_LOG_STATE=1 logs every change of SH4's state stack
     // (depth 0x01236D48, states 0x01236D4C[15]).

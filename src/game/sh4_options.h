@@ -33,3 +33,4 @@ bool sh4_saveload_active(void);
 int sh4_saveload_list_frame(bool save_mode, uint32_t mode, int top, int cur, bool *click, bool *back);
 int sh4_saveload_yn_frame(int yn, int kind, bool *click);   // kind 0 overwrite, 1 delete?, 2 other
 void sh4_saveload_status_frame(int status);
+void sh4_saveload_hold_frame(bool closing);

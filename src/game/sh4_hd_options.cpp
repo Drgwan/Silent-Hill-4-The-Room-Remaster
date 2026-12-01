@@ -3869,7 +3869,9 @@ bool g_t4_press_any_next = true;      // first title of the session, and after t
 bool modern_title_active(void) {
     if (!g_sh3_config.modern_mode || !g_t4.initialized) return false;
     if (rt_frame - g_t4.last_state_frame > 3) return false;
-    return g_t4.state_sub == 2u || g_t4.state_sub == 3u || g_t4.state_sub == 100u || g_t4.state_sub == 101u;
+    // Sub-states 0/1 (title being built) are covered too: SH4 already draws its own title menu there,
+    // which flashed for a frame or three whenever the title came back (attract movie, Load, Options).
+    return g_t4.state_sub <= 3u || g_t4.state_sub == 100u || g_t4.state_sub == 101u;
 }
 
 void modern_title_mark_bg_frame(void) {}
@@ -3885,6 +3887,7 @@ void sh4_title_state_frame(uint32_t sub, float native_black, bool attract) {
     }
     if (attract) g_t4_press_any_next = true;   // idle: the attract movie starts
     g_t4.last_state_frame = rt_frame;
+    if (sub != g_t4.state_sub) rt_log("SH4TITLE f=%d sub %u -> %u fade %.2f", rt_frame, g_t4.state_sub, sub, native_black);
     g_t4.state_sub = sub;
     g_t4.native_black = clamp_f(native_black, 0.0f, 1.0f);
 }
@@ -4169,6 +4172,7 @@ void modern_render_title_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
     {   // fades: our open fade and SH4's own title fade-in / fade-out
         float in_black = 1.0f - ease_out_cubic(clamp_f(static_cast<float>(now - g_t4.open_ms) * 0.001f / 0.30f, 0.0f, 1.0f));
         float black = std::max(in_black, g_t4.native_black);
+        if (g_t4.state_sub <= 1u) black = 1.0f;   // title still being built: stay black until SH4's fade-in starts
         if (black > 0.004f)
             dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(0, 0, 0, static_cast<int>(black * 255.0f + 0.5f)));
     }
@@ -4252,7 +4256,8 @@ struct Sh4SaveUi {
     bool save_mode = false;
     uint32_t mode = 0;
     int top = 0, cur = 0;
-    int list_frame = -100, yn_frame = -100, status_frame = -100;
+    int list_frame = -100, yn_frame = -100, status_frame = -100, hold_frame = -100;
+    Uint64 close_ms = 0;       // SH4 is closing the screen: fade to black from here
     int yn = 1;
     int yn_kind = 0;
     int status = 0;            // 1 loading, 2 loaded, 3 saving, 4 saved, 5 deleting, 6 deleted
@@ -4291,7 +4296,16 @@ bool sl_mouse(float *mx, float *my, bool *lmb, bool *rmb) { return rt_get_ui_mou
 
 bool sh4_saveload_active(void) {
     int f = rt_frame;
-    return (f - g_sl4.list_frame) <= 2 || (f - g_sl4.yn_frame) <= 2 || (f - g_sl4.status_frame) <= 2;
+    return (f - g_sl4.list_frame) <= 2 || (f - g_sl4.yn_frame) <= 2 || (f - g_sl4.status_frame) <= 2 ||
+           (f - g_sl4.hold_frame) <= 2;
+}
+
+// SH4 is still inside its save/load screen (between the list, the question and the progress message,
+// or closing it): keep the HD screen up so the original never shows through. closing = fade to black.
+void sh4_saveload_hold_frame(bool closing) {
+    if (!sh4_saveload_active()) return;   // only continue a screen we were already showing
+    g_sl4.hold_frame = rt_frame;
+    if (closing && g_sl4.close_ms == 0) g_sl4.close_ms = SDL_GetTicks();
 }
 
 // From the wrapped list input. Returns the row (0..9) the mouse moved onto (-1 none); *click = row
@@ -4299,6 +4313,7 @@ bool sh4_saveload_active(void) {
 int sh4_saveload_list_frame(bool save_mode, uint32_t mode, int top, int cur, bool *click, bool *back) {
     *click = false; *back = false;
     if (!sh4_saveload_active()) { g_sl4.open_ms = SDL_GetTicks(); g_sl4.prev_lmb = g_sl4.prev_rmb = true; }
+    g_sl4.close_ms = 0;
     g_sl4.save_mode = save_mode; g_sl4.mode = mode; g_sl4.top = top; g_sl4.cur = cur;
     g_sl4.list_frame = rt_frame;
     float mx = 0, my = 0; bool lmb = false, rmb = false;
@@ -4540,5 +4555,9 @@ void modern_render_saveload_menu(float vp_x, float vp_y, float vp_w, float vp_h)
         nx += gap;
         draw_role_prompt(dl, sans, serif, nx, by, scale, a, PROMPT_ROLE_CANCEL, "Back", &nx);
         if (w_del > 0.0f) { nx += gap; draw_keycap_prompt(dl, sans, serif, nx, by, scale, a, "DEL", "Delete", nullptr); }
+    }
+    if (g_sl4.close_ms) {   // SH4 closing its screen: fade the HD screen to black
+        float ct = clamp_f(static_cast<float>(SDL_GetTicks() - g_sl4.close_ms) * 0.001f / 0.30f, 0.0f, 1.0f);
+        dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(0, 0, 0, static_cast<int>(255.0f * ct)));
     }
 }
