@@ -717,6 +717,37 @@ extern "C" void sub_0055ABF0(void) {
     sh4_dev_warp_tick();
     sh4_ctrl_probe_tick();
     sh4_controls_frame();
+    {   // Position trail (always on, 1/s): lets a bug at "4:21" in a player's video be found and re-created.
+        static Uint64 s_next_pos = 0;
+        const Uint64 now_ms = SDL_GetTicks();
+        // Dev: SH4_TELEPORT="x,z[,yaw]" puts Henry there 3 s after he first has control (re-create a spot).
+        static float tp[3] = {0, 0, 0};
+        static int tp_n = -1;
+        static Uint64 tp_at = 0;
+        if (tp_n < 0) {
+            tp_n = 0;
+            if (const char *e = getenv("SH4_TELEPORT")) tp_n = sscanf(e, "%f,%f,%f", &tp[0], &tp[1], &tp[2]);
+        }
+        if (tp_n >= 2) {
+            if (sh4_player_control_active() && tp_at == 0) tp_at = now_ms + 3000u;
+            if (tp_at && now_ms >= tp_at) {
+                if (uint32_t pl = MEM32(0x00FD5BA0u)) {
+                    MEMF(pl + 0x40u) = tp[0]; MEMF(pl + 0x48u) = tp[1];
+                    MEMF(0x00FD5AF0u) = tp[0]; MEMF(0x00FD5AF8u) = tp[1];
+                    if (tp_n >= 3) MEMF(pl + 0x84u) = tp[2];
+                    rt_log("SH4 teleport -> x=%.1f z=%.1f", tp[0], tp[1]);
+                }
+                tp_n = 0;
+            }
+        }
+        if (now_ms >= s_next_pos && MEM32(0x01236D4Cu) == 6u) {
+            s_next_pos = now_ms + 1000u;
+            const uint32_t pl = MEM32(0x00FD5BA0u);
+            if (pl) rt_log("SH4POS t=%.1f w=%u r=%u x=%.1f y=%.1f z=%.1f yaw=%.3f pitch=%.3f ctrl=%d", now_ms * 0.001,
+                           MEM32(0x00FD5A90u), MEM32(0x00FD5A94u), MEMF(pl + 0x40u), MEMF(pl + 0x44u), MEMF(pl + 0x48u),
+                           MEMF(pl + 0x84u), MEMF(0x01083510u), sh4_player_control_active() ? 1 : 0);
+        }
+    }
     static const char *log_cam_env = getenv("SH4_LOG_CAM");
     static const bool log_cam = log_cam_env != nullptr;
     static const bool log_every = log_cam && log_cam_env[0] == '2';
