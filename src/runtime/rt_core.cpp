@@ -2,6 +2,7 @@
 #include "../game/game_config.h"
 
 #include <windows.h>
+#include <io.h>
 #include <cstdarg>
 #include <mutex>
 #include <string>
@@ -654,6 +655,7 @@ void sh3_save_config(void) {
     if (g_sh3_config.sh3_control_type >= 0)  fprintf(f, "control_type=%d\n", g_sh3_config.sh3_control_type);
     if (g_sh3_config.single_core_audio) fprintf(f, "cores=1\n");
     fflush(f);
+    _commit(_fileno(f));   // write through to disk: a crash right after changing a setting must not lose it
     fclose(f);
 }
 

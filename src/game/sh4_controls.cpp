@@ -94,13 +94,15 @@ bool sh4_fg_gameplay_now(void) {
     static Uint64 s_since = 0, s_last_switch = 0;
     static bool s_prev_now = false;
     const Uint64 t = SDL_GetTicks();
-    const bool now = MEM32(kStateTop) == 6u && !menus_open() && rt_frame - s_any_ctrl_frame <= 3;
+    const bool focused = rt_window_focused() || getenv("SH4_RUN_UNFOCUSED") != nullptr;
+    const bool now = focused && MEM32(kStateTop) == 6u && !menus_open() && rt_frame - s_any_ctrl_frame <= 3;
     if (now != s_prev_now) { s_prev_now = now; s_since = t; }
     const Uint64 steady = t - s_since;
     const bool may_switch = t - s_last_switch >= 3000u || s_last_switch == 0u;
     bool want = s_ok;
     if (!s_ok && now && steady >= 1500u && may_switch) want = true;
     if (s_ok && !now && steady >= 250u && may_switch) want = false;
+    if (s_ok && !focused) want = false;   // alt-tab: off right away, never wait out the 3 s rule
     if (want != s_ok) {
         s_ok = want;
         s_last_switch = t;
@@ -130,6 +132,18 @@ void sh4_controls_note_tp_turn(void) {
 
 void sh4_controls_frame(void) {
     sh4_ots_frame_end();
+    // Alt-tab in gameplay: open the pause menu (the game no longer stops itself when unfocused).
+    {
+        static bool s_was_focused = true;
+        static const bool run_unfocused = getenv("SH4_RUN_UNFOCUSED") != nullptr;   // dev/testing
+        const bool focused = rt_window_focused();
+        if (s_was_focused && !focused && !run_unfocused && MEM32(kStateTop) == 6u && !menus_open() &&
+            rt_frame - s_any_ctrl_frame <= 3) {
+            rt_log("SH4 focus lost in gameplay: opening the pause menu");
+            sh4_ui_tap_key(0x01u);   // Escape
+        }
+        s_was_focused = focused;
+    }
     if (s_test_n < 0) load_test_mouse();
     bool active = sh4_modern_mkb() && sh4_player_control_active();
 

@@ -664,11 +664,12 @@ SH3_WINAPI(u32_RedrawWindow, "RedrawWindow", 4) { return 1; }
 SH3_WINAPI(u32_ClipCursor, "ClipCursor", 1) { return 1; }
 SH3_WINAPI(u32_SetForegroundWindow, "SetForegroundWindow", 1) { return 1; }
 SH3_WINAPI(u32_GetForegroundWindow, "GetForegroundWindow", 0) {
-    // SH4's main loop minimizes and pauses itself while not the foreground window
-    // (original alt-tab behavior, kept). SH4_RUN_UNFOCUSED=1 (dev/testing) keeps it running.
-    static const bool run_unfocused = getenv("SH4_RUN_UNFOCUSED") != nullptr;
-    if (run_unfocused) return HWND_MAIN;
-    return (rt_window_focused() || rt_ui_mouse_test_active(nullptr)) ? HWND_MAIN : 0u;
+    // SH4's main loop minimizes and stops itself while not the foreground window. With NVIDIA Frame
+    // Generation that stop leaves queued generated frames waiting forever: the driver hung and froze the
+    // whole PC on alt-tab (log: "Frame rate over 100ms" then DLSS-G fence timeouts). So the game always
+    // sees itself in front and keeps presenting; losing focus in gameplay opens the pause menu instead
+    // (sh4_controls_frame) and frame generation switches off while unfocused.
+    return HWND_MAIN;
 }
 SH3_WINAPI(u32_SetFocus, "SetFocus", 1) { return HWND_MAIN; }
 SH3_WINAPI(u32_FindWindowA, "FindWindowA", 2) { return 0; }
