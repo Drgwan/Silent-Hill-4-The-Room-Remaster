@@ -711,6 +711,7 @@ static const wchar_t *kKnownRemasterFiles[] = {
     L"vcruntime140.dll",
     L"vcruntime140_1.dll",
     L"assets\\controller_ps.png",
+    L"assets\\button_prompts.png",
     L"assets\\controller_xbox.png",
     L"assets\\options_bg.png",
     L"assets\\save_overlay.png",

@@ -102,3 +102,8 @@ Silent Hill 3: Definitive Edition compiles against or integrates with the follow
 ## GPL-3.0 Notice for Optional Vendor Runtime DLLs
 
 Silent Hill 3: Definitive Edition dynamically discovers and loads optional vendor upscaling/frame-generation DLLs (NVIDIA Streamline / DLSS and AMD FidelityFX / FSR) at runtime. Those vendor binaries are independent third-party modules distributed under their respective vendor licenses and are not required to compile or run the core GPL-3.0 codebase when upscaling backends are absent or disabled.
+
+## Xelu's FREE Controller Prompts
+
+Button prompt icons in `assets/button_prompts.png`. By Nicolae "Xelu" Berbece (Those Awesome Guys), updated by Paul Paun (2021).
+https://thoseawesomeguys.com/prompts/ — "All of the assets are in the public domain under Creative Commons 0 (CC0)."

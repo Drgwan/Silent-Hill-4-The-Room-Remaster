@@ -11,6 +11,7 @@ uint64_t d3d12_get_options_bg_tex(uint32_t *out_w, uint32_t *out_h);
 uint64_t d3d12_get_save_bg_tex(uint32_t *out_w, uint32_t *out_h);
 uint64_t d3d12_get_save_portrait_tex(uint32_t *out_w, uint32_t *out_h);
 uint64_t d3d12_get_xbox_ctrl_tex(uint32_t *out_w, uint32_t *out_h);
+uint64_t d3d12_get_prompt_atlas_tex(uint32_t *out_w, uint32_t *out_h);
 uint64_t d3d12_get_ps_ctrl_tex(uint32_t *out_w, uint32_t *out_h);
 uint64_t d3d12_get_boot_konami_tex(uint32_t *out_w, uint32_t *out_h);
 uint64_t d3d12_get_boot_kcet_tex(uint32_t *out_w, uint32_t *out_h);

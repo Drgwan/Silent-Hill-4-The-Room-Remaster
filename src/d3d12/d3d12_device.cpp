@@ -77,6 +77,12 @@ uint64_t d3d12_get_xbox_ctrl_tex(uint32_t *out_w, uint32_t *out_h) {
     return g_dx.xbox_ctrl_tex ? static_cast<uint64_t>(g_dx.xbox_ctrl_srv_gpu.ptr) : 0ull;
 }
 
+uint64_t d3d12_get_prompt_atlas_tex(uint32_t *out_w, uint32_t *out_h) {
+    if (out_w) *out_w = g_dx.prompt_atlas_w;
+    if (out_h) *out_h = g_dx.prompt_atlas_h;
+    return g_dx.prompt_atlas_tex ? static_cast<uint64_t>(g_dx.prompt_atlas_srv_gpu.ptr) : 0ull;
+}
+
 uint64_t d3d12_get_ps_ctrl_tex(uint32_t *out_w, uint32_t *out_h) {
     if (out_w) *out_w = g_dx.ps_ctrl_w;
     if (out_h) *out_h = g_dx.ps_ctrl_h;
@@ -2108,6 +2114,10 @@ static void load_pause_logo_texture(void) {
                         &g_dx.xbox_ctrl_tex, &g_dx.xbox_ctrl_alloc,
                         &g_dx.xbox_ctrl_srv_cpu, &g_dx.xbox_ctrl_srv_gpu,
                         &g_dx.xbox_ctrl_w, &g_dx.xbox_ctrl_h);
+    load_rgba_png_asset(L"button_prompts.png", "Button prompt icons (Xelu's FREE Controller Prompts, CC0)",
+                        &g_dx.prompt_atlas_tex, &g_dx.prompt_atlas_alloc,
+                        &g_dx.prompt_atlas_srv_cpu, &g_dx.prompt_atlas_srv_gpu,
+                        &g_dx.prompt_atlas_w, &g_dx.prompt_atlas_h);
     load_rgba_png_asset(L"controller_ps.png", "PlayStation controller diagram",
                         &g_dx.ps_ctrl_tex, &g_dx.ps_ctrl_alloc,
                         &g_dx.ps_ctrl_srv_cpu, &g_dx.ps_ctrl_srv_gpu,
@@ -2539,6 +2549,7 @@ void d3d12_shutdown(void) {
     release_ma(g_dx.save_bg_tex, g_dx.save_bg_alloc);
     release_ma(g_dx.save_portrait_tex, g_dx.save_portrait_alloc);
     release_ma(g_dx.xbox_ctrl_tex, g_dx.xbox_ctrl_alloc);
+    release_ma(g_dx.prompt_atlas_tex, g_dx.prompt_atlas_alloc);
     release_ma(g_dx.ps_ctrl_tex, g_dx.ps_ctrl_alloc);
     release_ma(g_dx.boot_konami_tex, g_dx.boot_konami_alloc);
     release_ma(g_dx.boot_kcet_tex, g_dx.boot_kcet_alloc);

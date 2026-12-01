@@ -300,6 +300,12 @@ struct Dx12Core {
     D3D12_GPU_DESCRIPTOR_HANDLE xbox_ctrl_srv_gpu{};
     uint32_t xbox_ctrl_w = 0, xbox_ctrl_h = 0;
 
+    ID3D12Resource *prompt_atlas_tex = nullptr;
+    D3D12MA::Allocation *prompt_atlas_alloc = nullptr;
+    D3D12_CPU_DESCRIPTOR_HANDLE prompt_atlas_srv_cpu{};
+    D3D12_GPU_DESCRIPTOR_HANDLE prompt_atlas_srv_gpu{};
+    uint32_t prompt_atlas_w = 0, prompt_atlas_h = 0;
+
     ID3D12Resource *ps_ctrl_tex = nullptr;
     D3D12MA::Allocation *ps_ctrl_alloc = nullptr;
     D3D12_CPU_DESCRIPTOR_HANDLE ps_ctrl_srv_cpu{};

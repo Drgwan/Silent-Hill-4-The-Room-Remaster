@@ -5,6 +5,7 @@
 // SH3-specific game-memory hooks (native SH3 settings, SH3 sound calls) are removed;
 // rows whose feature is not wired for SH4 yet are shown locked ("Coming Soon").
 #include "definitive_ui.h"
+#include "prompt_icons_gen.h"
 #include "game_config.h"
 #include "sh4_options.h"
 #include "../runtime/rt.h"
@@ -19,6 +20,7 @@
 #include <cfloat>
 #include <cstring>
 #include <cstdio>
+#include <cctype>
 #include <unordered_map>
 
 // ---- SH3 game-memory shim -------------------------------------------------------
@@ -152,6 +154,76 @@ static void draw_smooth_radial_glow(ImDrawList *dl, float cx, float cy, float ha
     dl->AddRectFilledMultiColor(ImVec2(cx, cy), ImVec2(cx + half_w, cy + half_h), c_mid, c_0, c_0, c_0);
 }
 
+// ---- Button prompt icons: Xelu's FREE Controller Prompts (CC0), assets/button_prompts.png
+static int prompt_icon_index(const char *name) {
+    for (const PromptIconEntry &e : kPromptIcons) if (strcmp(e.name, name) == 0) return e.index;
+    return -1;
+}
+
+static bool prompt_atlas_ready(void) {
+    uint32_t w = 0, h = 0;
+    return d3d12_get_prompt_atlas_tex(&w, &h) != 0ull && w != 0u && h != 0u;
+}
+
+// Draws the named icon as a size x size square whose left edge is x, centred on cy.
+static bool draw_prompt_icon(ImDrawList *dl, const char *name, float x, float cy, float size, float alpha) {
+    int idx = prompt_icon_index(name);
+    uint32_t aw = 0, ah = 0;
+    uint64_t tex = d3d12_get_prompt_atlas_tex(&aw, &ah);
+    if (idx < 0 || tex == 0ull || aw == 0u || ah == 0u) return false;
+    const float pad = 0.5f * static_cast<float>(kPromptAtlasCell - kPromptAtlasIcon);
+    const float px = static_cast<float>((idx % kPromptAtlasCols) * kPromptAtlasCell) + pad;
+    const float py = static_cast<float>((idx / kPromptAtlasCols) * kPromptAtlasCell) + pad;
+    const float icon = static_cast<float>(kPromptAtlasIcon);
+    dl->AddImage(static_cast<ImTextureID>(tex), ImVec2(x, cy - size * 0.5f), ImVec2(x + size, cy + size * 0.5f),
+                 ImVec2(px / aw, py / ah), ImVec2((px + icon) / aw, (py + icon) / ah),
+                 IM_COL32(255, 255, 255, static_cast<int>(255.0f * std::clamp(alpha, 0.0f, 1.0f))));
+    return true;
+}
+
+// Keyboard / mouse label ("ENTER", "LShift", "Up", "LMB", "F5", "Q") -> icon name, or nullptr.
+static const char *key_label_icon(const char *lbl) {
+    static char buf[48];
+    char up[32] = {};
+    for (int i = 0; lbl[i] && i < 31; i++) up[i] = static_cast<char>(toupper(static_cast<unsigned char>(lbl[i])));
+    static const struct { const char *from, *to; } kMap[] = {
+        {"ENTER", "KB_ENTER"}, {"NUM ENTER", "KB_ENTER"}, {"ESC", "KB_ESC"}, {"DEL", "KB_DEL"}, {"DELETE", "KB_DEL"},
+        {"SPACE", "KB_SPACE"}, {"TAB", "KB_TAB"}, {"BACKSPACE", "KB_BACKSPACE"}, {"LSHIFT", "KB_SHIFT"},
+        {"RSHIFT", "KB_SHIFT"}, {"SHIFT", "KB_SHIFT"}, {"LCTRL", "KB_CTRL"}, {"RCTRL", "KB_CTRL"}, {"CTRL", "KB_CTRL"},
+        {"LALT", "KB_ALT"}, {"RALT", "KB_ALT"}, {"ALT", "KB_ALT"}, {"UP", "KB_ARROW_UP"}, {"DOWN", "KB_ARROW_DOWN"},
+        {"LEFT", "KB_ARROW_LEFT"}, {"RIGHT", "KB_ARROW_RIGHT"}, {"LMB", "KB_MOUSE_LEFT"}, {"RMB", "KB_MOUSE_RIGHT"},
+        {"MMB", "KB_MOUSE_MIDDLE"}, {"PGUP", "KB_PAGE_UP"}, {"PGDN", "KB_PAGE_DOWN"}, {"HOME", "KB_HOME"},
+        {"END", "KB_END"}, {"INSERT", "KB_INSERT"}, {"CAPSLOCK", "KB_CAPS_LOCK"}, {"-", "KB_MINUS"},
+        {"=", "KB_PLUS"}, {"[", "KB_BRACKET_LEFT"}, {"]", "KB_BRACKET_RIGHT"}, {";", "KB_SEMICOLON"},
+        {"'", "KB_QUOTE"}, {"`", "KB_TILDA"}, {"/", "KB_SLASH"}, {",", "KB_MARK_LEFT"}, {".", "KB_MARK_RIGHT"},
+        {"NUM *", "KB_ASTERISK"}, {"NUM +", "KB_PLUS"}, {"NUM -", "KB_MINUS"},
+    };
+    for (const auto &m : kMap) if (strcmp(up, m.from) == 0) return m.to;
+    snprintf(buf, sizeof(buf), "KB_%s", up);   // letters, digits, F1-F12
+    return prompt_icon_index(buf) >= 0 ? buf : nullptr;
+}
+
+// Controller label ("LB", "R1", "A", "Cross (X)", "D-Pad Up", "Options", ...) -> icon name, or nullptr.
+static const char *pad_label_icon(const char *lbl, bool is_ps) {
+    static const struct { const char *from, *xb, *ps; } kMap[] = {
+        {"A", "XB_A", nullptr}, {"B", "XB_B", nullptr}, {"X", "XB_X", nullptr}, {"Y", "XB_Y", nullptr},
+        {"Cross (X)", nullptr, "PS_CROSS"}, {"Circle (O)", nullptr, "PS_CIRCLE"}, {"Square", nullptr, "PS_SQUARE"},
+        {"Triangle", nullptr, "PS_TRIANGLE"}, {"LB", "XB_LB", nullptr}, {"RB", "XB_RB", nullptr},
+        {"LT", "XB_LT", nullptr}, {"RT", "XB_RT", nullptr}, {"L1", nullptr, "PS_L1"}, {"R1", nullptr, "PS_R1"},
+        {"L2", nullptr, "PS_L2"}, {"R2", nullptr, "PS_R2"}, {"View", "XB_VIEW", nullptr}, {"Menu", "XB_MENU", nullptr},
+        {"Touchpad", nullptr, "PS_TOUCHPAD"}, {"Options", nullptr, "PS_OPTIONS"}, {"L3", "XB_L3", "PS_L3"},
+        {"R3", "XB_R3", "PS_R3"}, {"D-Pad Up", "XB_DPAD_UP", "PS_DPAD_UP"}, {"D-Pad Down", "XB_DPAD_DOWN", "PS_DPAD_DOWN"},
+        {"D-Pad Left", "XB_DPAD_LEFT", "PS_DPAD_LEFT"}, {"D-Pad Right", "XB_DPAD_RIGHT", "PS_DPAD_RIGHT"},
+    };
+    for (const auto &m : kMap) if (strcmp(lbl, m.from) == 0) {
+        const char *r = is_ps ? m.ps : m.xb;
+        if (r) return r;
+    }
+    return nullptr;
+}
+
+static float prompt_icon_size(float scale) { return 34.0f * scale; }
+
 // ---- upstream definitive_ui.cpp 389-426
 static void draw_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
                                float scale, float alpha, const char *key_lbl, const char *action_lbl,
@@ -164,6 +236,17 @@ static void draw_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, floa
     float a_sz = 22.0f * scale;
     ImVec2 ksz = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, key_lbl);
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    if (const char *icon = key_label_icon(key_lbl)) {
+        float isz = prompt_icon_size(scale);
+        if (draw_prompt_icon(dl, icon, x, cy, isz, alpha)) {
+            float ax = x + isz + 6.0f * scale;
+            float ay = cy - asz.y * 0.5f - 1.0f * scale;
+            dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale), IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha)), action_lbl);
+            dl->AddText(serif, a_sz, ImVec2(ax, ay), IM_COL32(230, 222, 210, static_cast<int>(240.0f * alpha)), action_lbl);
+            if (out_next_x) *out_next_x = ax + asz.x;
+            return;
+        }
+    }
 
     float pad_x = 9.0f * scale;
     float pad_y = 4.0f * scale;
@@ -199,6 +282,7 @@ static float measure_keycap_prompt(ImFont *sans, ImFont *serif, float scale,
     float a_sz = 22.0f * scale;
     ImVec2 ksz = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, key_lbl);
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    if (key_label_icon(key_lbl) && prompt_atlas_ready()) return prompt_icon_size(scale) + 6.0f * scale + asz.x;
     return (ksz.x + 18.0f * scale) + 10.0f * scale + asz.x;
 }
 
@@ -214,6 +298,24 @@ static void draw_arrow_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif
     float a_sz = 22.0f * scale;
     ImVec2 ref_k = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, "ESC");
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    if (prompt_atlas_ready()) {
+        const int style = rt_get_active_prompt_style();
+        const float isz = prompt_icon_size(scale);
+        float ix = x;
+        if (style == PROMPT_KEYBOARD) {
+            draw_prompt_icon(dl, horizontal ? "KB_ARROW_LEFT" : "KB_ARROW_UP", ix, cy, isz, alpha);
+            ix += isz * 0.86f;
+            draw_prompt_icon(dl, horizontal ? "KB_ARROW_RIGHT" : "KB_ARROW_DOWN", ix, cy, isz, alpha);
+        } else {
+            draw_prompt_icon(dl, style == PROMPT_PS ? "PS_DPAD" : "XB_DPAD", ix, cy, isz, alpha);
+        }
+        float ax = ix + isz + 6.0f * scale;
+        float ay = cy - asz.y * 0.5f - 1.0f * scale;
+        dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale), IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha)), action_lbl);
+        dl->AddText(serif, a_sz, ImVec2(ax, ay), IM_COL32(230, 222, 210, static_cast<int>(240.0f * alpha)), action_lbl);
+        if (out_next_x) *out_next_x = ax + asz.x;
+        return;
+    }
 
     float box_h = ref_k.y + 8.0f * scale;
     float cap_w = box_h * 1.08f;
@@ -266,6 +368,11 @@ static float measure_arrow_keycap_prompt(ImFont *sans, ImFont *serif, float scal
     float a_sz = 22.0f * scale;
     ImVec2 ref_k = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, "ESC");
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    if (prompt_atlas_ready()) {
+        const float isz = prompt_icon_size(scale);
+        const float icons = rt_get_active_prompt_style() == PROMPT_KEYBOARD ? isz * 1.86f : isz;
+        return icons + 6.0f * scale + asz.x;
+    }
     float box_h = ref_k.y + 8.0f * scale;
     float cap_w = box_h * 1.08f;
     return (cap_w * 2.0f + 4.0f * scale) + 10.0f * scale + asz.x;
@@ -336,6 +443,24 @@ static void draw_dual_pill_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, f
     ImVec2 s2 = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, k2);
     ImVec2 sl = serif->CalcTextSizeA(a_sz * 0.92f, FLT_MAX, 0.0f, "/");
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    {
+        const bool ps = rt_get_active_prompt_style() == PROMPT_PS;
+        const char *i1 = rounded_bumper ? pad_label_icon(k1, ps) : key_label_icon(k1);
+        const char *i1c = i1;   // key_label_icon reuses a static buffer: draw the first before resolving the second
+        const float isz = prompt_icon_size(scale);
+        if (i1c && prompt_atlas_ready()) {
+            draw_prompt_icon(dl, i1c, x, cy, isz, alpha);
+            const char *i2 = rounded_bumper ? pad_label_icon(k2, ps) : key_label_icon(k2);
+            if (i2 && draw_prompt_icon(dl, i2, x + isz * 0.92f, cy, isz, alpha)) {
+                float ax = x + isz * 1.92f + 6.0f * scale;
+                float ay = cy - asz.y * 0.5f - 1.0f * scale;
+                dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale), IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha)), action_lbl);
+                dl->AddText(serif, a_sz, ImVec2(ax, ay), IM_COL32(230, 222, 210, static_cast<int>(240.0f * alpha)), action_lbl);
+                if (out_next_x) *out_next_x = ax + asz.x;
+                return;
+            }
+        }
+    }
 
     float pad_x = (rounded_bumper ? 9.5f : 8.0f) * scale;
     float pad_y = 4.0f * scale;
@@ -382,6 +507,9 @@ static float measure_dual_pill_prompt(ImFont *sans, ImFont *serif, float scale,
     ImVec2 s2 = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, k2);
     ImVec2 sl = serif->CalcTextSizeA(a_sz * 0.92f, FLT_MAX, 0.0f, "/");
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    if (prompt_atlas_ready() && (rounded_bumper ? pad_label_icon(k1, rt_get_active_prompt_style() == PROMPT_PS) != nullptr
+                                                : key_label_icon(k1) != nullptr))
+        return prompt_icon_size(scale) * 1.92f + 6.0f * scale + asz.x;
     float pad_x = (rounded_bumper ? 9.5f : 8.0f) * scale;
     float box_h = std::max(s1.y, s2.y) + 8.0f * scale;
     float w1 = std::max(box_h * 1.05f, s1.x + pad_x * 2.0f);
@@ -405,6 +533,7 @@ static float measure_role_prompt(ImFont *sans, ImFont *serif, float scale,
     float r = 12.0f * scale;
     float a_sz = 22.0f * scale;
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
+    if (prompt_atlas_ready()) return prompt_icon_size(scale) + 6.0f * scale + asz.x;
     return r * 2.0f + 10.0f * scale + asz.x;
 }
 
@@ -434,11 +563,17 @@ static void draw_role_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float 
     }
     int fk = (role == PROMPT_ROLE_CONFIRM) ? 0 : ((role == PROMPT_ROLE_CANCEL) ? 1 : 2);
     float r = 12.0f * scale;
-    draw_face_btn_badge(dl, sans, x + r, cy, r, alpha, style, fk);
+    static const char *kFaceXb[4] = {"XB_A", "XB_B", "XB_X", "XB_Y"};
+    static const char *kFacePs[4] = {"PS_CROSS", "PS_CIRCLE", "PS_SQUARE", "PS_TRIANGLE"};
+    float icon_w = r * 2.0f + 10.0f * scale;
+    if (draw_prompt_icon(dl, (style == PROMPT_PS ? kFacePs : kFaceXb)[fk & 3], x, cy, prompt_icon_size(scale), alpha))
+        icon_w = prompt_icon_size(scale) + 6.0f * scale;
+    else
+        draw_face_btn_badge(dl, sans, x + r, cy, r, alpha, style, fk);
 
     float a_sz = 22.0f * scale;
     ImVec2 asz = serif->CalcTextSizeA(a_sz, FLT_MAX, 0.0f, action_lbl);
-    float ax = x + r * 2.0f + 10.0f * scale;
+    float ax = x + icon_w;
     float ay = cy - asz.y * 0.5f - 1.0f * scale;
     dl->AddText(serif, a_sz, ImVec2(ax + 1.2f * scale, ay + 1.4f * scale),
                 IM_COL32(0, 0, 0, static_cast<int>(210.0f * alpha)), action_lbl);
@@ -3163,7 +3298,16 @@ void modern_render_options_menu(float vp_x, float vp_y, float vp_w, float vp_h) 
                 ImU32 kcol = is_cap
                     ? IM_COL32(252, 198, 134, static_cast<int>((185.0f + 70.0f * sinf(t_sec * 6.0f)) * body_alpha))
                     : col;
-                draw_tracked_text_left(dl, serif, row_sz, val_x, cy - row_sz * 0.52f, row_track,
+                float tx = val_x;
+                if (!is_cap) {   // icon of the bound key / button in front of its name
+                    const char *icon = (row.kind == OPT_KIND_KEY)
+                        ? key_label_icon(val_str)
+                        : pad_label_icon(val_str, g_sh3_config.control_scheme == SCHEME_PS);
+                    const float isz = row_sz * 1.45f;
+                    if (icon && draw_prompt_icon(dl, icon, val_x - 4.0f * scale, cy, isz, body_alpha))
+                        tx = val_x + isz + 2.0f * scale;
+                }
+                draw_tracked_text_left(dl, serif, row_sz, tx, cy - row_sz * 0.52f, row_track,
                                        kcol, shd, 1.8f * scale, val_str);
             } else {
                 draw_tracked_text_left(dl, serif, row_sz * 0.94f, val_x, cy - row_sz * 0.50f, row_track,

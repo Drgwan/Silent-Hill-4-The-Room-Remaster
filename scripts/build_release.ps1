@@ -45,6 +45,7 @@ $AssetFiles = @(
     "save_overlay.png",
     "controller_xbox.png",
     "controller_ps.png",
+    "button_prompts.png",
     "sh4r_splash_4k.png",
     "warning_bg.png"
 )
