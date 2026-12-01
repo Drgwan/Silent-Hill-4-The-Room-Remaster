@@ -6,6 +6,7 @@
 // rows whose feature is not wired for SH4 yet are shown locked ("Coming Soon").
 #include "definitive_ui.h"
 #include "prompt_icons_gen.h"
+#include "ui_lang.h"
 #include "game_config.h"
 #include "sh4_options.h"
 #include "../runtime/rt.h"
@@ -98,12 +99,22 @@ static float ease_in_out_cubic(float t) {
 }
 
 // ---- upstream definitive_ui.cpp 335-346
+static const char *utf8_next(const char *p) {
+    unsigned char c0 = static_cast<unsigned char>(*p);
+    if ((c0 & 0xF8u) == 0xF0u && p[1] && p[2] && p[3]) return p + 4;
+    if ((c0 & 0xF0u) == 0xE0u && p[1] && p[2]) return p + 3;
+    if ((c0 & 0xE0u) == 0xC0u && p[1]) return p + 2;
+    return p + 1;
+}
+
 static float measure_tracked_text(ImFont *font, float font_size, float tracking, const char *text) {
+    text = ui_text(text);
     if (!font || !text || !*text) return 0.0f;
+    if (ui_text_is_rtl(text)) return font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text).x;   // joined script: no tracking
     float w = 0.0f;
     int n = 0;
-    for (const char *p = text; *p; p++) {
-        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, p + 1);
+    for (const char *p = text; *p; p = utf8_next(p)) {
+        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, utf8_next(p));
         w += csz.x;
         n++;
     }
@@ -117,18 +128,29 @@ static void draw_tracked_text_centered(ImDrawList *dl, ImFont *font, float font_
                                        ImU32 col, ImU32 shadow_col, float shadow_off,
                                        const char *text) {
     if (!font || !text || !*text) return;
+    text = ui_text(text);
     float total_w = measure_tracked_text(font, font_size, tracking, text);
     float x = floorf(cx - total_w * 0.5f + 0.5f);
     float y = floorf(top_y + 0.5f);
-
-    for (const char *p = text; *p; p++) {
-        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, p + 1);
+    if (ui_text_is_rtl(text)) {   // joined script: one run, no letter-spacing
         if ((shadow_col >> 24) != 0u) {
-            dl->AddText(font, font_size, ImVec2(x + shadow_off, y + shadow_off * 1.15f), shadow_col, p, p + 1);
+            dl->AddText(font, font_size, ImVec2(x + shadow_off, y + shadow_off * 1.15f), shadow_col, text);
             dl->AddText(font, font_size, ImVec2(x - shadow_off * 0.45f, y + shadow_off * 0.55f),
-                        (shadow_col & 0x00FFFFFFu) | (((shadow_col >> 24) / 2u) << 24), p, p + 1);
+                        (shadow_col & 0x00FFFFFFu) | (((shadow_col >> 24) / 2u) << 24), text);
         }
-        dl->AddText(font, font_size, ImVec2(x, y), col, p, p + 1);
+        dl->AddText(font, font_size, ImVec2(x, y), col, text);
+        return;
+    }
+
+    for (const char *p = text; *p; p = utf8_next(p)) {
+        const char *nx = utf8_next(p);
+        ImVec2 csz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, p, nx);
+        if ((shadow_col >> 24) != 0u) {
+            dl->AddText(font, font_size, ImVec2(x + shadow_off, y + shadow_off * 1.15f), shadow_col, p, nx);
+            dl->AddText(font, font_size, ImVec2(x - shadow_off * 0.45f, y + shadow_off * 0.55f),
+                        (shadow_col & 0x00FFFFFFu) | (((shadow_col >> 24) / 2u) << 24), p, nx);
+        }
+        dl->AddText(font, font_size, ImVec2(x, y), col, p, nx);
         x += csz.x + tracking;
     }
 }
@@ -228,6 +250,7 @@ static float prompt_icon_size(float scale) { return 34.0f * scale; }
 static void draw_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
                                float scale, float alpha, const char *key_lbl, const char *action_lbl,
                                float *out_next_x) {
+    action_lbl = ui_text(action_lbl);
     if (alpha <= 0.01f) {
         if (out_next_x) *out_next_x = x;
         return;
@@ -278,6 +301,7 @@ static void draw_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, floa
 // ---- upstream definitive_ui.cpp 428-435
 static float measure_keycap_prompt(ImFont *sans, ImFont *serif, float scale,
                                    const char *key_lbl, const char *action_lbl) {
+    action_lbl = ui_text(action_lbl);
     float k_sz = 13.5f * scale;
     float a_sz = 22.0f * scale;
     ImVec2 ksz = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, key_lbl);
@@ -290,6 +314,7 @@ static float measure_keycap_prompt(ImFont *sans, ImFont *serif, float scale,
 static void draw_arrow_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
                                      float scale, float alpha, bool horizontal, const char *action_lbl,
                                      float *out_next_x) {
+    action_lbl = ui_text(action_lbl);
     if (alpha <= 0.01f) {
         if (out_next_x) *out_next_x = x;
         return;
@@ -364,6 +389,7 @@ static void draw_arrow_keycap_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif
 
 // ---- upstream definitive_ui.cpp 494-502
 static float measure_arrow_keycap_prompt(ImFont *sans, ImFont *serif, float scale, const char *action_lbl) {
+    action_lbl = ui_text(action_lbl);
     float k_sz = 13.5f * scale;
     float a_sz = 22.0f * scale;
     ImVec2 ref_k = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, "ESC");
@@ -433,6 +459,7 @@ static void draw_face_btn_badge(ImDrawList *dl, ImFont *sans, float cx, float cy
 static void draw_dual_pill_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
                                   float scale, float alpha, const char *k1, const char *k2,
                                   const char *action_lbl, bool rounded_bumper, float *out_next_x) {
+    action_lbl = ui_text(action_lbl);
     if (alpha <= 0.01f) {
         if (out_next_x) *out_next_x = x;
         return;
@@ -501,6 +528,7 @@ static void draw_dual_pill_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, f
 static float measure_dual_pill_prompt(ImFont *sans, ImFont *serif, float scale,
                                       const char *k1, const char *k2, const char *action_lbl,
                                       bool rounded_bumper) {
+    action_lbl = ui_text(action_lbl);
     float k_sz = 13.5f * scale;
     float a_sz = 22.0f * scale;
     ImVec2 s1 = sans->CalcTextSizeA(k_sz, FLT_MAX, 0.0f, k1);
@@ -520,6 +548,7 @@ static float measure_dual_pill_prompt(ImFont *sans, ImFont *serif, float scale,
 // ---- upstream definitive_ui.cpp 618-634
 static float measure_role_prompt(ImFont *sans, ImFont *serif, float scale,
                                  PromptActionRole role, const char *action_lbl) {
+    action_lbl = ui_text(action_lbl);
     int style = rt_get_active_prompt_style();
     if (role == PROMPT_ROLE_TABS) {
         if (style == PROMPT_XBOX) return measure_dual_pill_prompt(sans, serif, scale, "LB", "RB", action_lbl, true);
@@ -541,6 +570,7 @@ static float measure_role_prompt(ImFont *sans, ImFont *serif, float scale,
 static void draw_role_prompt(ImDrawList *dl, ImFont *sans, ImFont *serif, float x, float cy,
                              float scale, float alpha, PromptActionRole role, const char *action_lbl,
                              float *out_next_x) {
+    action_lbl = ui_text(action_lbl);
     if (alpha <= 0.01f) {
         if (out_next_x) *out_next_x = x;
         return;
@@ -613,8 +643,18 @@ static void draw_tracked_text_left(ImDrawList *dl, ImFont *font, float font_size
                                    ImU32 col, ImU32 shadow_col, float shadow_off,
                                    const char *text) {
     if (!font || !text || !*text) return;
+    text = ui_text(text);
     float px = floorf(x + 0.5f);
     float py = floorf(top_y + 0.5f);
+    if (ui_text_is_rtl(text)) {   // joined script: one run, no letter-spacing
+        if ((shadow_col >> 24) != 0u) {
+            dl->AddText(font, font_size, ImVec2(px + shadow_off, py + shadow_off * 1.15f), shadow_col, text);
+            dl->AddText(font, font_size, ImVec2(px - shadow_off * 0.40f, py + shadow_off * 0.55f),
+                        (shadow_col & 0x00FFFFFFu) | (((shadow_col >> 24) / 2u) << 24), text);
+        }
+        dl->AddText(font, font_size, ImVec2(px, py), col, text);
+        return;
+    }
     for (const char *p = text; *p; ) {
         const char *next = p + 1;
         unsigned char c0 = static_cast<unsigned char>(*p);
@@ -636,6 +676,8 @@ static void draw_tracked_text_left(ImDrawList *dl, ImFont *font, float font_size
 // ---- upstream definitive_ui.cpp 1491-1507
 static float measure_tracked_text_utf8(ImFont *font, float font_size, float tracking, const char *text) {
     if (!font || !text || !*text) return 0.0f;
+    text = ui_text(text);
+    if (ui_text_is_rtl(text)) return font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text).x;
     float w = 0.0f;
     int n = 0;
     for (const char *p = text; *p; ) {
@@ -2306,8 +2348,9 @@ static void draw_controller_diagram(ImDrawList *dl, ImFont *serif, ImFont *sans,
         dl->AddLine(ImVec2(mid_x, mid_y), ImVec2(ax, ay), ln_col, line_th * (1.0f + 0.35f * bg));
         dl->AddCircleFilled(ImVec2(bx, by), (2.4f + 1.4f * bg) * scale, dot_col, 12);
 
-        const char *bname = modern_pad_btn_name(bi.btn, is_ps);
-        ImVec2 lsz = serif->CalcTextSizeA(lbl_sz, FLT_MAX, 0.0f, bi.short_lbl);
+        const char *bname = ui_text(modern_pad_btn_name(bi.btn, is_ps));
+        const char *slbl = ui_text(bi.short_lbl);
+        ImVec2 lsz = serif->CalcTextSizeA(lbl_sz, FLT_MAX, 0.0f, slbl);
         ImVec2 bsz = sans->CalcTextSizeA(key_sz, FLT_MAX, 0.0f, bname);
 
         ImU32 txt_col = IM_COL32(
@@ -2349,8 +2392,8 @@ static void draw_controller_diagram(ImDrawList *dl, ImFont *serif, ImFont *sans,
                                     186, 72, 54, static_cast<int>(110.0f * alpha * bg));
         }
 
-        dl->AddText(serif, lbl_sz, ImVec2(tx + 1.2f * scale, ty + 1.3f * scale), shd_col, bi.short_lbl);
-        dl->AddText(serif, lbl_sz, ImVec2(tx, ty), txt_col, bi.short_lbl);
+        dl->AddText(serif, lbl_sz, ImVec2(tx + 1.2f * scale, ty + 1.3f * scale), shd_col, slbl);
+        dl->AddText(serif, lbl_sz, ImVec2(tx, ty), txt_col, slbl);
         dl->AddText(sans,  key_sz, ImVec2(sub_x + 1.0f * scale, sub_y + 1.0f * scale), shd_col, bname);
         dl->AddText(sans,  key_sz, ImVec2(sub_x, sub_y), tag_col, bname);
     }
@@ -4105,8 +4148,8 @@ void modern_render_title_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
     }
 
     if (ui_fade > 0.01f) {   // credits, bottom right
-        static const char *kBuild = "Silent Hill 4: The Room Remaster  |  Work in progress  (DX12)";
-        static const char *kCredit = "Port by Draco  -  based on Silent Hill 3: Definitive Edition by heather.masonn";
+        const char *kBuild = ui_text("Silent Hill 4: The Room Remaster  |  Work in progress  (DX12)");
+        const char *kCredit = ui_text("Port by Draco  -  based on Silent Hill 3: Definitive Edition by heather.masonn");
         static const char *kCopy = "\xC2\xA9 1999-2004 Konami Computer Entertainment Tokyo";
         const float rx = vp_x + vp_w * 0.968f;
         const float sv = 14.0f * scale, sc = 16.0f * scale, sk = 13.5f * scale;
@@ -4359,7 +4402,7 @@ void modern_render_saveload_menu(float vp_x, float vp_y, float vp_w, float vp_h)
                                     IM_COL32(196, 70, 44, static_cast<int>(210.0f * a)), IM_COL32(196, 70, 44, 0),
                                     IM_COL32(196, 70, 44, 0), IM_COL32(196, 70, 44, static_cast<int>(210.0f * a)));
         dl->AddText(serif, 20.0f * scale, ImVec2(lx, vp_y + vp_h * 0.085f + tsz * 1.45f),
-                    IM_COL32(200, 186, 172, static_cast<int>(215.0f * a)), sub);
+                    IM_COL32(200, 186, 172, static_cast<int>(215.0f * a)), ui_text(sub));
     }
 
     // slot rows
@@ -4395,18 +4438,19 @@ void modern_render_saveload_menu(float vp_x, float vp_y, float vp_w, float vp_h)
         float ty = cy - rsz * 0.55f;
         dl->AddText(serif, rsz, ImVec2(lx + 1.5f * scale, ty + 1.8f * scale), IM_COL32(0, 0, 0, static_cast<int>(200.0f * a)), num);
         dl->AddText(serif, rsz, ImVec2(lx, ty), numc, num);
-        const char *name = si.used ? sl_location_name(si.location) : (g_sl4.save_mode ? "Empty slot" : "No data");
+        const char *name = ui_text(si.used ? sl_location_name(si.location) : (g_sl4.save_mode ? "Empty slot" : "No data"));
         float nx = lx + 62.0f * scale;
         dl->AddText(serif, rsz, ImVec2(nx + 1.5f * scale, ty + 1.8f * scale), IM_COL32(0, 0, 0, static_cast<int>(200.0f * a)), name);
         dl->AddText(serif, rsz, ImVec2(nx, ty), txtc, name);
         if (si.used) {
             uint32_t secs = si.time / 30u;
             char right[48];
-            snprintf(right, sizeof(right), "%s     %02u:%02u", sl_difficulty_name(si.difficulty), secs / 3600u, (secs / 60u) % 60u);
-            ImVec2 rs = serif->CalcTextSizeA(rsz * 0.86f, FLT_MAX, 0.0f, right);
+            snprintf(right, sizeof(right), "%s     %02u:%02u", ui_text_raw(sl_difficulty_name(si.difficulty)), secs / 3600u, (secs / 60u) % 60u);
+            const char *right_d = ui_display(right);
+            ImVec2 rs = serif->CalcTextSizeA(rsz * 0.86f, FLT_MAX, 0.0f, right_d);
             float rx = lx + list_w - rs.x - 6.0f * scale;
-            dl->AddText(serif, rsz * 0.86f, ImVec2(rx + 1.5f * scale, ty + 3.0f * scale), IM_COL32(0, 0, 0, static_cast<int>(200.0f * a)), right);
-            dl->AddText(serif, rsz * 0.86f, ImVec2(rx, ty + 1.5f * scale), txtc, right);
+            dl->AddText(serif, rsz * 0.86f, ImVec2(rx + 1.5f * scale, ty + 3.0f * scale), IM_COL32(0, 0, 0, static_cast<int>(200.0f * a)), right_d);
+            dl->AddText(serif, rsz * 0.86f, ImVec2(rx, ty + 1.5f * scale), txtc, right_d);
         }
     }
     {   // scroll position
@@ -4426,26 +4470,26 @@ void modern_render_saveload_menu(float vp_x, float vp_y, float vp_w, float vp_h)
         SlotInfo si = sl_slot(g_sl4.mode, g_sl4.cur);
         float dx = vp_x + vp_w * 0.645f, dy = vp_y + vp_h * 0.30f;
         char buf[64];
-        snprintf(buf, sizeof(buf), "SLOT %02d", g_sl4.cur + 1);
-        dl->AddText(serif, 22.0f * scale, ImVec2(dx, dy), IM_COL32(214, 118, 88, static_cast<int>(230.0f * a)), buf);
-        const char *big = si.used ? sl_location_name(si.location) : (g_sl4.save_mode ? "Empty slot" : "No data");
+        snprintf(buf, sizeof(buf), ui_text_raw("SLOT %02d"), g_sl4.cur + 1);
+        dl->AddText(serif, 22.0f * scale, ImVec2(dx, dy), IM_COL32(214, 118, 88, static_cast<int>(230.0f * a)), ui_display(buf));
+        const char *big = ui_text(si.used ? sl_location_name(si.location) : (g_sl4.save_mode ? "Empty slot" : "No data"));
         dl->AddText(serif, 44.0f * scale, ImVec2(dx + 2.0f * scale, dy + 34.0f * scale), IM_COL32(0, 0, 0, static_cast<int>(210.0f * a)), big);
         dl->AddText(serif, 44.0f * scale, ImVec2(dx, dy + 32.0f * scale), IM_COL32(242, 232, 220, static_cast<int>(250.0f * a)), big);
         if (si.used) {
             uint32_t secs = si.time / 30u;
             const char *labels[3] = {"Difficulty", "Play Time", "Number of Saves"};
             char vals[3][32];
-            snprintf(vals[0], sizeof(vals[0]), "%s", sl_difficulty_name(si.difficulty));
+            snprintf(vals[0], sizeof(vals[0]), "%s", ui_text(sl_difficulty_name(si.difficulty)));
             snprintf(vals[1], sizeof(vals[1]), "%02u:%02u:%02u", secs / 3600u, (secs / 60u) % 60u, secs % 60u);
             snprintf(vals[2], sizeof(vals[2]), "%d", si.saves);
             for (int k = 0; k < 3; k++) {
                 float ly = dy + (110.0f + 44.0f * static_cast<float>(k)) * scale;
-                dl->AddText(serif, 22.0f * scale, ImVec2(dx, ly), IM_COL32(176, 160, 146, static_cast<int>(210.0f * a)), labels[k]);
+                dl->AddText(serif, 22.0f * scale, ImVec2(dx, ly), IM_COL32(176, 160, 146, static_cast<int>(210.0f * a)), ui_text(labels[k]));
                 dl->AddText(serif, 24.0f * scale, ImVec2(dx + vp_w * 0.14f, ly - 1.0f * scale), IM_COL32(236, 226, 214, static_cast<int>(240.0f * a)), vals[k]);
             }
         } else {
             dl->AddText(serif, 22.0f * scale, ImVec2(dx, dy + 110.0f * scale), IM_COL32(176, 160, 146, static_cast<int>(200.0f * a)),
-                        g_sl4.save_mode ? "Your progress can be recorded here." : "Nothing has been saved here.");
+                        ui_text(g_sl4.save_mode ? "Your progress can be recorded here." : "Nothing has been saved here."));
         }
     }
 

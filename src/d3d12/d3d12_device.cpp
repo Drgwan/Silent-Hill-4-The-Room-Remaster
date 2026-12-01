@@ -2428,6 +2428,17 @@ void dx_init_core(void) {
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    // Arabic HD-menu text (ui_lang.cpp) is drawn in presentation forms; merge a font that has them as a
+    // fallback for any glyph the primary UI font lacks.
+    auto add_arabic_fallback = [](ImGuiIO &io, float size, const ImFontConfig &base) {
+        static const char *kArabic[] = {"C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\tahoma.ttf", "C:\\Windows\\Fonts\\segoeui.ttf"};
+        for (const char *fp : kArabic) {
+            if (GetFileAttributesA(fp) == INVALID_FILE_ATTRIBUTES) continue;
+            ImFontConfig m = base;
+            m.MergeMode = true;
+            if (io.Fonts->AddFontFromFileTTF(fp, size, &m)) return;
+        }
+    };
     ImGui::StyleColorsDark();
     {
         ImGuiIO &io = ImGui::GetIO();
@@ -2451,6 +2462,7 @@ void dx_init_core(void) {
                 g_ui_serif_font = io.Fonts->AddFontFromFileTTF(fp, 38.0f, &fcfg);
                 if (g_ui_serif_font) {
                     rt_log("Loaded SH3 Definitive Edition serif UI font: %s", fp);
+                    add_arabic_fallback(io, 38.0f, fcfg);
                     break;
                 }
             }
@@ -2463,7 +2475,7 @@ void dx_init_core(void) {
         for (const char *fp : kSansPaths) {
             if (GetFileAttributesA(fp) != INVALID_FILE_ATTRIBUTES) {
                 g_ui_sans_font = io.Fonts->AddFontFromFileTTF(fp, 22.0f, &fcfg);
-                if (g_ui_sans_font) break;
+                if (g_ui_sans_font) { add_arabic_fallback(io, 22.0f, fcfg); break; }
             }
         }
     }

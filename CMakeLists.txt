@@ -76,6 +76,7 @@ set(SH3_APP_SOURCES
     src/d3d12/d3d12_aa.cpp
     src/game/sh4_game.cpp
     src/game/input_names.cpp
+    src/game/ui_lang.cpp
     src/game/sh4_options.cpp
     src/game/sh4_hd_options.cpp
     src/game/sh4_controls.cpp
