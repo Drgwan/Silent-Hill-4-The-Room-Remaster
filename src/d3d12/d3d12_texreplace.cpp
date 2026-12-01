@@ -18,12 +18,19 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cctype>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#define MINIZ_NO_STDIO
+#define MINIZ_NO_ARCHIVE_APIS
+#define MINIZ_NO_TIME
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "../../tools/deps/miniz/miniz.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -47,6 +54,121 @@ uint64_t fnv1a(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = static_cast<const uint8_t *>(p);
     for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001B3ull; }
     return h;
+}
+
+// ---- TexMod packages ------------------------------------------------------------------------------
+// TexMod (and uMod) name a texture by the CRC-32 of its top level as the game created it (standard
+// polynomial, no final inversion). A .tpf is a zip, ZipCrypto-encrypted with TexMod's fixed password and
+// then XORed with 0x3FA43FA4; texmod.def inside lists "0xCRC|file". Packages in remaster\textures\ (and
+// loose 0xCRC.png/.jpg files) load directly - TexMod itself is not needed.
+constexpr uint64_t kTexModTag = 0x5445584D00000000ull;   // 'TEXM' | crc: keeps TexMod ids apart from ours
+std::unordered_map<uint32_t, std::vector<uint8_t>> g_texmod;   // crc -> encoded image (png/jpg/bmp/dds via WIC)
+std::unordered_map<uint32_t, std::string> g_texmod_files;      // crc -> loose file path
+
+uint32_t crc32_texmod(const uint8_t *rows, uint32_t row_pitch, uint32_t nrows, uint32_t row_bytes) {
+    static uint32_t tab[256];
+    static bool init = false;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = (c & 1u) ? (c >> 1) ^ 0xEDB88320u : c >> 1; tab[i] = c; }
+        init = true;
+    }
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t r = 0; r < nrows; r++) {
+        const uint8_t *p = rows + static_cast<size_t>(r) * row_pitch;
+        for (uint32_t i = 0; i < row_bytes; i++) crc = (crc >> 8) ^ tab[(crc ^ p[i]) & 0xFFu];
+    }
+    return crc;
+}
+
+struct ZipCrypto {
+    uint32_t k0 = 0x12345678u, k1 = 0x23456789u, k2 = 0x34567890u;
+    static uint32_t crc_byte(uint32_t c, uint8_t b) {
+        c ^= b;
+        for (int k = 0; k < 8; k++) c = (c & 1u) ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+        return c;
+    }
+    void update(uint8_t b) {
+        k0 = crc_byte(k0, b);
+        k1 = (k1 + (k0 & 0xFFu)) * 134775813u + 1u;
+        k2 = crc_byte(k2, static_cast<uint8_t>(k1 >> 24));
+    }
+    uint8_t decrypt(uint8_t c) {
+        uint16_t t = static_cast<uint16_t>(k2 | 2u);
+        uint8_t p = static_cast<uint8_t>(c ^ static_cast<uint8_t>((t * (t ^ 1u)) >> 8));
+        update(p);
+        return p;
+    }
+};
+
+void load_tpf(const std::string &path) {
+    FILE *fp = fopen(path.c_str(), "rb");
+    if (!fp) return;
+    std::vector<uint8_t> b;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz > 0) { b.resize(static_cast<size_t>(sz)); if (fread(b.data(), 1, b.size(), fp) != b.size()) b.clear(); }
+    fclose(fp);
+    if (b.size() < 30) return;
+    for (size_t i = 0; i + 4 <= b.size(); i += 4) { uint32_t v; memcpy(&v, &b[i], 4); v ^= 0x3FA43FA4u; memcpy(&b[i], &v, 4); }
+    for (size_t i = b.size() / 4 * 4; i < b.size(); i++) b[i] ^= 0xA4u;
+    static const uint8_t kPw[] = {0x73, 0x2A, 0x63, 0x7D, 0x5F, 0x0A, 0xA6, 0xBD, 0x7D, 0x65, 0x7E, 0x67, 0x61, 0x2A,
+                                  0x7F, 0x7F, 0x74, 0x61, 0x67, 0x5B, 0x60, 0x70, 0x45, 0x74, 0x5C, 0x22, 0x74, 0x5D,
+                                  0x6E, 0x6A, 0x73, 0x41, 0x77, 0x6E, 0x46, 0x47, 0x77, 0x49, 0x0C, 0x4B, 0x46, 0x6F};
+    auto u16 = [&](size_t o) { return static_cast<uint32_t>(b[o] | (b[o + 1] << 8)); };
+    auto u32 = [&](size_t o) { return static_cast<uint32_t>(b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (static_cast<uint32_t>(b[o + 3]) << 24)); };
+    std::unordered_map<std::string, std::vector<uint8_t>> files;
+    size_t o = 0;
+    while (o + 30 <= b.size() && u32(o) == 0x04034B50u) {   // local file headers
+        uint32_t flags = u16(o + 6), method = u16(o + 8), csize = u32(o + 18), usize = u32(o + 22);
+        uint32_t nlen = u16(o + 26), xlen = u16(o + 28);
+        size_t data = o + 30 + nlen + xlen;
+        if (data + csize > b.size() || csize == 0u) break;
+        std::string name(reinterpret_cast<const char *>(&b[o + 30]), nlen);
+        std::vector<uint8_t> enc(b.begin() + static_cast<long>(data), b.begin() + static_cast<long>(data + csize));
+        if (flags & 1u) {   // ZipCrypto: 12-byte header, then the data
+            ZipCrypto zc;
+            for (uint8_t ch : kPw) zc.update(ch);
+            for (auto &ch : enc) ch = zc.decrypt(ch);
+            enc.erase(enc.begin(), enc.begin() + std::min<size_t>(12, enc.size()));
+        }
+        std::vector<uint8_t> out;
+        if (method == 0) out = std::move(enc);
+        else if (method == 8) {
+            out.resize(usize);
+            size_t n = tinfl_decompress_mem_to_mem(out.data(), out.size(), enc.data(), enc.size(), 0);
+            if (n == TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) out.clear(); else out.resize(n);
+        }
+        for (auto &ch : name) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+        if (!out.empty()) files[name] = std::move(out);
+        o = data + csize;
+        if (flags & 8u) {   // data descriptor after the data (sizes were still in the local header)
+            if (o + 4 <= b.size() && u32(o) == 0x08074B50u) o += 16; else o += 12;
+        }
+    }
+    auto def = files.find("texmod.def");
+    int n = 0;
+    if (def != files.end()) {
+        std::string s(def->second.begin(), def->second.end());
+        size_t p = 0;
+        while (p < s.size()) {
+            size_t e = s.find_first_of("\r\n", p);
+            if (e == std::string::npos) e = s.size();
+            std::string ln = s.substr(p, e - p);
+            p = e + 1;
+            size_t bar = ln.find('|');
+            if (bar == std::string::npos) continue;
+            unsigned long crc = strtoul(ln.substr(0, bar).c_str(), nullptr, 16);
+            std::string file = ln.substr(bar + 1);
+            size_t slash = file.find_last_of("\\/");
+            if (slash != std::string::npos) file = file.substr(slash + 1);
+            for (auto &ch : file) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+            auto it = files.find(file);
+            if (it == files.end()) continue;
+            if (!g_texmod.count(static_cast<uint32_t>(crc))) { g_texmod[static_cast<uint32_t>(crc)] = it->second; n++; }
+        }
+    }
+    rt_log("HD textures: TexMod package %s: %d texture(s)", path.c_str(), n);
 }
 
 void scan_once(void) {
@@ -74,7 +196,22 @@ void scan_once(void) {
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
-    rt_log("HD textures: %u replacement(s) in %s%s", static_cast<unsigned>(g_available.size()), g_dir_textures.c_str(),
+    // TexMod packages (*.tpf) and loose TexMod-named files (0x1234ABCD.png / .jpg / .bmp / .dds).
+    h = FindFirstFileA((g_dir_textures + "*.tpf").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do load_tpf(g_dir_textures + fd.cFileName); while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    h = FindFirstFileA((g_dir_textures + "0x*.*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            unsigned int crc = 0;
+            if (strlen(fd.cFileName) >= 10 && sscanf(fd.cFileName + 2, "%8x", &crc) == 1)
+                g_texmod_files[crc] = g_dir_textures + fd.cFileName;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    rt_log("HD textures: %u replacement(s) in %s%s", static_cast<unsigned>(g_available.size() + g_texmod.size() + g_texmod_files.size()), g_dir_textures.c_str(),
            g_dump ? " (dumping textures)" : "");
 }
 
@@ -190,7 +327,9 @@ void dump(uint64_t id, DXGI_FORMAT f, const uint8_t *data, uint32_t row_pitch, u
     write_png(g_dir_dump + name, rgba.data(), w, h);
 }
 
-bool load_png_rgba(const std::string &path, std::vector<uint8_t> &px, UINT &w, UINT &h) {
+// Decode an image (any WIC format: png, jpg, bmp, dds...) from a file, or from memory when mem is set.
+bool load_png_rgba(const std::string &path, std::vector<uint8_t> &px, UINT &w, UINT &h,
+                   const std::vector<uint8_t> *mem = nullptr) {
     std::wstring wp(path.begin(), path.end());
     HRESULT hc = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool inited = SUCCEEDED(hc);
@@ -200,8 +339,18 @@ bool load_png_rgba(const std::string &path, std::vector<uint8_t> &px, UINT &w, U
         ComPtr<IWICBitmapDecoder> dec;
         ComPtr<IWICBitmapFrameDecode> fr;
         ComPtr<IWICFormatConverter> conv;
-        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac))) &&
-            SUCCEEDED(fac->CreateDecoderFromFilename(wp.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
+        ComPtr<IWICStream> stream;
+        bool opened = false;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))) {
+            if (mem) {
+                opened = SUCCEEDED(fac->CreateStream(&stream)) &&
+                         SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE *>(mem->data()), static_cast<DWORD>(mem->size()))) &&
+                         SUCCEEDED(fac->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec));
+            } else {
+                opened = SUCCEEDED(fac->CreateDecoderFromFilename(wp.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec));
+            }
+        }
+        if (opened &&
             SUCCEEDED(dec->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 8192 && h <= 8192 &&
             SUCCEEDED(fac->CreateFormatConverter(&conv)) &&
             SUCCEEDED(conv->Initialize(fr.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0,
@@ -219,10 +368,20 @@ HdTex *load_hd(uint64_t id) {
     if (it != g_loaded.end()) return it->second.failed ? nullptr : &it->second;
     HdTex &t = g_loaded[id];
     char name[64];
-    snprintf(name, sizeof(name), "%016llx.png", static_cast<unsigned long long>(id));
     std::vector<uint8_t> px;
     UINT w = 0, h = 0;
-    if (!load_png_rgba(g_dir_textures + name, px, w, h)) {
+    bool ok = false;
+    if ((id >> 32) == (kTexModTag >> 32)) {   // TexMod id: package entry or loose 0xCRC file
+        const uint32_t crc = static_cast<uint32_t>(id);
+        snprintf(name, sizeof(name), "0x%08X (TexMod)", crc);
+        auto m = g_texmod.find(crc);
+        if (m != g_texmod.end()) ok = load_png_rgba(std::string(), px, w, h, &m->second);
+        else if (auto f = g_texmod_files.find(crc); f != g_texmod_files.end()) ok = load_png_rgba(f->second, px, w, h);
+    } else {
+        snprintf(name, sizeof(name), "%016llx.png", static_cast<unsigned long long>(id));
+        ok = load_png_rgba(g_dir_textures + name, px, w, h);
+    }
+    if (!ok) {
         t.failed = true;
         rt_log("HD textures: cannot read %s", name);
         return nullptr;
@@ -283,8 +442,20 @@ HdTex *load_hd(uint64_t id) {
 void texrep_on_upload(DxRes *t, DXGI_FORMAT f, const uint8_t *rows, uint32_t row_pitch, uint32_t nrows,
                       uint32_t row_bytes, uint32_t w, uint32_t h, uint32_t d3d_fmt) {
     scan_once();
+    static const bool log_crc = getenv("SH4_LOG_TEXCRC") != nullptr;   // dev: TexMod-style ids
+    uint32_t tm_crc = 0;
+    const bool tm = !g_texmod.empty() || !g_texmod_files.empty();
+    if (tm || log_crc) {
+        tm_crc = crc32_texmod(rows, row_pitch, nrows, row_bytes);
+        if (log_crc) rt_log("TEXCRC %08X %ux%u fmt=%u dxgi=%u", tm_crc, w, h, d3d_fmt, static_cast<unsigned>(f));
+        if (tm && (g_texmod.count(tm_crc) || g_texmod_files.count(tm_crc)) && !t->is_rt) {
+            t->tex_hash = kTexModTag | tm_crc;
+            t->hd_srv = -1;
+            if (HdTex *hd = load_hd(kTexModTag | tm_crc)) { t->hd_srv = hd->srv; return; }
+        }
+    }
     static const bool want_ids = getenv("SH4_DRAWTEX_AT") != nullptr;   // dev: ids for the draw log
-    if (g_available.empty() && !g_dump && !want_ids) { t->tex_hash = 0; t->hd_srv = -1; return; }
+    if (g_available.empty() && !g_dump && !want_ids) { t->tex_hash = tm ? (kTexModTag | tm_crc) : 0; t->hd_srv = -1; return; }
     uint64_t id = 0xCBF29CE484222325ull;
     uint32_t hdr[3] = {w, h, d3d_fmt};
     id = fnv1a(id, hdr, sizeof(hdr));
