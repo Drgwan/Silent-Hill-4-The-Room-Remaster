@@ -191,6 +191,17 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
       crosshair; with melee the lock is re-picked when it leaves the cone. All re-acquisitions (aim
       `0x0053CDA0`, shot `0x0053CF60`, others) call `0x005415E0`, so nothing bypasses it.
     - Crosshair: `sh4_options.cpp` (ImGui HUD pass), option Aim Crosshair (`modern_hud`), gun + aiming only.
+    - Facing converges on the crosshair point (the locked enemy, else where the camera ray hits a wall, max
+      3000 units), not parallel to the camera - the camera sits right of Henry, so the gun pointed left of
+      the target.
+  - **SH4 frame mode** `0x00FD5C20` picks the per-frame step table `0x0062BD00[mode]` (run by `0x004EF980`):
+    0 = normal play (room camera `0x004EF7C0`), 1 = scripted moment (event camera `0x004EF7F0`: item
+    close-ups, ghost attacks; real cutscenes also set the letterbox flags), 2 = a message waiting for a button
+    (no camera step; closed with SH4's KB_Enter, so E / LMB press Enter in mode 2). The shoulder camera keeps
+    its view through modes 1 and 2 without the letterbox (republished on the event view `0x0055BE90` calls),
+    and the "8 s without control" hand-over counts from the end of the message / moment (refreshed in the
+    end-of-frame hook - no camera step runs in mode 2). First-person detection also requires the game camera
+    to look the way Henry faces (a fixed camera 90 units from his head flicked the OTS off for a frame).
     - Verified (hidden runs, user's save, subway room 5 dogs): lock only when the ray is on a dog, shots fire
       with or without a target, Henry's yaw tracks the camera, W/S/A/D in the stance = forward/back/left/right
       for pipe and pistol. Not verified: damage only to the crosshair enemy (enemy HP field unknown), pad.
