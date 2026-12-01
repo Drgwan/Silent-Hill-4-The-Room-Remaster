@@ -129,6 +129,7 @@ void sh4_controls_note_tp_turn(void) {
 }
 
 void sh4_controls_frame(void) {
+    sh4_ots_frame_end();
     if (s_test_n < 0) load_test_mouse();
     bool active = sh4_modern_mkb() && sh4_player_control_active();
 
@@ -500,12 +501,31 @@ float cast_seg(const float a[3], const float b[3]) {
 bool dx_get_scene_projection(float out16[16], float *out_screen_aspect);
 namespace {
 bool ots_wanted(void) {
-    return sh4_modern_mkb() && g_sh3_config.camera_mode == CAM_OTS && !sh4_first_person() &&
-           MEM32(kPlayerPtr) != 0u && sh4_player_control_active();
+    if (!sh4_modern_mkb() || g_sh3_config.camera_mode != CAM_OTS || sh4_first_person() || MEM32(kPlayerPtr) == 0u)
+        return false;
+    // SH4 pauses the player control step during attacks, pickups and short interactions (pulling the
+    // steel pipe off the wall flipped between our camera and the fixed one every half second). Like the
+    // Silent Hill 2 remake, keep the shoulder camera through such gaps; hand over only for cutscenes
+    // (letterbox flags 0x01079C24 / 0x01079B8C), menus, loading or a gap longer than 2.5 s.
+    static Uint64 s_last_ctrl = 0;
+    const Uint64 t = SDL_GetTicks();
+    if (sh4_player_control_active()) { s_last_ctrl = t; return true; }
+    const bool cutscene = MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u;
+    return g_ots.active && MEM32(kStateTop) == 6u && !menus_open() && !cutscene && t - s_last_ctrl < 2500u;
 }
 }  // namespace
 
 bool sh4_ots_active(void) { return g_ots.active; }
+
+// End of frame: cutscenes don't run the camera step we hook (0x004F7080), so the OTS camera would stay
+// "active" with our FOV in place. If it didn't run for two frames, hand everything back.
+void sh4_ots_frame_end(void) {
+    if (!g_ots.active || rt_frame - g_ots.frame < 2) return;
+    if (g_ots.our_fov > 0.0f && MEMF(kCamFov) == g_ots.our_fov && g_ots.game_fov > 0.0f) MEMF(kCamFov) = g_ots.game_fov;
+    g_ots.our_fov = -1.0f;
+    g_ots.active = false;
+    rt_log("SH4OTS off (camera step not running)");
+}
 
 void sh4_ots_after_camera_publish(void) {
     if (!ots_wanted()) {
