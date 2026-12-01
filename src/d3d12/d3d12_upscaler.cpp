@@ -670,7 +670,9 @@ static void sl_submit_common_constants(uint32_t render_w, uint32_t render_h, boo
         }
     }
 
-    c.jitterOffset = sl::float2(-ts.jitter_px_x, -ts.jitter_px_y);
+    static const float jsx = getenv("SH4_DLSS_JX") ? static_cast<float>(atof(getenv("SH4_DLSS_JX"))) : -1.0f;   // dev
+    static const float jsy = getenv("SH4_DLSS_JY") ? static_cast<float>(atof(getenv("SH4_DLSS_JY"))) : -1.0f;
+    c.jitterOffset = sl::float2(jsx * ts.jitter_px_x, jsy * ts.jitter_px_y);
     c.mvecScale = sl::float2(render_w > 0 ? (1.0f / static_cast<float>(render_w)) : 1.0f,
                              render_h > 0 ? (1.0f / static_cast<float>(render_h)) : 1.0f);
     c.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
@@ -687,7 +689,10 @@ static void sl_submit_common_constants(uint32_t render_w, uint32_t render_h, boo
     c.cameraFOV = ts.cam_fov_y;
     float aspect = (fabsf(ts.cur_proj[0]) > 1e-4f) ? fabsf(ts.cur_proj[5] / ts.cur_proj[0]) : (16.0f / 9.0f);
     c.cameraAspectRatio = aspect;
-    c.motionVectorsInvalidValue = 0.0f;
+    // "Invalid" marker for motion vectors: 0 here made every motionless pixel (a still camera: all of them)
+    // count as invalid, so DLSS dropped its history each frame - a soft, single-frame image. Nothing we
+    // write is ever invalid: use Streamline's default (FLT_MAX).
+    c.motionVectorsInvalidValue = 3.4028235677973366e+38f;
 
     c.depthInverted = ts.depth_reversed ? sl::Boolean::eTrue : sl::Boolean::eFalse;
     c.cameraMotionIncluded = sl::Boolean::eTrue;
@@ -1662,9 +1667,13 @@ int dx_upscaler_on_scene_composite_out(DxRes *scene_rt, uint32_t want_out_w, uin
 
     // NGX rejects DLAA unless the render size equals the output size (and DLSS unless it is smaller); it
     // then reports success but writes nothing, which shows a black screen. Skip it in those cases.
+    // SH4 always renders at the output size (its resolution preset), so a DLSS quality mode has nothing to
+    // upscale: run it as DLAA (DLSS at 1:1) instead of skipping it with the camera still jittered.
+    sl::DLSSMode dlss_mode = map_dlss_mode();
+    if (um == UPSCALER_DLSS && render_w == out_w && render_h == out_h) dlss_mode = sl::DLSSMode::eDLAA;
     bool dlss_sizes_ok = true;
-    if (um == UPSCALER_DLAA || map_dlss_mode() == sl::DLSSMode::eDLAA) dlss_sizes_ok = (render_w == out_w && render_h == out_h);
-    else if (um == UPSCALER_DLSS) dlss_sizes_ok = (render_w <= out_w && render_h <= out_h);
+    if (um == UPSCALER_DLAA || dlss_mode == sl::DLSSMode::eDLAA) dlss_sizes_ok = (render_w == out_w && render_h == out_h);
+    else if (um == UPSCALER_DLSS) dlss_sizes_ok = (render_w < out_w || render_h < out_h) && render_w <= out_w && render_h <= out_h;
     if (!dlss_sizes_ok && (um == UPSCALER_DLSS || um == UPSCALER_DLAA)) {
         static uint64_t last_warn = 0;
         if (g_dx.frame_serial - last_warn > 600u) {
@@ -1674,7 +1683,7 @@ int dx_upscaler_on_scene_composite_out(DxRes *scene_rt, uint32_t want_out_w, uin
     }
     if ((um == UPSCALER_DLSS || um == UPSCALER_DLAA) && dlss_sizes_ok && g_up.sl_dlss_ok &&
         g_up.p_slDLSSSetOptions && g_up.p_slSetTagForFrame && g_up.p_slEvaluateFeature && g_up.cur_frame_token) {
-        sl::DLSSMode mode = map_dlss_mode();
+        sl::DLSSMode mode = dlss_mode;
         if (static_cast<int>(mode) != g_up.sl_last_dlss_mode ||
             out_w != g_up.sl_last_dlss_out_w || out_h != g_up.sl_last_dlss_out_h) {
             sl::DLSSOptions dopt{};

@@ -1096,7 +1096,7 @@ static void build_opt_rows_for_tab(int tab) {
     case OPT_TAB_GRAPHICS: {
         int um = std::clamp(g_sh3_config.dx12_upscaler, 0, 3);
         push(OPT_HDR_GFX_UPSCALING, OPT_KIND_HEADER, "UPSCALING & PERFORMANCE", "");
-        push(OPT_UPSCALER,         OPT_KIND_ENUM,   "Upscaler",              "Selects Off, NVIDIA DLSS, NVIDIA DLAA, or AMD FidelityFX FSR.");
+        push(OPT_UPSCALER,         OPT_KIND_ENUM,   "Upscaler",              "Anti-aliasing for the 3D world: NVIDIA DLAA, or AMD FSR Native AA. Silent Hill 4 always renders at your full resolution, so DLSS runs as DLAA and FSR at native quality. The film grain and HUD are drawn on top, untouched.");
         if (um == UPSCALER_DLSS || um == UPSCALER_FSR) {
             push(OPT_UPSCALE_QUALITY, OPT_KIND_ENUM, "Upscaler Quality",     "Adjusts internal resolution scaling preset for DLSS or FSR.");
         }

@@ -1219,6 +1219,10 @@ bool game_override_backbuffer_size(uint32_t *w, uint32_t *h) {
 }
 
 void game_init(void) {
+    if (const char *e = getenv("SH4_MVEC_DEBUG")) {   // dev: motion-vector debug view (1 = colour wheel)
+        g_sh3_config.dx12_mvec_debug = atoi(e);
+        if (const char *s = getenv("SH4_MVEC_DEBUG_SCALE")) g_sh3_config.dx12_mvec_debug_scale = static_cast<float>(atof(s));
+    }
     // Hardware check: this build skips CheckSpec, leaving CPU class 0x00ED4F40 and video memory
     // 0x00ED4F58 at 0 = the weakest PC (default Realtime Shadow off, reduced engine paths, short
     // resolution list). Report what the top class of 2004 hardware would (as SH4 FusionFix does).

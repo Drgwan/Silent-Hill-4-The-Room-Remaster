@@ -644,6 +644,7 @@ uint32_t res_copy_rects(uint32_t src_o, uint32_t rects, uint32_t n, uint32_t dst
     DxRes *src = res_of(src_o), *dst = res_of(dst_o);
     if (!src || !dst) return SH3_D3DERR_INVALIDCALL;
     if (src->fmt != dst->fmt && !(src->is_rt && dst->is_rt)) return SH3_D3DERR_INVALIDCALL;
+    if (g_dev && src_o == g_dev->backbuffer && src->is_rt && dst->is_rt) dx_sh4_inplace_aa(src);   // AA before SH4's effects
 
     int32_t whole[4] = {0, 0, static_cast<int32_t>(src->w), static_cast<int32_t>(src->h)};
     if (!n) n = 1;

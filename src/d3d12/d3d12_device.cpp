@@ -1205,6 +1205,58 @@ static void ensure_world_snap_rt(uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
     g_dx.world_snap_valid = false;
 }
 
+// SH4 draws the 3D world straight into the backbuffer, then its film grain (a 2D quad), copies the
+// backbuffer (CopyRects) for its own screen effects (blur/glow) and draws the HUD. Running DLAA / FSR at
+// present time anti-aliased all of that together: the grain got averaged away and the screen effects
+// smeared - a softer, flatter picture than with no AA. Instead, run it in place on the backbuffer right
+// after the 3D world (first 2D draw or first backbuffer copy, whichever comes first) and write the result
+// back, so grain, SH4's effects and the HUD go on top of the clean image, as in the original.
+static uint32_t g_sh4_inplace_aa_serial = 0;
+bool dx_sh4_inplace_aa_done(void) { return g_sh4_inplace_aa_serial == g_dx.frame_serial; }
+void dx_sh4_inplace_aa(DxRes *bb) {
+    static const bool disabled = getenv("SH4_PRESENT_AA") != nullptr;   // dev: the old present-time path
+    if (disabled || !bb || ga::kSceneRtTex || !g_xbox_mem_offset) return;
+    if (g_sh4_inplace_aa_serial == g_dx.frame_serial) return;
+    if (!dx_upscaler_is_scaling_active()) return;
+    if (!(dx_is_scene_3d_eligible() && g_dx.scene_color_res == bb && g_dx.scene_color_serial == g_dx.frame_serial &&
+          g_dx.mvec_written_serial == g_dx.frame_serial && g_dx.temporal.frame_mv_draws >= 3u))
+        return;
+    if (!g_dx.pause_blur_pso || !g_dx.pause_blur_bgra_pso) return;
+    res_ensure_gpu(bb);
+    if (dx_rt_is_active()) {
+        dx_rt_execute_on_scene(bb);
+        g_dx.cmd->SetGraphicsRootSignature(g_dx.game_rs.Get());
+    }
+    const int up_srv = dx_upscaler_on_scene_composite_out(bb, bb->w, bb->h);
+    if (up_srv < 0) return;
+    D3D12_RESOURCE_STATES *bb_st = nullptr;
+    ID3D12Resource *bb_gpu = res_gpu_resource(bb, &bb_st);
+    if (!bb_gpu) return;
+    ID3D12DescriptorHeap *heaps[2] = {g_dx.srv_gpu_heap.Get(), g_dx.sampler_heap.Get()};
+    g_dx.cmd->SetDescriptorHeaps(2, heaps);
+    dx_transition(bb_gpu, bb_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE bbrtv = res_get_rtv(bb);
+    g_dx.cmd->OMSetRenderTargets(1, &bbrtv, FALSE, nullptr);
+    D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(bb->w), static_cast<float>(bb->h), 0.0f, 1.0f};
+    D3D12_RECT sc{0, 0, static_cast<LONG>(bb->w), static_cast<LONG>(bb->h)};
+    g_dx.cmd->RSSetViewports(1, &vp);
+    g_dx.cmd->RSSetScissorRects(1, &sc);
+    const uint32_t srv = dx_alloc_frame_srv_block(1);
+    g_dx.device->CopyDescriptorsSimple(1, dx_srv_gpu_cpu(srv), dx_srv_cpu(up_srv), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    g_dx.cmd->SetGraphicsRootSignature(g_dx.blit_rs.Get());
+    g_dx.cmd->SetPipelineState(bb->dxgi_fmt == DXGI_FORMAT_B8G8R8A8_UNORM ? g_dx.pause_blur_bgra_pso.Get() : g_dx.pause_blur_pso.Get());
+    g_dx.cmd->SetGraphicsRootDescriptorTable(0, dx_srv_gpu_gpu(srv));
+    const float copy_consts[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};   // step 0: an exact copy
+    g_dx.cmd->SetGraphicsRoot32BitConstants(1, 8, copy_consts, 0);
+    g_dx.cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_dx.cmd->DrawInstanced(3, 1, 0, 0);
+    g_dx.cmd->SetGraphicsRootSignature(g_dx.game_rs.Get());
+    g_dx.rt_dirty = true;
+    g_sh4_inplace_aa_serial = g_dx.frame_serial;
+    static int logged = 0;
+    if (logged < 3) { logged++; rt_log("SH4 AA: applied in place on the 3D scene (%ux%u) before SH4's screen effects", bb->w, bb->h); }
+}
+
 static void dx_draw_inventory_backdrop_to_bb(DxRes *bb, bool force_redraw) {
     if (!bb || !g_dx.world_snap_rt || !g_dx.world_snap_valid) return;
     if (!g_dx.pause_blur_pso || !g_dx.pause_blur_bgra_pso) return;
@@ -3062,7 +3114,7 @@ void dx_present_frame(void) {
                 rt_log("RT present: elig=%d scene=%d ser=%d mv=%d draws=%u active=%d", dx_is_scene_3d_eligible() ? 1 : 0,
                        g_dx.scene_color_res == bb ? 1 : 0, g_dx.scene_color_serial == g_dx.frame_serial ? 1 : 0,
                        g_dx.mvec_written_serial == g_dx.frame_serial ? 1 : 0, g_dx.temporal.frame_mv_draws, dx_rt_is_active() ? 1 : 0);
-            if (!ga::kSceneRtTex && g_xbox_mem_offset && dx_is_scene_3d_eligible() &&
+            if (!ga::kSceneRtTex && g_xbox_mem_offset && dx_is_scene_3d_eligible() && !dx_sh4_inplace_aa_done() &&
                 g_dx.scene_color_res == bb && g_dx.scene_color_serial == g_dx.frame_serial &&
                 g_dx.mvec_written_serial == g_dx.frame_serial && g_dx.temporal.frame_mv_draws >= 3u) {
                 uint32_t out_w = static_cast<uint32_t>(vp_w + 0.5f);

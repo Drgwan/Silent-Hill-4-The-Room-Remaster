@@ -142,6 +142,10 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
     DxRes *cur_rt_owner = cur_rt_raw ? (cur_rt_raw->parent ? cur_rt_raw->parent : cur_rt_raw) : nullptr;
     bool rt_ran_now = false;
     bool scene_3d_ok = dx_is_scene_3d_eligible();
+    // SH4: the first pre-transformed (2D) draw into the backbuffer after the 3D world - the film grain,
+    // then screen effects and HUD - gets the anti-aliased scene underneath (see dx_sh4_inplace_aa).
+    if (g_dev && g_dev->vs < 0xF0000000u && (g_dev->vs & 0xEu) == 4u && g_dev->rt == g_dev->backbuffer)
+        dx_sh4_inplace_aa(res_of(g_dev->backbuffer));
     for (int s = 0; s < static_cast<int>(MAX_STAGES); s++) {
         uint32_t to = g_dev->tex[s];
         if (to && (to == scene_a || to == scene_b)) {
@@ -263,6 +267,14 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
             rt_log("DRAWTEX f=%d rhw=%d tex=%016llx %ux%u fmt=%u", rt_frame, rhw ? 1 : 0,
                    static_cast<unsigned long long>(bound_tex[0]->tex_hash), bound_tex[0]->w, bound_tex[0]->h,
                    bound_tex[0]->fmt);
+    }
+    {   // dev: SH4_DRAWSEQ_F=<frame> logs every draw of that frame (order, 2D/3D, target, depth, blend, texture)
+        static const int seq_f = getenv("SH4_DRAWSEQ_F") ? atoi(getenv("SH4_DRAWSEQ_F")) : -1;
+        if (seq_f >= 0 && rt_frame == seq_f)
+            rt_log("DRAWSEQ rhw=%d bb=%d mv=%d mvdraws=%u z=%u zw=%u blend=%u tex=%ux%u t1=%d prim=%u", rhw ? 1 : 0,
+                   rt == bb_res ? 1 : 0, g_dx.mvec_rt_bound ? 1 : 0, g_dx.temporal.frame_mv_draws, g_dev->rs[7], g_dev->rs[14],
+                   g_dev->rs[27], bound_tex[0] ? bound_tex[0]->w : 0u, bound_tex[0] ? bound_tex[0]->h : 0u,
+                   bound_tex[1] ? 1 : 0, prim_type);
     }
     uint32_t srv_base = dx_alloc_frame_srv_block(16);
     for (int s = 0; s < 8; s++) {

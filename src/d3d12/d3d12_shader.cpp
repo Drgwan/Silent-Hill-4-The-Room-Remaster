@@ -1573,6 +1573,8 @@ bool dx_mvec_pass_enabled(void) {
 }
 
 bool dx_jitter_enabled(void) {
+    static const bool no_jitter = getenv("SH4_NO_JITTER") != nullptr;   // dev
+    if (no_jitter) return false;
     return dx_is_scene_3d_eligible() && (g_sh3_config.dx12_force_jitter || dx_upscaler_wants_jitter());
 }
 

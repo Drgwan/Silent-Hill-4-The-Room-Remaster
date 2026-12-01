@@ -37,7 +37,7 @@
  "Expands menu backdrops edge-to-edge without side black bars.": "يمد خلفيات القوائم من حافة لحافة دون أشرطة سوداء جانبية.",
  "UPSCALING & PERFORMANCE": "رفع الدقة والأداء",
  "Upscaler": "رافع الدقة",
- "Selects Off, NVIDIA DLSS, NVIDIA DLAA, or AMD FidelityFX FSR.": "يختار بين إيقاف أو NVIDIA DLSS أو NVIDIA DLAA أو AMD FidelityFX FSR.",
+ "Anti-aliasing for the 3D world: NVIDIA DLAA, or AMD FSR Native AA. Silent Hill 4 always renders at your full resolution, so DLSS runs as DLAA and FSR at native quality. The film grain and HUD are drawn on top, untouched.": "تنعيم حواف العالم ثلاثي الأبعاد: NVIDIA DLAA أو AMD FSR Native AA. تعرض Silent Hill 4 دائمًا بدقتك الكاملة، لذلك يعمل DLSS كـ DLAA ويعمل FSR بالجودة الأصلية. تُرسم حبيبات الفيلم والواجهة فوقه دون تغيير.",
  "Upscaler Quality": "جودة رفع الدقة",
  "Adjusts internal resolution scaling preset for DLSS or FSR.": "يضبط إعداد دقة العرض الداخلية لـ DLSS أو FSR.",
  "Anti-Aliasing": "مانع التعرج",

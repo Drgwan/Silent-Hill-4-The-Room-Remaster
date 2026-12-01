@@ -488,6 +488,8 @@ void dx_temporal_reset_history(void);
 void dx_temporal_update_camera_if_needed(uint32_t rt_w, uint32_t rt_h);
 void dx_temporal_end_frame(void);
 
+void dx_sh4_inplace_aa(DxRes *bb);   // d3d12_device.cpp
+bool dx_sh4_inplace_aa_done(void);
 ID3D12PipelineState *shader_bind_and_get_pso(
     int rhw,
     uint32_t vs_handle,
