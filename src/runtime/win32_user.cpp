@@ -206,7 +206,10 @@ bool rt_window_focused(void) {
 void rt_set_mouse_capture(bool capture) {
     if (!rt_window || getenv("SH3_HEADLESS")) capture = false;
     if (!rt_window_focused() || g_sh3_config.show_overlay) capture = false;
-    if (capture == g_mouse_captured) return;
+    // Compare with SDL's real state too: focus changes or a menu can drop relative mode behind our back,
+    // and a stale flag would then never re-capture the mouse.
+    const bool actual = rt_window && SDL_GetWindowRelativeMouseMode(rt_window);
+    if (capture == g_mouse_captured && capture == actual) return;
     SDL_SetWindowRelativeMouseMode(rt_window, capture);
     g_mouse_captured = capture;
     if (capture) {

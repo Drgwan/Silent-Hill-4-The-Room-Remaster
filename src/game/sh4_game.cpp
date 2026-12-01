@@ -271,25 +271,46 @@ extern "C" void sub_00429DF0(void) {   // camera -> projection 0x00F8D510 / GPU 
 }
 // ---- Screen fades at high frame rates ------------------------------------------------------------
 // 0x00565CB0(target, step) starts a fade; 0x00565CD0 moves the fade value 0x0137F98C toward the target
-// 0x0137F990 by step 0x0137F988 every frame. 63 callers pass step = 0x80 / frame rate (a one-second fade),
-// which integer-divides to 0 above 128 FPS - the fade never finishes and the world stays black behind
-// the text. Such steps are replaced by the exact 128 / rate, applied through a fractional accumulator.
-static double s_fade_frac = 0.0, s_fade_acc = 0.0;
+// 0x0137F990 by step 0x0137F988 every frame. Callers compute the step in three ways: 0x80 / rate (61),
+// a float seconds / rate formula truncated to int (10, e.g. 0x004CD24B), and fixed per-frame constants
+// (18). At high rates the divided steps truncate to 0 (fade never finishes: black screen) and the fixed
+// ones run too fast. Fix: the 73 frame-rate reads that feed a fade step (return addresses below) see 30,
+// so every step is its 30 FPS value, and the update advances step * 30 / rate per frame with a
+// fractional accumulator - fades take the same time at any rate.
+static const uint32_t kFadeRateSites[] = {
+    0x004CD11Eu, 0x004CD149u, 0x004CD24Bu, 0x004CD297u, 0x004CD4FFu, 0x004CE1EFu, 0x004CE265u, 0x004D08B9u,
+    0x004D0A37u, 0x004D2962u, 0x004D4881u, 0x004D48F0u, 0x004D49BFu, 0x004D4A27u, 0x004D4CBCu, 0x004D4D87u,
+    0x004D622Bu, 0x004D6435u, 0x004D6584u, 0x004D65E2u, 0x004D759Bu, 0x004D7627u, 0x004D8590u, 0x004D865Au,
+    0x004D893Eu, 0x004D89BCu, 0x004D8A4Eu, 0x004DA22Cu, 0x004DAC3Bu, 0x004DACF6u, 0x004DCB30u, 0x004DCCCBu,
+    0x004DCE14u, 0x004DCE71u, 0x004DE2DFu, 0x004DE5C5u, 0x004DE8DDu, 0x004DED99u, 0x004DEDF6u, 0x004DEF27u,
+    0x004DF1B1u, 0x004E3B52u, 0x004E3B7Fu, 0x004E49B1u, 0x004E7D0Bu, 0x004E8F46u, 0x004E8F98u, 0x004E9590u,
+    0x004E971Cu, 0x004E98A4u, 0x004E9906u, 0x004EE03Au, 0x004EE073u, 0x004EE93Fu, 0x004EEAABu, 0x004EEE6Au,
+    0x004EF037u, 0x004EF0CAu, 0x004EF173u, 0x004EF1BCu, 0x0050A4B9u, 0x0050A50Eu, 0x0050A76Du, 0x0054B439u,
+    0x0054B4C2u, 0x0054B537u, 0x0054B5BBu, 0x0054C0A6u, 0x0054C462u, 0x0054C4C5u, 0x0054C650u, 0x0054F424u,
+    0x0054F59Du
+};
+extern "C" void sub_0055AE50_gen(void);
+extern "C" void sub_0055AE50(void) {
+    uint32_t ret = MEM32(g_esp);
+    for (uint32_t s : kFadeRateSites)
+        if (s == ret) { g_eax = 30u; g_esp += 4u; return; }   // + emulated ret
+    sub_0055AE50_gen();
+}
+static double s_fade_scale = 0.0, s_fade_acc = 0.0;
 extern "C" void sub_00565CB0_gen(void);
 extern "C" void sub_00565CB0(void) {
-    uint32_t step = MEM32(g_esp + 8u);
     uint32_t rate = MEM32(0x005D5248u);
     s_fade_acc = 0.0;
-    s_fade_frac = (rate > 30u && step == 0x80u / rate) ? 128.0 / static_cast<double>(rate) : 0.0;
+    s_fade_scale = (rate > 30u) ? 30.0 / static_cast<double>(rate) : 0.0;
     sub_00565CB0_gen();
 }
 extern "C" void sub_00565CD0_gen(void);
 extern "C" void sub_00565CD0(void) {
-    if (s_fade_frac <= 0.0) { sub_00565CD0_gen(); return; }
-    s_fade_acc += s_fade_frac;
+    if (s_fade_scale <= 0.0) { sub_00565CD0_gen(); return; }
+    uint32_t saved = MEM32(0x0137F988u);
+    s_fade_acc += static_cast<double>(saved) * s_fade_scale;
     uint32_t whole = static_cast<uint32_t>(s_fade_acc);
     s_fade_acc -= whole;
-    uint32_t saved = MEM32(0x0137F988u);
     MEM32(0x0137F988u) = whole;
     sub_00565CD0_gen();
     MEM32(0x0137F988u) = saved;
@@ -491,10 +512,10 @@ extern "C" void sub_004F7080_gen(void);
 extern "C" void sub_004F7080(void) { sub_004F7080_gen(); sh4_ots_after_camera_publish(); }
 extern "C" void sub_0052F260_gen(void);
 extern "C" void sub_0052F260(void) { sub_0052F260_gen(); sh4_ots_after_cam_heading(); }
-extern "C" void sub_0052D710(void) { s_ctrl_calls[0]++; sh4_controls_note_tp_turn(); sub_0052D710_gen(); }
-extern "C" void sub_0052DBD0(void) { s_ctrl_calls[1]++; sub_0052DBD0_gen(); }
-extern "C" void sub_00534590(void) { s_ctrl_calls[2]++; sh4_controls_note_tp_turn(); sub_00534590_gen(); }
-extern "C" void sub_00534620(void) { s_ctrl_calls[3]++; sh4_controls_note_tp_turn(); sub_00534620_gen(); }
+extern "C" void sub_0052D710(void) { s_ctrl_calls[0]++; sh4_controls_note_ctrl(); sh4_controls_note_tp_turn(); sub_0052D710_gen(); }
+extern "C" void sub_0052DBD0(void) { s_ctrl_calls[1]++; sh4_controls_note_ctrl(); sub_0052DBD0_gen(); }
+extern "C" void sub_00534590(void) { s_ctrl_calls[2]++; sh4_controls_note_ctrl(); sh4_controls_note_tp_turn(); sub_00534590_gen(); }
+extern "C" void sub_00534620(void) { s_ctrl_calls[3]++; sh4_controls_note_ctrl(); sh4_controls_note_tp_turn(); sub_00534620_gen(); }
 static void sh4_ctrl_probe_tick(void) {
     static const bool on = getenv("SH4_LOG_CTRL") != nullptr;
     if (!on) return;

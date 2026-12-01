@@ -3,6 +3,7 @@
 #include "../game/definitive_edition.h"
 #include "../game/definitive_ui.h"
 #include "../game/game_addrs.h"
+#include "../game/sh4_controls.h"
 
 #include <SDL3/SDL.h>
 
@@ -813,7 +814,9 @@ static void update_telemetry(void) {
 }
 
 static bool is_gameplay_fg_eligible(void) {
+    const bool sh4_gameplay = g_xbox_mem_offset && sh4_fg_gameplay_now();   // evaluated every frame (hysteresis)
     if (!g_sh3_config.dx12_frame_gen) return false;
+    if (!sh4_gameplay) return false;   // no generated frames in cutscenes / FMVs / text screens
     if (g_up.active_fg_sc == FG_SC_NONE) return false;
     if (g_sh3_config.dx12_mvec_debug > 0) return false;
     if (!dx_is_scene_3d_eligible()) return false;

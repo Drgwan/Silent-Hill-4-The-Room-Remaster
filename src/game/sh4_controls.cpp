@@ -39,6 +39,7 @@ float s_yaw = 0.0f, s_pitch = 0.0f;             // pending mouse turn (radians)
 float s_fp_pitch = 0.0f;                       // pending first-person look pitch
 float s_ots_dyaw = 0.0f, s_ots_dpitch = 0.0f;   // pending OTS camera rotation
 int s_tp_ctrl_frame = -100;                      // last frame a third-person turn step ran
+int s_any_ctrl_frame = -100;                     // last frame any player control step ran (1P or 3P)
 bool s_captured = false;
 bool s_kb_move = false;          // OTS: a WASD key is held
 bool s_pose_held = false;        // weapon readied (RMB / Pose key)
@@ -78,6 +79,25 @@ bool sh4_player_control_active(void) {
     return rt_frame - s_tp_ctrl_frame <= 3;
 }
 
+void sh4_controls_note_ctrl(void) { s_any_ctrl_frame = rt_frame; }
+
+// Frame generation only in real gameplay: the player control step ran within the last few frames, in game,
+// no menu. Cutscenes, FMVs, text boxes, memo/item/map screens stop the control step, and generated frames
+// smear text there. Off immediately; back on after 20 steady gameplay frames.
+bool sh4_fg_gameplay_now(void) {
+    static int s_on_since = -1;
+    static int s_last_logged = -1;
+    bool now = MEM32(kStateTop) == 6u && !menus_open() && rt_frame - s_any_ctrl_frame <= 3;
+    if (!now) s_on_since = -1;
+    else if (s_on_since < 0) s_on_since = rt_frame;
+    bool ok = now && rt_frame - s_on_since >= 20;
+    if ((ok ? 1 : 0) != s_last_logged) {
+        rt_log("SH4FG f=%d gameplay=%d (state %u)", rt_frame, ok ? 1 : 0, MEM32(kStateTop));
+        s_last_logged = ok ? 1 : 0;
+    }
+    return ok;
+}
+
 void sh4_controls_note_tp_turn(void) {
     // Called right before SH4 adds this frame's key/stick turn to the player yaw [player+0x84].
     // First person builds its camera from the same rotation: pitch [player+0x80], yaw [player+0x84].
@@ -101,10 +121,9 @@ void sh4_controls_frame(void) {
     bool active = sh4_modern_mkb() && sh4_player_control_active();
 
     bool want_capture = active && s_test_n == 0;
-    if (want_capture != s_captured) {
-        rt_set_mouse_capture(want_capture);
-        s_captured = want_capture && rt_is_mouse_captured();
-    }
+    // Every frame (cheap when nothing changed): re-captures after a menu, alt-tab or click-in.
+    rt_set_mouse_capture(want_capture);
+    s_captured = want_capture && rt_is_mouse_captured();
     float dx = 0.0f, dy = 0.0f;
     rt_consume_mouse_delta(&dx, &dy);
     static const bool scripted = getenv("SH3_KEYS") != nullptr;   // scripted runs ignore the real mouse
