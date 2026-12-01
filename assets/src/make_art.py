@@ -147,7 +147,7 @@ PAGES = {
     "announcement_page1": page(
         1, "IN DEVELOPMENT",
         "Silent Hill 4: The Room,<br>rebuilt for modern PCs.",
-        "a native x64 + DirectX 12 rebuild of the 2004 PC version, with everything it was missing.<br>"
+        "a native x64 + DirectX 12 rebuild of the 2004 PC version,<br>with everything it was missing. "
         "work in progress &mdash; follow the repo for releases.",
         [("Up to 4K &amp; Unlocked FPS", "smooth high-refresh gameplay with SH4's 30 Hz game logic properly decoupled."),
          ("DLSS, DLAA, Frame Gen &amp; AA", "native NVIDIA Reflex, Frame Generation, DLSS/DLAA, FSR, and anti-aliasing options."),
