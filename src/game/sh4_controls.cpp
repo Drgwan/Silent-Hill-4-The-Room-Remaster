@@ -63,6 +63,18 @@ void load_test_mouse(void) {
     }
 }
 
+}  // namespace
+void sh4_test_mouse_add_now(float dur, float dxps, float dyps) {   // dev: SH4_KEYFILE "mouse" lines
+    if (s_test_n < 0) load_test_mouse();
+    TestMouse t{static_cast<float>(SDL_GetTicks()) * 0.001f, dur, dxps, dyps};
+    if (s_test_n < 8) s_test[s_test_n++] = t;
+    else {
+        static int ring = 0;
+        s_test[ring] = t;
+        ring = (ring + 1) % 8;
+    }
+}
+namespace {
 bool menus_open(void) {
     return sh4_options_open() || modern_pause_menu_active() || modern_title_active() ||
            modern_boot_splash_active();
@@ -366,10 +378,11 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
     bool f = down(cfg.key_forward), bk = down(cfg.key_backward), l = down(cfg.key_left), r = down(cfg.key_right);
     const bool stance = down(cfg.key_aim);
     if (sh4_ots_active() && stance) {
-        // Fight stance: SH4 moves Henry with its own stance controls (step forward / back, side-step) -
-        // the camera-relative trick below presses only "forward", so every key walked forward.
+        // Fight stance (gun and melee): SH4's own stance moves - W/S step forward/back and SH4's TURN keys
+        // side-step (Henry keeps facing the aim); SH4's side keys are its quick dodge, so A/D must not
+        // press those. The camera-relative trick below presses only "forward" (every key walked forward).
         s_kb_move = false;
-        set(t.fwd, f); set(t.back, bk); set(t.sl, l); set(t.sr, r);
+        set(t.fwd, f); set(t.back, bk); set(t.tl, l); set(t.tr, r);
     } else if (sh4_ots_active()) {
         // Over-the-shoulder: move relative to the camera (SH3:DE style). SH4 gets "forward" and the
         // heading is set to camera yaw + input angle after 0x0052F260. Turning is the mouse / camera.
@@ -865,6 +878,155 @@ void sh4_ots_after_camera_publish(void) {
     m[8] = fwd[0];   m[9] = fwd[1];   m[10] = fwd[2];  m[11] = 0.0f;
     m[12] = eye[0];  m[13] = eye[1];  m[14] = eye[2];  m[15] = 1.0f;
     memcpy(GPTR(kCamWorld), m, sizeof(g_ots.mat));
+    sh4_free_aim_frame();
+}
+
+// ---- Free aim (shoulder camera) ------------------------------------------------------------------
+// SH4 aims by itself: when the weapon is readied, 0x005415E0 picks the NEAREST valid enemy (character
+// list [0x00FCEFC0], next = [c+0x408]+0x2C, position +0x10, type +0x20), stores it as the lock-on target
+// 0x010A115C (+ kind 0x010A1160 from 0x00537AA0) and turns Henry to it - so the shot went to whatever was
+// closest, not where the player looked. With the shoulder camera the target is the enemy under the
+// crosshair (camera ray), or none: SH4's own check 0x00541250 (enemy kind, alive, room range rules, line
+// of sight; mode 2 = without its facing cone) decides what can be hit. Melee keeps SH4's nearest-enemy
+// choice but only in front of the camera, so Henry no longer spins round to an enemy behind him.
+namespace {
+constexpr uint32_t kAimTarget = 0x010A115Cu, kAimTargetKind = 0x010A1160u, kWeaponId = 0x010A1164u;
+bool s_xhair_on_target = false;
+int s_free_aim_frame = -100;
+
+bool gun_equipped(void) { const uint32_t w = MEM32(kWeaponId); return w == 0x10u || w == 0x11u; }   // pistol, revolver
+
+bool sh4_target_valid(uint32_t c, float range2) {
+    uint32_t r2;
+    memcpy(&r2, &range2, 4);
+    uint32_t args[2] = {r2, 2u};
+    CamGuestGuard guard;
+    g_eax = c;   // 0x00541250 takes the character in eax
+    return guest_call(0x00541250u, 2, args, 0) != 0u;
+}
+
+// Gun: the enemy the camera ray passes through (vertical cylinder per enemy, ~2 deg of assist), nearest
+// along the ray. Melee: the nearest valid enemy within 50 deg of the camera's heading.
+uint32_t free_aim_pick(bool gun) {
+    const float *m = g_ots.mat;
+    const float o[3] = {m[12], m[13], m[14]}, d[3] = {m[8], m[9], m[10]};
+    const uint32_t pl = MEM32(kPlayerPtr);
+    if (!pl) return 0u;
+    const float range2 = gun ? 2560000.0f : 640000.0f;   // SH4's own (0x005415E0): 1600 / 800 units
+    uint32_t best = 0u;
+    float best_k = 1e30f;
+    uint32_t c = MEM32(0x00FCEFC0u);
+    for (int n = 0; c && n < 64; n++) {
+        const uint32_t dd = MEM32(c + 0x408u);
+        if (!dd) break;
+        const uint32_t next = MEM32(dd + 0x2Cu);
+        const uint32_t type = MEM32(dd + 0x20u);
+        const float px = MEMF(dd + 0x10u), py = MEMF(dd + 0x14u), pz = MEMF(dd + 0x18u);
+        const bool valid = sh4_target_valid(c, range2);
+        static const bool log_aim = getenv("SH4_LOG_AIM") != nullptr;   // dev
+        if (log_aim) {
+            const float dl2 = d[0] * d[0] + d[2] * d[2];
+            const float t = dl2 > 1e-4f ? ((px - o[0]) * d[0] + (pz - o[2]) * d[2]) / dl2 : 0.0f;
+            const float cx = o[0] + d[0] * t - px, cz = o[2] + d[2] * t - pz;
+            rt_log("SH4AIMC f=%d %s c=%08X type=%u valid=%d t=%.0f miss=%.0f y=%.0f band=[%.0f %.0f] eye=(%.0f %.0f %.0f) dir=(%.2f %.2f %.2f)",
+                   rt_frame, gun ? "gun" : "melee", c, type, valid ? 1 : 0, t, sqrtf(cx * cx + cz * cz), o[1] + d[1] * t,
+                   py - (type == 10u ? 190.0f : 340.0f), py + 30.0f, o[0], o[1], o[2], d[0], d[1], d[2]);
+        }
+        if (valid) {
+            if (gun) {
+                const float h = type == 10u ? 190.0f : 340.0f;   // dogs low, others human height (Y is down)
+                const float rad = type == 10u ? 95.0f : 65.0f;
+                const float dl2 = d[0] * d[0] + d[2] * d[2];
+                if (dl2 > 1e-4f) {
+                    const float t = ((px - o[0]) * d[0] + (pz - o[2]) * d[2]) / dl2;
+                    if (t > 0.0f) {
+                        const float cx = o[0] + d[0] * t - px, cz = o[2] + d[2] * t - pz;
+                        const float miss = sqrtf(cx * cx + cz * cz), assist = 0.035f * t;
+                        const float y = o[1] + d[1] * t;
+                        if (miss <= rad + assist && y >= py - h - assist && y <= py + 30.0f + assist && t < best_k) {
+                            best = c;
+                            best_k = t;
+                        }
+                    }
+                }
+            } else {
+                const float ex = px - MEMF(pl + 0x40u), ez = pz - MEMF(pl + 0x48u);
+                const float dist = sqrtf(ex * ex + ez * ez);
+                const float fl = sqrtf(d[0] * d[0] + d[2] * d[2]);
+                const float cosang = (dist > 1.0f && fl > 1e-3f) ? (ex * d[0] + ez * d[2]) / (dist * fl) : 1.0f;
+                if (cosang >= 0.64f && dist < best_k) { best = c; best_k = dist; }
+            }
+        }
+        c = next;
+    }
+    return best;
+}
+}  // namespace
+
+bool sh4_free_aim_active(void) { return sh4_modern_mkb() && g_ots.active && g_ots.frame >= rt_frame - 2; }
+bool sh4_crosshair_wanted(void) {
+    return g_sh3_config.modern_hud && sh4_free_aim_active() && s_pose_held && gun_equipped() && !menus_open() &&
+           MEM32(kStateTop) == 6u && rt_frame - s_free_aim_frame <= 3;
+}
+bool sh4_crosshair_on_target(void) { return s_xhair_on_target; }
+
+// Wrapper of 0x005415E0 (target search). Returns true and sets *out when the shoulder camera decides.
+bool sh4_free_aim_search(uint32_t *out) {
+    if (!sh4_free_aim_active()) return false;
+    *out = free_aim_pick(gun_equipped());
+    return true;
+}
+
+// Every frame while a weapon is readied: Henry faces where the camera aims (SH4 only turns him toward a
+// locked target, so with the camera swung round he kept facing the old way, or the camera), and with a
+// gun SH4's lock-on target follows whatever is under the crosshair.
+void sh4_free_aim_frame(void) {
+    s_xhair_on_target = false;
+    if (!sh4_free_aim_active() || !s_pose_held || MEM32(kStateTop) != 6u) return;
+    const uint32_t pl = MEM32(kPlayerPtr);
+    if (pl && (gun_equipped() || MEM32(kAimTarget) == 0u)) {
+        const float dt = 1.0f / static_cast<float>(std::max<uint32_t>(static_cast<uint32_t>(MEM32(0x005D5248u)), 1u));
+        // +0xA4 is the stance's facing (SH4 copies it into the body yaw +0x84 every frame).
+        const float cur = MEMF(pl + 0xA4u);
+        const float diff = wrap_pi(g_ots.yaw - cur);
+        const float step = std::clamp(diff, -14.0f * dt, 14.0f * dt);
+        MEMF(pl + 0xA4u) = MEMF(pl + 0x84u) = wrap_pi(cur + step);
+    }
+    if (!gun_equipped()) {
+        // Melee: SH4 keeps a lock until the enemy dies, so Henry kept turning to it after the camera swung
+        // away. Re-pick when the locked enemy leaves the cone in front of the camera.
+        const uint32_t cur_t = MEM32(kAimTarget);
+        if (cur_t && pl) {
+            const uint32_t dd = MEM32(cur_t + 0x408u);
+            const float *m = g_ots.mat;
+            const float ex = (dd ? MEMF(dd + 0x10u) : 0.0f) - MEMF(pl + 0x40u), ez = (dd ? MEMF(dd + 0x18u) : 0.0f) - MEMF(pl + 0x48u);
+            const float dist = sqrtf(ex * ex + ez * ez), fl = sqrtf(m[8] * m[8] + m[10] * m[10]);
+            const float cosang = (dist > 1.0f && fl > 1e-3f) ? (ex * m[8] + ez * m[10]) / (dist * fl) : 1.0f;
+            if (!dd || cosang < 0.64f) {
+                const uint32_t pick = free_aim_pick(false);
+                uint32_t kind = 0u;
+                if (pick) {
+                    CamGuestGuard guard;
+                    kind = guest_call(0x00537AA0u, 1, &pick, 0);
+                }
+                MEM32(kAimTarget) = pick;
+                MEM32(kAimTargetKind) = kind;
+            }
+        }
+        return;
+    }
+    s_free_aim_frame = rt_frame;
+    const uint32_t pick = free_aim_pick(true);
+    s_xhair_on_target = pick != 0u;
+    if (MEM32(kAimTarget) == pick) return;
+    uint32_t kind = 0u;
+    if (pick) {
+        CamGuestGuard guard;
+        kind = guest_call(0x00537AA0u, 1, &pick, 0);
+    }
+    MEM32(kAimTarget) = pick;
+    MEM32(kAimTargetKind) = kind;
+    if (getenv("SH4_LOG_CTRL")) rt_log("SH4AIM f=%d target -> %08X kind=%u", rt_frame, pick, kind);
 }
 
 // 0x0055BE90 sets SH4's render view from a camera matrix. During attacks, messages and pickups SH4 can
@@ -908,8 +1070,10 @@ void sh4_ots_after_cam_heading(void) {
     uint32_t p = MEM32(kPlayerPtr);
     if (!g_ots.active || in < 0x00400000u || !p) return;
     float target;
+    // Weapon readied: leave SH4's stance input alone (W/S step, turn keys side-step); facing the aim is
+    // done in sh4_free_aim_frame. Steering this heading to the camera turned S into "walk forward".
+    if (s_pose_held) return;
     if (s_kb_move) target = wrap_pi(g_ots.yaw + s_kb_move_angle);
-    else if (s_pose_held) target = g_ots.yaw;      // weapon readied: face where the camera looks
     else if (MEMF(in) > 0.0f) target = MEMF(in + 8u);
     else return;
     // Turn the body toward the wanted direction quickly but not instantly (no 1-frame snaps).

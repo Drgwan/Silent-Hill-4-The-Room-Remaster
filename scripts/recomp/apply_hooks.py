@@ -19,6 +19,7 @@ HOOKED_FUNCS = [
     "sub_0055BE90",  # render view from matrix (OTS held through attack / examine cameras)
     "sub_0055BE50",  # projection FOV (OTS FOV kept through those cameras)
     "sub_00561A20",  # room collision mesh set (OTS camera only casts against a loaded mesh)
+    "sub_005415E0",  # weapon target search (free aim: the enemy under the crosshair)
     "sub_00571130",  # in-game save task (HD save/load)
     "sub_00570F30",  # save/load slot list input (HD save/load)
     "sub_00570590",  # save Yes/No prompt input (HD save/load)

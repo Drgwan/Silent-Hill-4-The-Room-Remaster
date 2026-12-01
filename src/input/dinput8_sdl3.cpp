@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <vector>
 
 void sh3_link_dinput(void) {}
 
@@ -388,9 +390,54 @@ static void fill_pad_state(uint32_t dev, uint32_t out, uint32_t size, bool force
     }
 }
 
+// Dev: SH4_KEYFILE=<path> - lines appended to the file while the game runs are pressed right away:
+//   "<KeyName>+<hold secs>"                  e.g. "L+2.5"
+//   "mouse <secs> <dx per s> <dy per s>"     mouse look (counts per second, as SH4_TEST_MOUSE)
+// Used with SH3_KEYS (scripted mode) to drive a hidden test step by step while reading its memory.
+void sh4_test_mouse_add_now(float dur, float dxps, float dyps);   // sh4_controls.cpp
+void sh4_dev_command(const char *line);                              // sh4_game.cpp
+struct LiveKey { SDL_Scancode sc; double from, to; };
+static std::vector<LiveKey> s_live_keys;
+static void poll_keyfile(double now) {
+    static const char *path = getenv("SH4_KEYFILE");
+    if (!path) return;
+    static double next = 0.0;
+    static long done = 0;
+    if (now < next) return;
+    next = now + 0.05;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    if (fseek(f, done, SEEK_SET) == 0) {
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            size_t len = strlen(line);
+            if (len == 0 || line[len - 1] != '\n') break;   // wait for the whole line
+            done += static_cast<long>(len);
+            char name[32] = "";
+            double hold = 0.2;
+            float dur = 0, dx = 0, dy = 0;
+            if (sscanf(line, "mouse %f %f %f", &dur, &dx, &dy) == 3) { sh4_test_mouse_add_now(dur, dx, dy); continue; }
+            if (!strncmp(line, "equip ", 6) || !strncmp(line, "warp ", 5) || !strncmp(line, "chars", 5)) {
+                rt_log("KEYFILE %s", line);
+                sh4_dev_command(line);
+                continue;
+            }
+            if (sscanf(line, "%31[^+\r\n]+%lf", name, &hold) >= 1) {
+                SDL_Scancode sc = SDL_GetScancodeFromName(name);
+                if (sc != SDL_SCANCODE_UNKNOWN) s_live_keys.push_back({sc, now, now + hold});
+                rt_log("KEYFILE %s +%.2f%s", name, hold, sc == SDL_SCANCODE_UNKNOWN ? " (unknown key)" : "");
+            }
+        }
+    }
+    fclose(f);
+}
+
 static bool scripted_key(SDL_Scancode sc) {
     const char *k = getenv("SH3_KEYS");
     double now = rt_elapsed_sec();
+    poll_keyfile(now);
+    for (const LiveKey &l : s_live_keys)
+        if (l.sc == sc && now >= l.from && now < l.to) return true;
     while (k && *k) {
         char name[32] = "";
         double at = 0.0, hold = 0.2;

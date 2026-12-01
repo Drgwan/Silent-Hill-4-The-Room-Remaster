@@ -3,6 +3,7 @@
 // Opens/closes the HD options menu (sh4_hd_options.cpp, ported from SH3: Definitive
 // Edition), draws the HD pause menu and small HUD notices (toasts).
 #include "sh4_options.h"
+#include "sh4_controls.h"
 #include "game_config.h"
 #include "definitive_ui.h"
 #include "../runtime/rt.h"
@@ -86,6 +87,7 @@ bool sh4_hud_wants_frame(void) {
         if (getenv("SH4_OPEN_OPTIONS")) sh4_options_toggle();
     }
     if (g_open || modern_pause_menu_active() || modern_title_active() || modern_boot_splash_active()) return true;
+    if (sh4_crosshair_wanted()) return true;
     if (sh4_hd_pause_enabled() && sh4_saveload_active()) return true;
     char tmp[8];
     return rt_get_toast(tmp, sizeof(tmp), nullptr);
@@ -105,6 +107,21 @@ void sh4_hud_render(float vp_x, float vp_y, float vp_w, float vp_h) {
             modern_render_options_menu(vp_x, vp_y, vp_w, vp_h);
             return;
         }
+    }
+    if (sh4_crosshair_wanted()) {
+        // Aim crosshair (shoulder camera, gun readied): four short red lines around a gap, like the Silent
+        // Hill 3 remaster's; brighter and wider while it is on an enemy that the shot will hit.
+        const float s = std::clamp(vp_h / 1080.0f, 0.75f, 3.0f);
+        const bool on = sh4_crosshair_on_target();
+        const float cx = vp_x + vp_w * 0.5f, cy = vp_y + vp_h * 0.5f;
+        const float gap = (on ? 6.0f : 4.0f) * s, len = 9.0f * s, th = 2.0f * s;
+        const ImU32 col = on ? IM_COL32(255, 52, 40, 255) : IM_COL32(205, 30, 26, 230);
+        const ImU32 shadow = IM_COL32(0, 0, 0, 150);
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        const ImVec2 seg[4][2] = {{{cx - gap - len, cy}, {cx - gap, cy}}, {{cx + gap, cy}, {cx + gap + len, cy}},
+                                  {{cx, cy - gap - len}, {cx, cy - gap}}, {{cx, cy + gap}, {cx, cy + gap + len}}};
+        for (const auto &l : seg) dl->AddLine(ImVec2(l[0].x + s, l[0].y + s), ImVec2(l[1].x + s, l[1].y + s), shadow, th + s);
+        for (const auto &l : seg) dl->AddLine(l[0], l[1], col, th);
     }
     char msg[256];
     float a = 1.0f;

@@ -173,6 +173,30 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
     heading struct read by the turn steps `0x00534590/0x00534620`); WASD sets an 8-way heading there, with smooth
     body turning, and readying the weapon turns Henry to the camera direction. Right stick turns the camera.
   - Dev: `SH4_LOG_CTRL=1`, `SH4_TEST_MOUSE="t0:dur:dx/s:dy/s;..."`, `SH4_WARP=world,entry` (2 = subway).
+  - **Fight stance + free aim** (shoulder camera). Player struct is static at `0x010A0F20` (HP float +0x08,
+    attack multiplier? +0x0C, action state +0x214 = `0x010A1134`: 1 raise, 2 aimed, 3 shot, 10 empty, lock-on
+    target +0x23C = `0x010A115C`, its kind +0x240 (`0x00537AA0(target)`), weapon item id +0x244 =
+    `0x010A1164`: 0x10 pistol, 0x11 revolver, 0x12 steel pipe; equip = `0x00544DF0` (eax = character
+    index, arg = id), menu path `0x005450E0`; stance facing +0xA4, copied into the body yaw +0x84 every frame).
+    - Stance keys: SH4's own stance walks with forward/back and SIDE-STEPS with its TURN keys (its side keys
+      are the quick dodge), so A/D press the turn keys while the weapon is readied. The OTS heading override
+      (`0x0052F260`) is skipped in the stance - steering it to the camera turned S into "walk forward".
+    - Facing: `sh4_free_aim_frame` turns +0xA4/+0x84 toward the camera yaw (gun always; melee when nothing is
+      locked).
+    - Targets: characters from `[0x00FCEFC0]`, next `[c+0x408]+0x2C`, pos +0x10, type +0x20 (10 = dog), state
+      +0x3C. SH4's search `0x005415E0(mode)` picks the NEAREST valid enemy (range² 2.56e6 gun / 6.4e5 melee,
+      validity `0x00541250(eax=char, range², mode)`; mode 2/3 skip its facing cone; line of sight inside).
+      Wrapped: gun = the enemy the camera ray passes through (vertical cylinder, ~2° assist), else none;
+      melee = nearest valid enemy within 50° of the camera. Every frame with a gun the lock follows the
+      crosshair; with melee the lock is re-picked when it leaves the cone. All re-acquisitions (aim
+      `0x0053CDA0`, shot `0x0053CF60`, others) call `0x005415E0`, so nothing bypasses it.
+    - Crosshair: `sh4_options.cpp` (ImGui HUD pass), option Aim Crosshair (`modern_hud`), gun + aiming only.
+    - Verified (hidden runs, user's save, subway room 5 dogs): lock only when the ray is on a dog, shots fire
+      with or without a target, Henry's yaw tracks the camera, W/S/A/D in the stance = forward/back/left/right
+      for pipe and pistol. Not verified: damage only to the crosshair enemy (enemy HP field unknown), pad.
+  - Dev: `SH4_LOG_AIM=1` (per-candidate ray test + search callers), `SH4_KEYFILE=<path>` (append "L+2",
+    "mouse 0.5 400 0", "equip 10" (weapon id only, model stays), "warp 2 5", "chars" while the game runs;
+    used with SH3_KEYS).
 
 ## Engine ↔ game addresses
 All 85 SH3 memory references in the engine (renderer, upscaler, RT, input, Win32 layer) now go through

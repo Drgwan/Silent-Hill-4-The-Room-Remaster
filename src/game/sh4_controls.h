@@ -13,7 +13,14 @@ float sh4_controls_take_cam_pitch(void);   // third-person mouse pitch for the c
 void sh4_controls_remap_keyboard(uint8_t *keys, uint32_t size);
 bool sh4_ots_active(void);
 bool sh4_ots_override_view(uint32_t mat_va, uint32_t caller);
-void sh4_collision_mesh_set(uint32_t mesh_va);   // SH4 set up the room collision mesh (0x00561A20)
+void sh4_collision_mesh_set(uint32_t mesh_va);
+// Free aim with the shoulder camera (sh4_controls.cpp): target search 0x005415E0 wrapper, per-frame
+// lock-on follow, crosshair state for the HUD.
+bool sh4_free_aim_active(void);
+bool sh4_free_aim_search(uint32_t *out);
+void sh4_free_aim_frame(void);
+bool sh4_crosshair_wanted(void);
+bool sh4_crosshair_on_target(void);   // SH4 set up the room collision mesh (0x00561A20)
 float sh4_ots_override_fov(float fov);                 // over-the-shoulder camera in control this frame
 void sh4_ots_frame_end(void);              // end of frame: release the OTS camera/FOV when it stopped running
 void sh4_ots_after_camera_publish(void);   // after 0x004F7080 (camera matrix published)

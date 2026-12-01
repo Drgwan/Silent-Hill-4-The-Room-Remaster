@@ -131,7 +131,7 @@
  "Invert Y-Axis": "عكس المحور Y",
  "Inverts vertical camera look and aiming direction.": "يعكس اتجاه النظر والتصويب العمودي.",
  "Aim Crosshair": "علامة التصويب",
- "Displays a clean aiming reticle while readying a firearm.": "يعرض علامة تصويب واضحة عند تجهيز سلاح ناري.",
+ "Shows a crosshair while aiming a gun with the Over-the-Shoulder camera. Shots hit the enemy under it.": "يعرض علامة تصويب أثناء التصويب بمسدس مع الكاميرا خلف الكتف. تصيب الطلقات العدو الذي تحتها.",
  "Vibration": "الاهتزاز",
  "Controller rumble strength. Silent Hill 4's own Vibration option (Original Game Options) must be On.": "قوة اهتزاز يد التحكم. يجب تشغيل خيار الاهتزاز في سايلنت هيل 4 (خيارات اللعبة الأصلية).",
  "Edit Keybindings": "تعديل تعيين المفاتيح",

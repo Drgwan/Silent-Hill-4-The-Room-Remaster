@@ -1172,7 +1172,7 @@ static void build_opt_rows_for_tab(int tab) {
             push(OPT_FOV_OTS,        OPT_KIND_SLIDER,  "Camera FOV",        "Horizontal field of view of the over-the-shoulder camera while exploring (75 is close to Silent Hill 2 remake).");
             push(OPT_FOV_AIM,        OPT_KIND_SLIDER,  "Aiming FOV",        "Field of view while a weapon is readied: lower zooms in for precise aim.");
             push(OPT_INVERT_Y,       OPT_KIND_ENUM,    "Invert Y-Axis",     "Inverts vertical camera look and aiming direction.");
-            push(OPT_AIM_CROSSHAIR,  OPT_KIND_ENUM,    "Aim Crosshair",     "Displays a clean aiming reticle while readying a firearm.");
+            push(OPT_AIM_CROSSHAIR,  OPT_KIND_ENUM,    "Aim Crosshair",     "Shows a crosshair while aiming a gun with the Over-the-Shoulder camera. Shots hit the enemy under it.");
             if (g_sh3_config.control_scheme != SCHEME_KB_MOUSE) {
                 push(OPT_VIBRATION,  OPT_KIND_ENUM,    "Vibration",         "Controller rumble strength. Silent Hill 4's own Vibration option (Original Game Options) must be On.");
             }
@@ -1256,7 +1256,9 @@ static const char *sh4_locked_reason(OptId id) {
             return "Only for the Over-the-Shoulder camera (Modern Controls on, Camera Mode: Over-the-Shoulder).";
         return nullptr;
     case OPT_AIM_CROSSHAIR:
-        return "Silent Hill 4 aims at the nearest enemy automatically, so there is no free-aim reticle to show.";
+        if (!g_sh3_config.sh4_modern_mkb || g_sh3_config.camera_mode != CAM_OTS)
+            return "Only for the Over-the-Shoulder camera (Modern Controls on, Camera Mode: Over-the-Shoulder).";
+        return nullptr;
     case OPT_EDIT_KEYBINDS:
         if (!g_sh3_config.sh4_modern_mkb) return "Turn on Modern Controls to rebind (Classic uses Silent Hill 4's own layout).";
         return nullptr;
@@ -1267,10 +1269,6 @@ static const char *sh4_locked_reason(OptId id) {
 
 static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_t = nullptr) {
     if (out_slider_t) *out_slider_t = 0.0f;
-    if (id == OPT_AIM_CROSSHAIR) {   // by design: SH4 aims automatically
-        snprintf(buf, cap, "%s", "Auto-Aim");
-        return;
-    }
     if (sh4_locked_reason(id)) {
         snprintf(buf, cap, "%s", "Coming Soon");
         return;

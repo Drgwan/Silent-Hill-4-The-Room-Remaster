@@ -664,6 +664,17 @@ extern "C" void sub_00570590(void) {
 }
 extern "C" void sub_004F7080_gen(void);
 extern "C" void sub_004F7080(void) { sub_004F7080_gen(); sh4_ots_after_camera_publish(); }
+extern "C" void sub_005415E0_gen(void);
+extern "C" void sub_005415E0(void) {   // weapon target search (nearest enemy) -> free aim with the shoulder camera
+    uint32_t pick = 0u;
+    if (sh4_free_aim_search(&pick)) {
+        if (getenv("SH4_LOG_AIM")) rt_log("SH4AIMS f=%d from %08X mode=%u -> %08X", rt_frame, MEM32(g_esp), MEM32(g_esp + 4u), pick);
+        g_eax = pick;
+        g_esp += 4u;   // ret (cdecl: the caller pops the mode argument)
+        return;
+    }
+    sub_005415E0_gen();
+}
 extern "C" void sub_00561A20_gen(void);
 extern "C" void sub_00561A20(void) {   // room collision mesh -> 0x012F6D78 (set on every room load)
     sub_00561A20_gen();
@@ -715,7 +726,45 @@ static void sh4_ctrl_probe_tick(void) {
 // the player first has control in Room 302 (world 1, o_3ldk). Worlds (0x0062FF08 table): 1 Room 302,
 // 2 subway, 3 forest, 4 water prison, 5 building, 6 home, 7 hospital. Logs every world/room change.
 extern "C" void sub_004F72B0(void);
+// Dev: SH4_KEYFILE commands that must run inside the game frame ("equip <hex id>", "warp <world> <entry>",
+// "chars" = log every character: pointer, type, state, position).
+static int s_dev_equip = -1, s_dev_warp_w = -1, s_dev_warp_e = 0;
+static bool s_dev_chars = false;
+void sh4_dev_command(const char *line) {
+    unsigned id = 0;
+    int w = 0, e = 0;
+    if (sscanf(line, "equip %x", &id) == 1) s_dev_equip = static_cast<int>(id);
+    else if (sscanf(line, "warp %d %d", &w, &e) == 2) { s_dev_warp_w = w; s_dev_warp_e = e; }
+    else if (strncmp(line, "chars", 5) == 0) s_dev_chars = true;
+}
+static void sh4_dev_commands_tick(void) {
+    if (MEM32(0x01236D4Cu) != 6u) return;
+    if (s_dev_equip >= 0) {
+        // Weapon id only (stance, aiming and shooting logic follow it; the held model stays). Calling SH4's
+        // equip 0x00544DF0 from here hung the game (it loads the weapon model).
+        rt_log("SH4DEV weapon id %02X (was %02X)", s_dev_equip, MEM32(0x010A1164u));
+        MEM32(0x010A1164u) = static_cast<uint32_t>(s_dev_equip);
+        s_dev_equip = -1;
+    }
+    if (s_dev_warp_w >= 0) {
+        rt_log("SH4DEV warp world=%d entry=%d", s_dev_warp_w, s_dev_warp_e);
+        const uint32_t args[2] = {static_cast<uint32_t>(s_dev_warp_w), static_cast<uint32_t>(s_dev_warp_e)};
+        guest_call(0x004F72B0u, 2, args, 0);
+        s_dev_warp_w = -1;
+    }
+    if (s_dev_chars) {
+        s_dev_chars = false;
+        uint32_t c = MEM32(0x00FCEFC0u);
+        for (int n = 0; c && n < 64; n++) {
+            const uint32_t d = MEM32(c + 0x408u);
+            rt_log("SH4CHAR %08X type=%u state=%u pos=(%.0f %.0f %.0f)", c, MEM32(d + 0x20u), MEM32(d + 0x3Cu),
+                   MEMF(d + 0x10u), MEMF(d + 0x14u), MEMF(d + 0x18u));
+            c = MEM32(d + 0x2Cu);
+        }
+    }
+}
 static void sh4_dev_warp_tick(void) {
+    sh4_dev_commands_tick();
     static uint32_t last_world = 0xFFFFFFFFu, last_room = 0xFFFFFFFFu;
     uint32_t world = MEM32(0x00FD5A90u), room = MEM32(0x00FD5A94u);
     if (world != last_world || room != last_room) {
