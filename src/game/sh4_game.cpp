@@ -1,3 +1,8 @@
+#include <unordered_map>
+#include <mutex>
+#include <vector>
+#include <string>
+#include <algorithm>
 // Silent Hill 4: The Room — game layer.
 //
 // This file owns everything game-specific the engine calls into: init, the
@@ -203,10 +208,13 @@ int sh4_current_language(void) {
     if (b == 1 && sh4_arabic_active()) return 9;
     return (b >= 1 && b <= 5) ? b : 1;
 }
+static void sh4_reload_text(bool arabic);
 void sh4_set_language(int v) {
     if (v == 9 && !sh4_arabic_installed()) v = 1;
     if (!((v >= 1 && v <= 5) || v == 9)) v = 1;
+    const int was = sh4_current_language();
     g_sh3_config.sh4_language = v;
+    if ((was == 9) != (v == 9) && (was == 1 || was == 9) && (v == 1 || v == 9)) sh4_reload_text(v == 9);
     MEM8(kSh4OptLanguage) = static_cast<uint8_t>(v == 9 ? 1 : v);
     rt_log("SH4: language -> %d", v);
 }
@@ -234,6 +242,90 @@ extern "C" bool sh4_redirect_data_path(const char *host, char *out, size_t cap) 
     if (logged < 40) { logged++; rt_log("SH4: Arabic file %s", data); }
     return true;
 }
+// ---- Live language switch (English <-> Arabic) ------------------------------------------------------
+// Both use language byte 1, so SH4 never reloads its text when you switch between them in game: text it
+// already read (common text and the font page at boot, items/memos at New Game/Load, each room's text
+// on entry) stayed in the old language. Every read of a data\message_*.bin is remembered (guest buffer,
+// file offset, size, checksum of what was read); on a switch each still-intact chunk is read again from
+// the other language's file, in place. A chunk is only rewritten if the buffer still holds exactly what
+// SH4 read (checksum) and the new file's chunk is not larger, so a freed/reused or parsed buffer is
+// never touched; such text switches on the next room/load instead.
+namespace {
+struct TextChunk { char name[48]; uint32_t dst, off, n, cap; uint64_t sum; };
+std::mutex g_txt_mx;
+std::vector<TextChunk> g_txt;
+std::unordered_map<uint32_t, std::string> g_txt_open;   // handle -> data file name
+uint64_t txt_sum(const uint8_t *p, uint32_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+bool is_text_file(const char *name) {   // the text, and the glyph page the Arabic translation replaces
+    return (_strnicmp(name, "message_", 8) == 0 || _stricmp(name, "fontdata_kr.bin") == 0) && strlen(name) < 48;
+}
+}  // namespace
+extern "C" void sh4_file_opened(uint32_t handle, const char *host) {
+    const char *base = host;
+    for (const char *s = host; *s; s++) if (*s == '\\' || *s == '/') base = s + 1;
+    std::lock_guard<std::mutex> lk(g_txt_mx);
+    if (is_text_file(base)) g_txt_open[handle] = base;
+    else g_txt_open.erase(handle);
+}
+extern "C" void sh4_file_closed(uint32_t handle) {
+    std::lock_guard<std::mutex> lk(g_txt_mx);
+    g_txt_open.erase(handle);
+}
+extern "C" void sh4_file_read(uint32_t handle, uint32_t at, uint32_t dst, uint32_t n, uint32_t asked) {
+    std::lock_guard<std::mutex> lk(g_txt_mx);
+    auto it = g_txt_open.find(handle);
+    if (it == g_txt_open.end()) return;
+    // a buffer that now holds this chunk no longer holds whatever was recorded there before
+    g_txt.erase(std::remove_if(g_txt.begin(), g_txt.end(), [&](const TextChunk &c) {
+        return (c.dst < dst + n && dst < c.dst + c.n) || (_stricmp(c.name, it->second.c_str()) == 0 && c.off == at);
+    }), g_txt.end());
+    TextChunk c{};
+    snprintf(c.name, sizeof(c.name), "%s", it->second.c_str());
+    c.dst = dst; c.off = at; c.n = n; c.cap = asked > n ? asked : n;   // SH4 asks for its table size
+    c.sum = txt_sum(static_cast<const uint8_t *>(GPTR(dst)), n);
+    g_txt.push_back(c);
+    if (g_txt.size() > 64) g_txt.erase(g_txt.begin());
+    if (getenv("SH4_LOG_FILES")) rt_log("SH4TXT read %s off=%u n=%u asked=%u -> %08X", c.name, at, n, asked, dst);
+}
+static void sh4_reload_text(bool arabic) {
+    std::lock_guard<std::mutex> lk(g_txt_mx);
+    int done = 0, skipped = 0;
+    bool font = false;
+    for (TextChunk &c : g_txt) {
+        if (txt_sum(static_cast<const uint8_t *>(GPTR(c.dst)), c.n) != c.sum) { skipped++; continue; }   // changed since
+        char p[512], rel[96];
+        snprintf(rel, sizeof(rel), "%s\\%s", arabic ? "languages\\arabic\\data" : "data", c.name);
+        rt_path(rel, p, sizeof(p));
+        FILE *f = fopen(p, "rb");
+        if (!f) { skipped++; continue; }
+        _fseeki64(f, 0, SEEK_END);
+        int64_t size = _ftelli64(f);
+        // whole-file reads only (what SH4 does for text): the new file must fit the buffer SH4 set aside
+        if (c.off != 0 || size <= 0 || size > static_cast<int64_t>(c.cap)) { fclose(f); skipped++; continue; }
+        _fseeki64(f, 0, SEEK_SET);
+        uint8_t *dst = static_cast<uint8_t *>(GPTR(c.dst));
+        size_t got = fread(dst, 1, static_cast<size_t>(size), f);
+        fclose(f);
+        if (got < c.n) memset(dst + got, 0, c.n - got);   // clear the old, longer tail
+        c.n = static_cast<uint32_t>(got);
+        c.sum = txt_sum(dst, c.n);
+        if (_stricmp(c.name, "fontdata_kr.bin") == 0) font = true;
+        done++;
+    }
+    rt_log("SH4: text reloaded in %s (%d part(s), %d left for the next room/load)", arabic ? "Arabic" : "English", done, skipped);
+    if (font) {
+        // SH4 caches drawn glyphs (285 slots, 0x0125BBC8, looked up by 0x00556F40): letters already drawn
+        // kept the old page's shapes. Its own reset (as in the font init 0x00559EE0) marks every slot free,
+        // so each letter is drawn again from the new page.
+        const uint32_t args[4] = {0x0125BBC8u, 0x0125BBD8u, 6u, 0x11Du};
+        guest_call(0x00551C60u, 4, args, 0);
+    }
+}
+
 bool sh4_subtitles_on(void) { return MEM8(kSh4OptSubtitles) != 0u; }
 void sh4_set_subtitles(bool on) {
     MEM8(kSh4OptSubtitles) = on ? 1u : 0u;
@@ -512,6 +604,25 @@ extern "C" void sub_00570590(void) {
 }
 extern "C" void sub_004F7080_gen(void);
 extern "C" void sub_004F7080(void) { sub_004F7080_gen(); sh4_ots_after_camera_publish(); }
+extern "C" void sub_0055BE90_gen(void);
+extern "C" void sub_0055BE90(void) {   // render view := matrix (shoulder camera held through attacks / examining)
+    static const bool log_cam = getenv("SH4_LOG_CAM") != nullptr;
+    if (log_cam) {
+        static uint32_t s_m = 0, s_c = 0;
+        const uint32_t m = MEM32(g_esp + 4u), c = MEM32(g_esp);
+        if (m != s_m || c != s_c) rt_log("SH4VIEW f=%d mat=%08X from %08X", rt_frame, m, c);
+        s_m = m; s_c = c;
+    }
+    sh4_ots_override_view(MEM32(g_esp + 4u), MEM32(g_esp));
+    sub_0055BE90_gen();
+}
+extern "C" void sub_0055BE50_gen(void);
+extern "C" void sub_0055BE50(void) {   // projection FOV
+    float fov = MEMF(g_esp + 4u);
+    float o = sh4_ots_override_fov(fov);
+    if (o != fov) MEMF(g_esp + 4u) = o;
+    sub_0055BE50_gen();
+}
 extern "C" void sub_0052F260_gen(void);
 extern "C" void sub_0052F260(void) { sub_0052F260_gen(); sh4_ots_after_cam_heading(); }
 extern "C" void sub_0052D710(void) { s_ctrl_calls[0]++; sh4_controls_note_ctrl(); sh4_controls_note_tp_turn(); sub_0052D710_gen(); }
@@ -718,6 +829,12 @@ extern "C" void sub_0055ABF0(void) {
     sh4_dev_warp_tick();
     sh4_ctrl_probe_tick();
     sh4_controls_frame();
+    {   // Dev: SH4_TEST_LANG="secs,lang" switches the language like the options row does (live switch test).
+        static float tl_at = -1.0f;
+        static int tl_lang = 0;
+        if (tl_at < -0.5f) { tl_at = 0.0f; if (const char *e = getenv("SH4_TEST_LANG")) sscanf(e, "%f,%d", &tl_at, &tl_lang); }
+        if (tl_lang && SDL_GetTicks() >= static_cast<Uint64>(tl_at * 1000.0f)) { sh4_set_language(tl_lang); tl_lang = 0; }
+    }
     {   // Position trail (always on, 1/s): lets a bug at "4:21" in a player's video be found and re-created.
         static Uint64 s_next_pos = 0;
         const Uint64 now_ms = SDL_GetTicks();
@@ -730,7 +847,9 @@ extern "C" void sub_0055ABF0(void) {
             if (const char *e = getenv("SH4_TELEPORT")) tp_n = sscanf(e, "%f,%f,%f", &tp[0], &tp[1], &tp[2]);
         }
         if (tp_n >= 2) {
-            if (sh4_player_control_active() && tp_at == 0) tp_at = now_ms + 3000u;
+            static const int tp_world = getenv("SH4_TELEPORT_WORLD") ? atoi(getenv("SH4_TELEPORT_WORLD")) : -1;
+            const bool world_ok = tp_world < 0 || MEM32(0x00FD5A90u) == static_cast<uint32_t>(tp_world);
+            if (sh4_player_control_active() && world_ok && tp_at == 0) tp_at = now_ms + 3000u;
             if (tp_at && now_ms >= tp_at) {
                 if (uint32_t pl = MEM32(0x00FD5BA0u)) {
                     MEMF(pl + 0x40u) = tp[0]; MEMF(pl + 0x48u) = tp[1];

@@ -520,6 +520,11 @@ struct Ots {
     Uint64 last_perf = 0;
     uint32_t world = 0, room = 0;
     float last_pos[3] = {};
+    float side = 0.0f;          // sideways push away from a wall beside the camera (eased)
+    float lift = 0.0f;          // camera raised over the shoulder when the boom is crushed (eased)
+    int view_frame = -1;        // frame our matrix was forced into SH4's render view (0x0055BE90)
+    int event_cam_frame = -100; // last frame SH4 set its view from an event/scripted camera
+    Uint64 off_ms = 0;          // when it last handed over (a short gap resumes instead of resetting)
 } g_ots;
 
 float wrap_pi(float a) {
@@ -586,15 +591,17 @@ bool ots_wanted(void) {
     // World 10 is the hole passage between Room 302 and the other worlds: Henry walks a straight tunnel
     // while SH4 moves its own camera inside it. Our camera ended up outside the tunnel mesh (white void).
     if (MEM32(kWorld) == 10u) return false;
-    // SH4 pauses the player control step during attacks, pickups and short interactions (pulling the
-    // steel pipe off the wall flipped between our camera and the fixed one every half second). Like the
-    // Silent Hill 2 remake, keep the shoulder camera through such gaps; hand over only for cutscenes
-    // (letterbox flags 0x01079C24 / 0x01079B8C), menus, loading or a gap longer than 2.5 s.
+    // SH4 pauses the player control step during attacks, pickups, short interactions, being grabbed or
+    // knocked down. Like the Silent Hill 2 remake, keep the shoulder camera through such gaps; hand over
+    // for cutscenes (letterbox flags 0x01079C24 / 0x01079B8C), SH4's event cameras (0x004EF7F0 /
+    // 0x004F2D90 setting the view), menus, loading, or a gap longer than 8 s.
     static Uint64 s_last_ctrl = 0;
     const Uint64 t = SDL_GetTicks();
-    if (sh4_player_control_active()) { s_last_ctrl = t; return true; }
+    const bool event_cam = rt_frame - g_ots.event_cam_frame <= 2;
+    if (sh4_player_control_active() && !event_cam) { s_last_ctrl = t; return true; }
     const bool cutscene = MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u;
-    return g_ots.active && MEM32(kStateTop) == 6u && !menus_open() && !cutscene && t - s_last_ctrl < 2500u;
+    const bool recent = g_ots.active || (g_ots.off_ms && t - g_ots.off_ms < 1000u);
+    return recent && MEM32(kStateTop) == 6u && !menus_open() && !cutscene && !event_cam && t - s_last_ctrl < 8000u;
 }
 }  // namespace
 
@@ -604,9 +611,17 @@ bool sh4_ots_active(void) { return g_ots.active; }
 // "active" with our FOV in place. If it didn't run for two frames, hand everything back.
 void sh4_ots_frame_end(void) {
     if (!g_ots.active || rt_frame - g_ots.frame < 2) return;
+    // Messages, pickups and attacks can skip SH4's camera for a while with nothing else drawing a view:
+    // stay (dormant) so the next room-camera frame gets the shoulder view again, unchanged. Hand over only
+    // to a cutscene, an event camera, menus or loading.
+    const bool cutscene = MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u;
+    if (MEM32(kStateTop) == 6u && !cutscene && !menus_open() && rt_frame - g_ots.event_cam_frame > 2 &&
+        rt_frame - g_ots.frame < 30 * 8)
+        return;
     if (g_ots.our_fov > 0.0f && MEMF(kCamFov) == g_ots.our_fov && g_ots.game_fov > 0.0f) MEMF(kCamFov) = g_ots.game_fov;
     g_ots.our_fov = -1.0f;
     g_ots.active = false;
+    g_ots.off_ms = SDL_GetTicks();
     rt_log("SH4OTS off (camera step not running)");
 }
 
@@ -620,7 +635,8 @@ void sh4_ots_after_camera_publish(void) {
         const float hx = MEMF(pl + 0x40u), hy = MEMF(pl + 0x44u) - kEyeH, hz = MEMF(pl + 0x48u);
         const float dx = ex - hx, dy = ey - hy, dz = ez - hz;
         // Only trust it when the matrix is the game's (not our own republished one from this frame).
-        if (!(g_ots.active && g_ots.frame == rt_frame)) game_fp = dx * dx + dy * dy + dz * dz < 110.0f * 110.0f;
+        const bool ours = memcmp(GPTR(kCamWorld), g_ots.mat, sizeof(g_ots.mat)) == 0;   // last frame's, not SH4's
+        if (!(g_ots.active && g_ots.frame == rt_frame) && !ours) game_fp = dx * dx + dy * dy + dz * dz < 110.0f * 110.0f;
     }
     static bool s_fp_logged = false;
     if (game_fp != s_fp_logged) {
@@ -628,7 +644,7 @@ void sh4_ots_after_camera_publish(void) {
         s_fp_logged = game_fp;
     }
     if (game_fp || !ots_wanted()) {
-        if (g_ots.active) rt_log("SH4OTS off");
+        if (g_ots.active) { rt_log("SH4OTS off"); g_ots.off_ms = SDL_GetTicks(); }
         // Hand the FOV back to the room's camera if nothing else has set it since.
         if (g_ots.our_fov > 0.0f && MEMF(kCamFov) == g_ots.our_fov && g_ots.game_fov > 0.0f) MEMF(kCamFov) = g_ots.game_fov;
         g_ots.our_fov = -1.0f;
@@ -679,11 +695,20 @@ void sh4_ots_after_camera_publish(void) {
     uint32_t world = MEM32(kWorld), room = MEM32(0x00FD5A94u);
     float tdx = px - g_ots.last_pos[0], tdz = pz - g_ots.last_pos[2];
     bool reset = !g_ots.active || world != g_ots.world || room != g_ots.room || tdx * tdx + tdz * tdz > 600.0f * 600.0f;
+    // Back within 4 s where Henry was (an event camera, a menu): carry on where the camera was
+    // instead of snapping behind Henry again.
+    if (reset && !g_ots.active && g_ots.off_ms && SDL_GetTicks() - g_ots.off_ms < 4000u && world == g_ots.world &&
+        room == g_ots.room && tdx * tdx + tdz * tdz <= 250.0f * 250.0f) {
+        reset = false;
+        if (getenv("SH4_LOG_CAM")) rt_log("SH4OTS resume after %u ms", static_cast<unsigned>(SDL_GetTicks() - g_ots.off_ms));
+    }
     if (reset) {
         g_ots.yaw = wrap_pi(MEMF(p + 0x84u));
         g_ots.pitch = -0.12f;
         g_ots.dist = 0.0f;
         g_ots.shoulder = -1.0f;
+        g_ots.side = 0.0f;
+        g_ots.lift = 0.0f;
         g_ots.follow[0] = px; g_ots.follow[1] = py; g_ots.follow[2] = pz;
         g_ots.aim = s_pose_held ? 1.0f : 0.0f;
         g_ots.world = world; g_ots.room = room;
@@ -771,9 +796,48 @@ void sh4_ots_after_camera_publish(void) {
     if (g_ots.dist <= 0.0f || tgt_dist < g_ots.dist) g_ots.dist = tgt_dist;
     else g_ots.dist += (tgt_dist - g_ots.dist) * (1.0f - expf(-(4.0f + 6.0f * a) * dt));   // snappier when aiming
     float eye[3] = {pivot[0] - fwd[0] * g_ots.dist, pivot[1] - fwd[1] * g_ots.dist, pivot[2] - fwd[2] * g_ots.dist};
+    // Back to a wall the boom collapses and the camera sat inside Henry's head: lift it over his shoulder
+    // instead (Y is down), as far as the ceiling allows.
+    {
+        const float crush = std::clamp((120.0f - g_ots.dist) / 80.0f, 0.0f, 1.0f);
+        float want_lift = 0.0f;
+        if (crush > 0.0f) {
+            const float max_lift = 75.0f;
+            float top[3] = {eye[0], eye[1] - (max_lift + 20.0f), eye[2]};
+            want_lift = std::max(0.0f, cast_seg(eye, top) * (max_lift + 20.0f) - 20.0f) * crush;
+        }
+        g_ots.lift += (want_lift - g_ots.lift) * (1.0f - expf(-8.0f * dt));
+        eye[1] -= g_ots.lift;
+    }
+    // Side clearance: a camera sliding along a wall beside it had that wall sliced by the near plane
+    // (SH4's near plane is 50 units out and ~35 wide each side at the shoulder FOV), leaving a dark band at
+    // the screen edge. Probe sideways and toward the near plane's corners, keep clear, centred in narrow
+    // corridors.
+    {
+        const float clear = 64.0f, near_f = 58.0f, near_w = 48.0f;
+        float need[2] = {0.0f, 0.0f};   // [0] right side, [1] left side
+        for (int si = 0; si < 2; si++) {
+            const float s = si == 0 ? 1.0f : -1.0f;
+            float sp[3] = {eye[0] + right[0] * clear * s, eye[1], eye[2] + right[2] * clear * s};
+            float cp[3] = {eye[0] + fwd[0] * near_f + right[0] * near_w * s, eye[1] + fwd[1] * near_f,
+                           eye[2] + fwd[2] * near_f + right[2] * near_w * s};
+            const float side_need = clear - cast_seg(eye, sp) * clear;
+            const float tc = cast_seg(eye, cp);
+            const float corner_need = tc < 1.0f ? (1.0f - tc) * near_w + 10.0f : 0.0f;
+            need[si] = std::max(side_need, corner_need);
+        }
+        float want = need[0] - need[1];   // + = move left
+        if (need[0] > 0.0f && need[1] > 0.0f) want *= 0.5f;
+        want = std::clamp(want, -clear, clear);
+        if (fabsf(want) > fabsf(g_ots.side)) g_ots.side = want;            // away from the wall at once
+        else g_ots.side += (want - g_ots.side) * (1.0f - expf(-5.0f * dt));  // ease back
+        eye[0] -= right[0] * g_ots.side;
+        eye[2] -= right[2] * g_ots.side;
+    }
     if (getenv("SH4_LOG_CTRL") && rt_frame % 30 == 0)
-        rt_log("SH4OTS f=%d yaw=%.2f pitch=%.2f dist=%.0f sh=%.0f casts=%d hits=%d head=%.2f",
-               rt_frame, g_ots.yaw, g_ots.pitch, g_ots.dist, g_ots.shoulder, s_cast_count, s_cast_hits, MEMF(kMoveHead));
+        rt_log("SH4OTS f=%d yaw=%.2f pitch=%.2f dist=%.0f sh=%.0f side=%.0f near=%.1f casts=%d hits=%d head=%.2f",
+               rt_frame, g_ots.yaw, g_ots.pitch, g_ots.dist, g_ots.shoulder, g_ots.side,
+               MEM32(0x012E4160u) ? MEMF(MEM32(0x012E4160u) + 0x4Cu) : -1.0f, s_cast_count, s_cast_hits, MEMF(kMoveHead));
 
     float *m = g_ots.mat;
     m[0] = right[0]; m[1] = right[1]; m[2] = right[2]; m[3] = 0.0f;
@@ -781,6 +845,33 @@ void sh4_ots_after_camera_publish(void) {
     m[8] = fwd[0];   m[9] = fwd[1];   m[10] = fwd[2];  m[11] = 0.0f;
     m[12] = eye[0];  m[13] = eye[1];  m[14] = eye[2];  m[15] = 1.0f;
     memcpy(GPTR(kCamWorld), m, sizeof(g_ots.mat));
+}
+
+// 0x0055BE90 sets SH4's render view from a camera matrix. During attacks, messages and pickups SH4 can
+// skip the camera step we hook (0x004F7080) and still apply its room camera (0x004EF7C0 -> called from
+// 0x004EF7D9), so the fixed angle flashed in for a frame or two. While the shoulder camera is wanted
+// that path always gets our matrix; event cameras (0x004EF7F0, 0x004F2D90, ...) keep SH4's view.
+bool sh4_ots_override_view(uint32_t mat_va, uint32_t caller) {
+    if (mat_va != 0x00FD5AC0u) return false;
+    if (caller != 0x004EF7D9u) {   // an event/scripted camera: SH4's view this frame
+        g_ots.event_cam_frame = rt_frame;
+        return false;
+    }
+    if (!g_ots.active && !(g_ots.off_ms && SDL_GetTicks() - g_ots.off_ms < 1000u)) return false;
+    if (g_ots.frame != rt_frame) {
+        sh4_ots_after_camera_publish();   // follow Henry from here (decides on/off as usual)
+        if (!g_ots.active || g_ots.frame != rt_frame) return false;
+    }
+    memcpy(GPTR(mat_va), g_ots.mat, sizeof(g_ots.mat));
+    memcpy(GPTR(kCamWorld), g_ots.mat, sizeof(g_ots.mat));
+    if (g_ots.view_frame != rt_frame - 1 && g_ots.view_frame != rt_frame && getenv("SH4_LOG_CAM"))
+        rt_log("SH4OTS f=%d holding view through another camera path", rt_frame);
+    g_ots.view_frame = rt_frame;
+    return true;
+}
+// 0x0055BE50 sets the projection FOV: keep ours while our view is in place.
+float sh4_ots_override_fov(float fov) {
+    return (g_ots.active && g_ots.view_frame == rt_frame && g_ots.our_fov > 0.0f) ? g_ots.our_fov : fov;
 }
 
 void sh4_ots_after_cam_heading(void) {

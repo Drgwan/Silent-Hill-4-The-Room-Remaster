@@ -1185,8 +1185,8 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_SKIP_INTRO,     OPT_KIND_ENUM, "Skip Intro",           "On: the game starts at the title menu, skipping the logos and the boot screens.");
         push(OPT_SUBTITLES,     OPT_KIND_ENUM, "Subtitles",            "Silent Hill 4's subtitles for dialogue and cutscenes (same as Subtitles in the original options).");
         push(OPT_LANGUAGE,      OPT_KIND_ENUM, "Language",             sh4_arabic_installed()
-            ? "Text and subtitle language. Restart the game afterwards so every text (items, memos, menus) switches. Arabic: community translation by the Al-Hulm Al-Mutajaddid team (etrdream.com)."
-            : "Text and subtitle language. Restart the game afterwards so every text (items, memos, menus) switches. Arabic appears once installed with scripts\\install_arabic.ps1 (see README).");
+            ? "Text and subtitle language. English and Arabic switch at once; other languages take full effect after a restart. Arabic: community translation by the Al-Hulm Al-Mutajaddid team (etrdream.com)."
+            : "Text and subtitle language. English and Arabic switch at once; other languages take full effect after a restart. Arabic appears once installed with scripts\\install_arabic.ps1 (see README).");
         if (sh4_options_from_title()) {
             push(OPT_SH4_GAME_OPTIONS, OPT_KIND_SUBMENU, "Original Game Options",
                  "Opens Silent Hill 4's own options screen (brightness, volume, subtitles, controls).");
@@ -3871,7 +3871,8 @@ bool modern_title_active(void) {
     if (rt_frame - g_t4.last_state_frame > 3) return false;
     // Sub-states 0/1 (title being built) are covered too: SH4 already draws its own title menu there,
     // which flashed for a frame or three whenever the title came back (attract movie, Load, Options).
-    return g_t4.state_sub <= 3u || g_t4.state_sub == 100u || g_t4.state_sub == 101u;
+    // Sub 4 = the frame a choice is confirmed (then 100/101): SH4's own menu showed for that frame.
+    return g_t4.state_sub <= 4u || g_t4.state_sub == 100u || g_t4.state_sub == 101u;
 }
 
 void modern_title_mark_bg_frame(void) {}

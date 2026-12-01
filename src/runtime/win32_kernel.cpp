@@ -12,6 +12,9 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+extern "C" void sh4_file_opened(uint32_t handle, const char *host);   // game layer (live language switch)
+extern "C" void sh4_file_read(uint32_t handle, uint32_t at, uint32_t dst, uint32_t n, uint32_t asked);
+extern "C" void sh4_file_closed(uint32_t handle);
 
 void sh3_link_kernel32(void) {}
 
@@ -119,7 +122,10 @@ static int close_handle(uint32_t h) {
     return 1;
 }
 
-SH3_WINAPI(k32_CloseHandle, "CloseHandle", 1) { return static_cast<uint32_t>(close_handle(ARG(0))); }
+SH3_WINAPI(k32_CloseHandle, "CloseHandle", 1) {
+    sh4_file_closed(ARG(0));
+    return static_cast<uint32_t>(close_handle(ARG(0)));
+}
 
 static bool is_ready_locked(KernelObj *o) {
     if (o->type == H_MUTEX) return o->count == 0 || o->owner == host_thread_self();
@@ -671,6 +677,7 @@ static uint32_t open_guest_file(const char *guest, uint32_t access, uint32_t dis
     }
     uint32_t h = new_handle(H_FILE);
     get_obj(h)->f = f;
+    if (!write) sh4_file_opened(h, path);
     return h;
 }
 
@@ -705,6 +712,7 @@ static uint32_t guest_file_io(bool is_write) {
         if (at >= end) want = 0;
         else if (static_cast<uint64_t>(end - at) < want) want = static_cast<size_t>(end - at);
         n = want ? fread(GPTR(ARG(1)), 1, want, o->f) : 0;
+        if (n) sh4_file_read(ARG(0), static_cast<uint32_t>(at), ARG(1), static_cast<uint32_t>(n), ARG(2));
     }
     if (ARG(3)) MEM32(ARG(3)) = static_cast<uint32_t>(n);
     if (ov) {

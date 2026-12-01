@@ -16,6 +16,8 @@ HOOKED_FUNCS = [
     "sub_00528A50",  # title main-menu tick -> HD title input; "Options" opens the HD options menu
     "sub_0055ABF0",  # end of frame -> game frame rate (30 / 60)
     "sub_004F7080",  # camera matrix publish (OTS camera)
+    "sub_0055BE90",  # render view from matrix (OTS held through attack / examine cameras)
+    "sub_0055BE50",  # projection FOV (OTS FOV kept through those cameras)
     "sub_00571130",  # in-game save task (HD save/load)
     "sub_00570F30",  # save/load slot list input (HD save/load)
     "sub_00570590",  # save Yes/No prompt input (HD save/load)
