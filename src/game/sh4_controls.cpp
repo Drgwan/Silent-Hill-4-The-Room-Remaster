@@ -549,12 +549,32 @@ struct CamGuestGuard {   // keep the interrupted guest state intact around our o
     }
 };
 
+// The room collision mesh pointer (0x012F6D78) is only written when a room loads (0x00561A20) and never
+// cleared, so between a door and the end of the next room's load it points into memory the new room's
+// file is being read over. SH4 itself does no collision then, but the shoulder camera did: walking
+// through the door to the hole bathroom in the subway crashed in the mesh walk (0x0041DA00). Only cast
+// once SH4 has set the mesh up for the current room.
+int s_coll_set_frame = -1000000, s_room_change_frame = -1000000;
+uint32_t s_coll_mesh = 0, s_coll_world = 0xFFFFFFFFu, s_coll_room = 0xFFFFFFFFu;
+bool collision_ready(void) {
+    const uint32_t world = MEM32(kWorld), room = MEM32(kWorld + 4u);
+    if (world != s_coll_world || room != s_coll_room) {
+        s_coll_world = world; s_coll_room = room;
+        s_room_change_frame = rt_frame;
+    }
+    const uint32_t mesh = MEM32(0x012F6D78u);
+    if (mesh == 0u || mesh != s_coll_mesh) return false;
+    // Set for this room: after the room number changed, or just before it (SH4 may load first).
+    if (s_coll_set_frame < s_room_change_frame - 90) return false;
+    return MEM32(0x01236D4Cu) == 6u;   // in game, not loading
+}
+
 // SH4's own segment cast against the room collision mesh: 0x00561CD0(seg[2] vec4, out vec4) -> 1 on hit.
 // Returns the hit fraction along a->b (1 = clear).
 uint32_t s_seg_va = 0;
 int s_cast_count = 0, s_cast_hits = 0;
 float cast_seg(const float a[3], const float b[3]) {
-    if (MEM32(0x012F6D78u) == 0u) return 1.0f;
+    if (!collision_ready()) return 1.0f;
     if (!s_seg_va) s_seg_va = galloc(64);
     if (!s_seg_va) return 1.0f;
     float *f = static_cast<float *>(GPTR(s_seg_va));
@@ -851,6 +871,13 @@ void sh4_ots_after_camera_publish(void) {
 // skip the camera step we hook (0x004F7080) and still apply its room camera (0x004EF7C0 -> called from
 // 0x004EF7D9), so the fixed angle flashed in for a frame or two. While the shoulder camera is wanted
 // that path always gets our matrix; event cameras (0x004EF7F0, 0x004F2D90, ...) keep SH4's view.
+void sh4_collision_mesh_set(uint32_t mesh_va) {
+    s_coll_mesh = mesh_va;
+    s_coll_set_frame = rt_frame;
+    static int logged = 0;
+    if (logged < 400) { logged++; rt_log("SH4COLL f=%d mesh=%08X world=%u room=%u", rt_frame, mesh_va, MEM32(kWorld), MEM32(kWorld + 4u)); }
+}
+
 bool sh4_ots_override_view(uint32_t mat_va, uint32_t caller) {
     if (mat_va != 0x00FD5AC0u) return false;
     if (caller != 0x004EF7D9u) {   // an event/scripted camera: SH4's view this frame

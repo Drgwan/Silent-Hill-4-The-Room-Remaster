@@ -664,6 +664,11 @@ extern "C" void sub_00570590(void) {
 }
 extern "C" void sub_004F7080_gen(void);
 extern "C" void sub_004F7080(void) { sub_004F7080_gen(); sh4_ots_after_camera_publish(); }
+extern "C" void sub_00561A20_gen(void);
+extern "C" void sub_00561A20(void) {   // room collision mesh -> 0x012F6D78 (set on every room load)
+    sub_00561A20_gen();
+    sh4_collision_mesh_set(MEM32(0x012F6D78u));
+}
 extern "C" void sub_0055BE90_gen(void);
 extern "C" void sub_0055BE90(void) {   // render view := matrix (shoulder camera held through attacks / examining)
     static const bool log_cam = getenv("SH4_LOG_CAM") != nullptr;
