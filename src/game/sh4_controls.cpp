@@ -122,7 +122,9 @@ void sh4_controls_note_tp_turn(void) {
     if (sh4_first_person() && s_fp_pitch != 0.0f) {
         // The view pitch (0x01083510) accumulates this; clamp against it so the look stops at
         // a comfortable up/down limit instead of flipping over.
-        float cur = MEMF(kViewPitch);
+        // +0x80 is a per-frame step SH4 adds to the camera; a step still waiting from an earlier call
+        // counts too, or fast flicks stacked past straight down and flipped the camera (W/S reversed).
+        float cur = MEMF(kViewPitch) + MEMF(p + 0x80u);
         float want = std::clamp(cur + s_fp_pitch, kPitchMin, kPitchMax);
         MEMF(p + 0x80u) += want - cur;
         if (want != cur) s_fp_pitch_by_mouse = true;
@@ -130,7 +132,58 @@ void sh4_controls_note_tp_turn(void) {
     s_fp_pitch = 0.0f;
 }
 
+static float fp_wrap(float a) {
+    while (a > 3.14159265f) a -= 6.2831853f;
+    while (a < -3.14159265f) a += 6.2831853f;
+    return a;
+}
+
+// First person: SH4 builds the view from Henry's rotation (pitch +0x80, yaw +0x84, roll +0x88) but walks
+// along the yaw alone. A pitch past straight up/down shows the same picture as (yaw + 180, pitch mirrored,
+// roll + 180) - so W/S walked backwards while the view looked normal, until a scripted look (which steers
+// from the camera's angles, 0x01083510/14) happened to flip it back. Keep the rotation in the canonical
+// range; the picture does not change.
+static int s_rear_key_frame = -1000;   // last frame Look Behind (SH4's rear camera) was held
+
+static void fp_rotation_guard(void) {
+    if (MEM32(kWorld) != 1u) return;
+    const uint32_t p = MEM32(kPlayerPtr);
+    if (!p) return;
+    static int s_test = -1;          // dev: SH4_TEST_BODY_PITCH=<rad> tips the camera once, 3 s into control
+    static float s_test_val = 0.0f;
+    static Uint64 s_test_at = 0;
+    if (s_test < 0) {
+        const char *e = getenv("SH4_TEST_BODY_PITCH");
+        s_test = e ? 1 : 0;
+        if (e) s_test_val = static_cast<float>(atof(e));
+    }
+    if (s_test == 1 && sh4_player_control_active()) {
+        if (!s_test_at) s_test_at = SDL_GetTicks() + 3000u;
+        else if (SDL_GetTicks() >= s_test_at) {
+            MEMF(p + 0x80u) = s_test_val;
+            rt_log("SH4FP test camera pitch step %.3f (view yaw %.3f body yaw %.3f)", s_test_val, MEMF(0x01083514u), MEMF(p + 0x84u));
+            s_test = 0;
+        }
+    }
+    // Only while the player walks around: no scripted look (0x010834C0), no Look Behind, no event.
+    static int s_bad = 0;
+    if (getenv("SH4_NO_FPGUARD") || !sh4_player_control_active() || MEM32(0x010834C0u) != 0u ||
+        rt_frame - s_rear_key_frame < 30) { s_bad = 0; return; }
+    constexpr float kPi = 3.14159265f;
+    const float by = MEMF(p + 0x84u), vy = MEMF(0x01083514u);
+    const float d = fp_wrap(vy - by);
+    if (fabsf(d) < 0.5f * kPi + 0.35f) { s_bad = 0; return; }
+    if (++s_bad < 6) return;          // a few frames, so a one-frame camera hiccup never triggers it
+    s_bad = 0;
+    // Face the body where the camera looks. The camera follows the change of yaw (+0x84 minus the
+    // previous-frame copy +0x94), so shift both: the picture stays exactly as it is.
+    MEMF(p + 0x84u) = fp_wrap(by + d);
+    MEMF(p + 0x94u) = fp_wrap(MEMF(p + 0x94u) + d);
+    rt_log("SH4FP body faced back to the camera: yaw %.3f -> %.3f (W/S were walking backwards)", by, fp_wrap(by + d));
+}
+
 void sh4_controls_frame(void) {
+    fp_rotation_guard();
     sh4_ots_frame_end();
     // Alt-tab in gameplay: open the pause menu (the game no longer stops itself when unfocused).
     {
@@ -190,7 +243,7 @@ void sh4_controls_frame(void) {
         if (s_fp_pitch_by_mouse && (lost_to_game || (s_last_world == 1u && world != 1u))) {
             s_fp_pitch_by_mouse = false;   // only undo our own mouse pitch, never a scripted one
             if (fabsf(MEMF(kViewPitch)) > 1e-4f) rt_log("SH4 view pitch %.3f -> 0 (control ended)", MEMF(kViewPitch));
-            MEMF(kViewPitch) = 0.0f;
+            // (0x01083510 is SH4's own reading of the camera; its scripted looks steer from it - never write it.)
             if (uint32_t p = MEM32(kPlayerPtr)) MEMF(p + 0x80u) = 0.0f;
         }
         if (fp_active || lost_to_game || world != 1u) { s_fp_was_active = fp_active; if (!fp_active) s_lost_at = 0; }
@@ -337,6 +390,7 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
     set(t.item, down(cfg.key_inventory));
     set(t.map, down(cfg.key_map));
     set(t.rear, down(cfg.key_quicksave));
+    s_rear_key_frame = down(cfg.key_quicksave) ? rt_frame : s_rear_key_frame;
     set(t.scrap, down(cfg.key_quickload));
     s_pose_held = (k[t.pose] & 0x80u) != 0u;
 }
@@ -415,6 +469,7 @@ void sh4_controls_remap_pad(uint8_t *btn, int16_t *axes) {
     set(s_pt.map, down(cfg.pad_map));
     set(s_pt.pause, down(cfg.pad_pause));
     set(s_pt.rear, down(cfg.pad_free_look));
+    if (down(cfg.pad_free_look)) s_rear_key_frame = rt_frame;
     set(s_pt.info, down(PAD_LB) && !gameplay);   // Item info inside the item screen
     // Run: click the Run button to toggle running; stops when the stick is released.
     static bool prev_run = false;

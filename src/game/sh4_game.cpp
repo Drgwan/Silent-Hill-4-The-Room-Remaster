@@ -743,9 +743,10 @@ extern "C" void sub_0055ABF0(void) {
         if (now_ms >= s_next_pos && MEM32(0x01236D4Cu) == 6u) {
             s_next_pos = now_ms + 1000u;
             const uint32_t pl = MEM32(0x00FD5BA0u);
-            if (pl) rt_log("SH4POS t=%.1f w=%u r=%u x=%.1f y=%.1f z=%.1f yaw=%.3f pitch=%.3f ctrl=%d", now_ms * 0.001,
+            if (pl) rt_log("SH4POS t=%.1f w=%u r=%u x=%.1f y=%.1f z=%.1f yaw=%.3f pitch=%.3f ctrl=%d bp=%.3f vy=%.3f m=%u", now_ms * 0.001,
                            MEM32(0x00FD5A90u), MEM32(0x00FD5A94u), MEMF(pl + 0x40u), MEMF(pl + 0x44u), MEMF(pl + 0x48u),
-                           MEMF(pl + 0x84u), MEMF(0x01083510u), sh4_player_control_active() ? 1 : 0);
+                           MEMF(pl + 0x84u), MEMF(0x01083510u), sh4_player_control_active() ? 1 : 0,
+                           MEMF(pl + 0x80u), MEMF(0x01083514u), MEM32(0x010834C0u));
         }
     }
     static const char *log_cam_env = getenv("SH4_LOG_CAM");
