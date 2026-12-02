@@ -1,13 +1,13 @@
-"""SH4-style title lettering shared by the README banner, in-game logo and splash.
-
-The original Silent Hill 4 logo is set in a modified Lucian Std Bold (commercial).
-We use Cinzel Black (SIL OFL 1.1, bundled in assets/src/fonts) as the closest free match,
-in the same two-line, equal-width layout, with an eroded / streaked print texture.
+"""Title logo shared by the README banner, in-game logo, installer and boot splash: the official
+Silent Hill 4: The Room logo (sh4_logo_official.png; trademark of Konami, used to identify the game) with
+a red REMASTER line in Cinzel (SIL OFL 1.1, assets/src/fonts). distress_defs() is the old lettering's filter.
 """
 import pathlib
 
 FONT = (pathlib.Path(__file__).resolve().parent / "fonts" / "Cinzel-Variable.ttf").as_uri()
-ACC = "#e0673d"
+ACC = "#c8191e"   # REMASTER: blood red
+LOGO = (pathlib.Path(__file__).resolve().parent / "sh4_logo_official.png").as_uri()
+LOGO_W, LOGO_H = 975, 190
 
 FONT_CSS = f"@font-face{{font-family:SH4Logo;src:url('{FONT}');font-weight:400 900;}}"
 
@@ -34,26 +34,21 @@ def distress_defs(fid="erode", seed=3, scale=1.0):
 
 
 def logo_svg(cx, cy, size=1.0, sub="REMASTER", fid="erode", seed=3, shadow=True):
-    """Two-line SH4 lettering centred at (cx, cy). `size` = 1.0 -> 'SILENT HILL 4' ~ 900 px wide."""
+    """Official Silent Hill 4: The Room logo (sh4_logo_official.png, alpha from the white-on-black original)
+    centred on (cx, cy - 12*size), 900*size wide, with the red REMASTER line under it. fid/seed/shadow are
+    kept for callers of the old lettering and ignored."""
     s = size
-    w1 = 900 * s  # both lines forced to the same width, as in the original logo
-    l1 = f'<text x="{cx}" y="{cy}" text-anchor="middle" font-family="SH4Logo" font-weight="900" ' \
-         f'font-size="{118*s:.1f}" textLength="{w1:.1f}" lengthAdjust="spacingAndGlyphs">SILENT HILL 4</text>'
-    l2 = f'<text x="{cx}" y="{cy + 112*s:.1f}" text-anchor="middle" font-family="SH4Logo" font-weight="900" ' \
-         f'font-size="{118*s:.1f}" textLength="{w1*0.86:.1f}" lengthAdjust="spacing">THE ROOM</text>'
-    sh = ""
-    if shadow:
-        sh = f'<g fill="#000" opacity=".75" filter="url(#{fid}-sh)" transform="translate({3*s:.1f} {4*s:.1f})">{l1}{l2}</g>'
+    w = 900 * s
+    h = w * LOGO_H / LOGO_W
+    top = cy - 100 * s
+    img = f'<image href="{LOGO}" x="{cx - w/2:.1f}" y="{top:.1f}" width="{w:.1f}" height="{h:.1f}"/>'
     subt = ""
     if sub:
-        y3 = cy + 112 * s + 62 * s
+        y3 = top + h + 52 * s
         subt = f"""
  <line x1="{cx - 330*s:.1f}" y1="{y3 - 9*s:.1f}" x2="{cx - 170*s:.1f}" y2="{y3 - 9*s:.1f}" stroke="{ACC}" stroke-width="{2.2*s:.1f}"/>
  <line x1="{cx + 170*s:.1f}" y1="{y3 - 9*s:.1f}" x2="{cx + 330*s:.1f}" y2="{y3 - 9*s:.1f}" stroke="{ACC}" stroke-width="{2.2*s:.1f}"/>
  <text x="{cx}" y="{y3:.1f}" text-anchor="middle" font-family="SH4Logo" font-weight="700" font-size="{28*s:.1f}"
   letter-spacing="{14*s:.1f}" fill="{ACC}">{sub}</text>"""
     return f"""
- <defs>{distress_defs(fid, seed, s)}
-  <filter id="{fid}-sh"><feGaussianBlur stdDeviation="{6*s:.1f}"/></filter></defs>
- {sh}
- <g fill="#f3eee8" filter="url(#{fid})">{l1}{l2}</g>{subt}"""
+ {img}{subt}"""

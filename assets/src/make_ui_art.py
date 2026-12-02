@@ -208,9 +208,9 @@ def warning_bg():
 
 def splash_4k():
     w, h = 3840, 2160
-    body = grime(w, h, 71, freq=".004") + f"""
+    body = f"""
 <svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg">{sh4_logo_svg(w/2, h/2 - 120, 2.9, seed=5)}</svg>"""
-    return doc(w, h, body)
+    return doc(w, h, body, bg="#000")
 
 
 def logo_png():
