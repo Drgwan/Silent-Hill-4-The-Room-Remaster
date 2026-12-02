@@ -14,6 +14,11 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
 6. **OTS camera** — exterior worlds + apartment first-person handling.
 7. **Modern UI / Classic toggle**, `.ini` config, installer rebrand.
 8. **SH4 fixes** — hauntings, stretched menus, PC-port bugs.
+9. **Gameplay additions** (each an option, original behaviour kept as the default where it changes the game):
+   - **Flashlight** — light cone from Henry's chest, toggle key / button, works in the dark worlds.
+   - **Portable radio** — static that rises as enemies get close, like SH1-3.
+   - **Classic inventory** — carry every item (no item box trips back to Room 302).
+   - **Melee combat** — block, dodge, lock-on, and swinging weapons while walking / strafing.
 
 ## Status
 - **Boot milestone reached:** `sh4r.exe` loads the GOG `SILENT HILL 4.exe`, plays the Konami/KCET logos and
