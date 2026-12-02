@@ -654,16 +654,19 @@ bool ots_wanted(void) {
     // SH4 pauses the player control step during attacks, pickups, short interactions, being grabbed or
     // knocked down. Like the Silent Hill 2 remake, keep the shoulder camera through such gaps; hand over
     // for cutscenes (letterbox flags 0x01079C24 / 0x01079B8C), SH4's event cameras (0x004EF7F0 /
-    // 0x004F2D90 setting the view), menus, loading, or a gap longer than 8 s.
+    // 0x004F2D90 setting the view), menus, loading, or (safety net) 20 s without any control.
     Uint64 &s_last_ctrl = s_ots_last_ctrl_ms;
     const Uint64 t = SDL_GetTicks();
     const bool event_cam = rt_frame - g_ots.event_cam_frame <= 2;
-    if (sh4_player_control_active() && !event_cam) { s_last_ctrl = t; return true; }
-    if (sh4_paused_moment()) s_last_ctrl = t;   // messages / scripted moments: the 8 s count starts after them
+    // The combat stance (aim held) runs its own step instead of the turn step: that is the player in
+    // control too (long fights flipped to the fixed camera after 8 s, then back - playtest video).
+    const bool stance = s_pose_held && MEM32(kFrameMode) == 0u && MEM32(kStateTop) == 6u;
+    if ((sh4_player_control_active() || stance) && !event_cam) { s_last_ctrl = t; return true; }
+    if (sh4_paused_moment()) s_last_ctrl = t;   // messages / scripted moments: the count starts after them
     const bool cutscene = MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u;
     const bool recent = g_ots.active || (g_ots.off_ms && t - g_ots.off_ms < 1000u);
     return recent && MEM32(kStateTop) == 6u && !menus_open() && !cutscene && !event_cam &&
-           (t - s_last_ctrl < 8000u || sh4_paused_moment());
+           (t - s_last_ctrl < 20000u || sh4_paused_moment());
 }
 }  // namespace
 
@@ -716,7 +719,7 @@ void sh4_ots_after_camera_publish(void) {
     }
     if (game_fp || !ots_wanted()) {
         if (g_ots.active) {
-            rt_log("SH4OTS off (fp=%d ctrl=%d mode=%u state=%u cut=%d menus=%d evcam=%d)", game_fp ? 1 : 0,
+            rt_log("SH4OTS off t=%.1f (fp=%d ctrl=%d mode=%u state=%u cut=%d menus=%d evcam=%d)", SDL_GetTicks() * 0.001, game_fp ? 1 : 0,
                    sh4_player_control_active() ? 1 : 0, MEM32(kFrameMode), MEM32(kStateTop), sh4_cutscene_now() ? 1 : 0,
                    menus_open() ? 1 : 0, rt_frame - g_ots.event_cam_frame <= 2 ? 1 : 0);
             g_ots.off_ms = SDL_GetTicks();
@@ -1156,9 +1159,9 @@ bool sh4_ots_override_view(uint32_t mat_va, uint32_t caller) {
     if (caller != 0x004EF7D9u) {   // an event/scripted camera: SH4's view this frame
         static uint32_t s_last_caller = 0;
         static int s_last_log = -1000;
-        if (getenv("SH4_LOG_CAM") && (caller != s_last_caller || rt_frame - s_last_log > 30)) {
-            rt_log("SH4VIEW f=%d event view from %08X (ret2 %08X %08X %08X) ots=%d", rt_frame, caller, MEM32(g_esp + 8u),
-                   MEM32(g_esp + 12u), MEM32(g_esp + 16u), g_ots.active ? 1 : 0);
+        if (caller != s_last_caller || rt_frame - s_last_log > 90) {   // always on: traces camera bugs in playtests
+            rt_log("SH4VIEW t=%.1f f=%d event view from %08X (ret2 %08X %08X %08X) ots=%d mode=%u", SDL_GetTicks() * 0.001, rt_frame, caller, MEM32(g_esp + 8u),
+                   MEM32(g_esp + 12u), MEM32(g_esp + 16u), g_ots.active ? 1 : 0, MEM32(kFrameMode));
             s_last_caller = caller;
             s_last_log = rt_frame;
         }

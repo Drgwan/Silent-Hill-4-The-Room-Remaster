@@ -58,6 +58,20 @@ void rt_log(const char *fmt, ...) {
     fputs(line, stderr);
     fflush(stderr);
     if (!g_log_file) {
+        // Keep the last sessions too (sh4r.1.log = previous run ... sh4r.5.log): a bug seen in a playtest
+        // video can still be traced after the game was restarted.
+        static bool rotated = false;
+        if (!rotated) {
+            rotated = true;
+            char from[32], to[32];
+            remove("sh4r.5.log");
+            for (int i = 4; i >= 1; i--) {
+                snprintf(from, sizeof(from), "sh4r.%d.log", i);
+                snprintf(to, sizeof(to), "sh4r.%d.log", i + 1);
+                rename(from, to);
+            }
+            rename("sh4r.log", "sh4r.1.log");
+        }
         g_log_file = fopen("sh4r.log", "w");
     }
     if (g_log_file) {
