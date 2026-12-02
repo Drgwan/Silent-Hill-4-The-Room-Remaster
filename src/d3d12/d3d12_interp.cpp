@@ -56,15 +56,28 @@ struct Op {
     uint32_t off = 0, len = 0, pre = 0, post = 0;
 };
 struct DrawRec {
-    uint64_t key = 0;
-    int32_t match = -1;
+    uint64_t key = 0;      // what is drawn: shaders, textures, buffers, ranges, target
+    uint64_t key2 = 0;     // the same without textures (animated textures: water, fire, TV noise)
+    int32_t match = -1;    // the same object in the previous game frame
     float vsc[96][4];
     float world[16], view[16], proj[16];
 };
 
 std::vector<Op> s_ops;
 std::vector<uint8_t> s_blobs;
-std::vector<DrawRec> s_cur, s_prev;
+std::vector<DrawRec> s_cur, s_prev, s_prev2;
+uint32_t st_jumped = 0;
+double st_dt_sum = 0, st_dt_sq = 0, st_dt_max = 0, st_dt_min = 1e9; uint32_t st_dt_n = 0;
+int s_dev_mode = 0;   // dev (SH4_INTERP_DEBUG): bits 1 vsc / 2 world / 4 view+proj not blended, 8 no jump test,
+                      // 16 no texture-less matching, 32 no camera borrowing, 64 match by draw order (old)
+void poll_dev_mode() {
+    static const char *dir = getenv("SH3_SHOT");
+    static int n = 0;
+    if (!dir || (n++ % 30) != 0) return;
+    char p[512];
+    snprintf(p, sizeof(p), "%s\\interp_mode", dir);
+    if (FILE *fp = fopen(p, "rb")) { int v = 0; if (fscanf(fp, "%d", &v) == 1 && v != s_dev_mode) { s_dev_mode = v; rt_log("SH4INTERP dev mode %d", v); } fclose(fp); }
+}
 std::unordered_map<uint64_t, uint32_t> s_occ;
 std::vector<DxRes *> s_deferred_free;
 std::vector<Op> s_deferred_calls;
@@ -183,12 +196,12 @@ void record_draw(Op &op, Meth m) {
     h = fnv(h, m);
     for (int i = 1; i < op.nargs; i++)
         if (i != op.blob_arg[0] && i != op.blob_arg[1]) h = fnv(h, op.args[i]);
-    h = fnv(h, g_dev->vs); h = fnv(h, g_dev->ps); h = fnv(h, g_dev->tex[0]); h = fnv(h, g_dev->tex[1]);
+    h = fnv(h, g_dev->vs); h = fnv(h, g_dev->ps);
     h = fnv(h, g_dev->stream[0]); h = fnv(h, g_dev->stride[0]); h = fnv(h, g_dev->ib); h = fnv(h, g_dev->base_vertex);
     h = fnv(h, g_dev->rt);
-    uint32_t n = s_occ[h]++;
     DrawRec &d = s_cur.emplace_back();
-    d.key = fnv(h, n);
+    d.key2 = h;
+    d.key = fnv(fnv(h, g_dev->tex[0]), g_dev->tex[1]);
     memcpy(d.vsc, g_dev->vsc, sizeof(d.vsc));
     memcpy(d.world, g_dev->world[0], 64);
     memcpy(d.view, g_dev->view, 64);
@@ -280,11 +293,12 @@ void replay(float alpha, bool blend) {
             const DrawRec &pr = s_prev[static_cast<size_t>(cur->match)];
             memcpy(save_vsc, g_dev->vsc, sizeof(save_vsc));
             memcpy(save_w, g_dev->world[0], 64); memcpy(save_v, g_dev->view, 64); memcpy(save_p, g_dev->proj, 64);
-            for (int r = 0; r < 96; r++)
-                for (int c = 0; c < 4; c++) g_dev->vsc[r][c] = pr.vsc[r][c] + (cur->vsc[r][c] - pr.vsc[r][c]) * alpha;
-            lerp16(g_dev->world[0], pr.world, cur->world, alpha);
-            lerp16(g_dev->view, pr.view, cur->view, alpha);
-            lerp16(g_dev->proj, pr.proj, cur->proj, alpha);
+            const int nob = s_dev_mode;
+            if (!(nob & 1))
+                for (int r = 0; r < 96; r++)
+                    for (int c = 0; c < 4; c++) g_dev->vsc[r][c] = pr.vsc[r][c] + (cur->vsc[r][c] - pr.vsc[r][c]) * alpha;
+            if (!(nob & 2)) lerp16(g_dev->world[0], pr.world, cur->world, alpha);
+            if (!(nob & 4)) { lerp16(g_dev->view, pr.view, cur->view, alpha); lerp16(g_dev->proj, pr.proj, cur->proj, alpha); }
             call_method(op.m, args, op.nargs);
             memcpy(g_dev->vsc, save_vsc, sizeof(save_vsc));
             memcpy(g_dev->world[0], save_w, 64); memcpy(g_dev->view, save_v, 64); memcpy(g_dev->proj, save_p, 64);
@@ -299,24 +313,134 @@ void replay(float alpha, bool blend) {
     g_dev->cur_palette = end_palette;
 }
 
-void match_draws() {
-    std::unordered_map<uint64_t, int32_t> prev;
+// True when an object jumped back between the previous game frame (a) and this one (b) while it had been
+// moving the other way (z = the frame before a): a wrapping texture scroll or escalator step, an object
+// recycled to its start. Blending would sweep it through everything in between, so it is drawn unblended.
+bool comp_jumped(float z, float a, float b, float mag) {
+    const float d1 = a - z, d2 = b - a;
+    return d1 * d2 < 0.0f && fabsf(d1) > 1e-4f * mag + 1e-6f && fabsf(d2) > 4.0f * fabsf(d1) + 0.25f * mag + 1e-3f;
+}
+int s_jump_logs = 0;
+bool draw_jumped(const DrawRec &b, const DrawRec &a, const DrawRec &z) {
+    for (int r = 0; r < 96; r++) {
+        float mag = 0.0f;
+        for (int c = 0; c < 4; c++) mag = std::max(mag, std::max(fabsf(a.vsc[r][c]), fabsf(b.vsc[r][c])));
+        for (int c = 0; c < 4; c++)
+            if (comp_jumped(z.vsc[r][c], a.vsc[r][c], b.vsc[r][c], mag)) {
+                if (s_jump_logs > 0) {
+                    s_jump_logs--;
+                    rt_log("SH4INTERPJUMP c%d.%d z=%.4f a=%.4f b=%.4f mag=%.4f row b=(%.3f %.3f %.3f %.3f) a=(%.3f %.3f %.3f %.3f)", r, c,
+                           z.vsc[r][c], a.vsc[r][c], b.vsc[r][c], mag, b.vsc[r][0], b.vsc[r][1], b.vsc[r][2], b.vsc[r][3],
+                           a.vsc[r][0], a.vsc[r][1], a.vsc[r][2], a.vsc[r][3]);
+                }
+                return true;
+            }
+    }
+    for (int i = 12; i < 15; i++)   // world position
+        if (comp_jumped(z.world[i], a.world[i], b.world[i], 0.0f) && fabsf(b.world[i] - a.world[i]) > 30.0f) return true;
+    return false;
+}
+
+// Pairs each draw with the same object in the previous game frame. Several draws can share a key (one
+// mesh drawn for several objects, escalator steps, sorted transparent pieces whose order changes): take the
+// unclaimed one whose transforms are closest - pairing by draw order blended between two different objects,
+// which made things jump, pop in and out, or sweep across the screen in the in-between frames.
+float draw_distance(const DrawRec &a, const DrawRec &b) {
+    float s = 0.0f;
+    for (int r = 0; r < 96; r++)
+        for (int c = 0; c < 4; c++) s += fabsf(a.vsc[r][c] - b.vsc[r][c]);
+    for (int i = 0; i < 16; i++) s += fabsf(a.world[i] - b.world[i]);
+    return s;
+}
+void match_pass(bool by_key2) {
+    std::unordered_map<uint64_t, std::vector<int32_t>> prev;
     prev.reserve(s_prev.size() * 2);
-    for (size_t i = 0; i < s_prev.size(); i++) prev[s_prev[i].key] = static_cast<int32_t>(i);
+    std::vector<uint8_t> taken(s_prev.size(), 0);
+    for (const DrawRec &d : s_cur)
+        if (d.match >= 0) taken[static_cast<size_t>(d.match)] = 1;
+    for (size_t i = 0; i < s_prev.size(); i++)
+        if (!taken[i]) prev[by_key2 ? s_prev[i].key2 : s_prev[i].key].push_back(static_cast<int32_t>(i));
     for (DrawRec &d : s_cur) {
-        auto it = prev.find(d.key);
-        d.match = it == prev.end() ? -1 : it->second;
+        if (d.match >= 0) continue;
+        auto it = prev.find(by_key2 ? d.key2 : d.key);
+        if (it == prev.end()) continue;
+        float best = 1e30f;
+        int32_t bi = -1;
+        for (int32_t pi : it->second) {
+            if (taken[static_cast<size_t>(pi)]) continue;
+            const float s = draw_distance(d, s_prev[static_cast<size_t>(pi)]);
+            if (s < best) { best = s; bi = pi; }
+        }
+        if (bi >= 0) { d.match = bi; taken[static_cast<size_t>(bi)] = 1; }
+    }
+}
+void match_draws() {
+    poll_dev_mode();
+    static const bool jdbg = getenv("SH4_INTERP_DEBUG") != nullptr;
+    if (jdbg && (rt_frame % 10) == 0) s_jump_logs = 2;
+    for (DrawRec &d : s_cur) d.match = -1;
+    if (s_dev_mode & 64) {
+        std::unordered_map<uint64_t, std::vector<int32_t>> prev;
+        for (size_t i = 0; i < s_prev.size(); i++) prev[s_prev[i].key].push_back(static_cast<int32_t>(i));
+        std::unordered_map<uint64_t, uint32_t> occ;
+        for (DrawRec &d : s_cur) {
+            uint32_t o = occ[d.key]++;
+            auto it = prev.find(d.key);
+            if (it != prev.end() && o < it->second.size()) d.match = it->second[o];
+        }
+    } else {
+        match_pass(false);
+        if (!(s_dev_mode & 16)) match_pass(true);
+    }
+    for (DrawRec &d : s_cur) {
+        if (d.match < 0 || (s_dev_mode & 8)) continue;
+        const DrawRec &pr = s_prev[static_cast<size_t>(d.match)];
+        if (pr.match >= 0 && static_cast<size_t>(pr.match) < s_prev2.size() && draw_jumped(d, pr, s_prev2[static_cast<size_t>(pr.match)])) {
+            d.match = -1;
+            st_jumped++;
+        }
+    }
+    static const bool dbg = getenv("SH4_INTERP_DEBUG") != nullptr;   // dev: one line per game frame
+    if (dbg) {
+        size_t mt = 0;
+        for (const DrawRec &d : s_cur) mt += d.match >= 0;
+        rt_log("SH4INTERPFR f=%d ops=%zu draws=%zu prev=%zu matched=%zu", rt_frame, s_ops.size(), s_cur.size(), s_prev.size(), mt);
     }
 }
 
-void present_replay(int sub, float alpha, bool blend, bool tick) {
+
+// Replays the recorded frame and shows it at present_at (0 = right away). The replay starts early enough to
+// be done by then (estimate per kind: in-between frames reuse the RT geometry and cost less than the real one),
+// and the present itself waits for its time, so the shown frames stay evenly spaced even when a replay is
+// slower or faster than usual.
+double s_replay_sub[2] = {3.0e6, 3.0e6}, s_presentfn_ns = 1.0e6;
+void present_replay(int sub, float alpha, bool blend, bool tick, uint64_t present_at = 0) {
+    const int kind = (sub > 0 && sub < s_K) ? 0 : 1;
+    if (present_at) {
+        const double lead = s_replay_sub[kind] * 1.25 + 500000.0;
+        if (static_cast<double>(present_at) > lead) wait_until(present_at - static_cast<uint64_t>(lead));
+    }
     uint64_t t0 = now_ns();
-    g_rt_reuse_geometry = sub > 0 && sub < s_K;   // in-between frame: keep the real frame's RT geometry
+    g_rt_reuse_geometry = sub > 0 && sub < s_K && !(s_dev_mode & 128);   // in-between frame: keep the real frame's RT geometry
     replay(alpha, blend);
-    s_replay_ns = s_replay_ns * 0.9 + static_cast<double>(now_ns() - t0) * 0.1;
+    const uint64_t t1 = now_ns();
+    s_replay_ns = s_replay_ns * 0.9 + static_cast<double>(t1 - t0) * 0.1;
+    s_replay_sub[kind] = std::min(s_replay_sub[kind] * 0.8 + static_cast<double>(t1 - t0) * 0.2, 12.0e6);
+    if (present_at) wait_until(present_at);
     g_interp_sub = sub;
     g_interp_present_tick = tick;
+    const uint64_t tp = now_ns();
+    {   // pacing: time between presents
+        static uint64_t last = 0;
+        if (last) {
+            const double dt = static_cast<double>(tp - last) * 1e-6;
+            st_dt_sum += dt; st_dt_sq += dt * dt; st_dt_n++;
+            st_dt_max = std::max(st_dt_max, dt); st_dt_min = std::min(st_dt_min, dt);
+        }
+        last = tp;
+    }
     dx_present_frame();
+    s_presentfn_ns = std::min(s_presentfn_ns * 0.9 + static_cast<double>(now_ns() - tp) * 0.1, 4.0e6);
     g_rt_reuse_geometry = false;
     st_presents++;
     g_interp_sub = 0;
@@ -326,6 +450,7 @@ void present_replay(int sub, float alpha, bool blend, bool tick) {
 }
 
 void finish_frame() {   // after the replays: this frame becomes "previous", deferred deletes run
+    s_prev2.swap(s_prev);
     s_prev.swap(s_cur);
     s_have_prev = true;
     s_recording = false;
@@ -455,8 +580,13 @@ void dx_interp_buffer_unlock(DxRes *b) {
 // End of a game frame (SH4's end-of-frame step, before it schedules the next frame).
 // deadline = when this frame started (guest QPC ns), period = until the next one starts.
 // k = frames to show per game frame (1 = off); cut = the camera jumped (don't blend).
+double st_x_sum = 0, st_x_max = 0, st_p1_sum = 0, st_p2_sum = 0; uint32_t st_x_n = 0;
 void dx_interp_tick_end(uint64_t deadline, uint64_t period, int k, bool cut) {
     s_last_hook_ns = now_ns();
+    if (s_pending) {
+        const double x = (static_cast<double>(s_last_hook_ns) - static_cast<double>(deadline)) * 1e-6;
+        st_x_sum += x; st_x_max = std::max(st_x_max, x); st_x_n++;
+    }
     k = std::clamp(k, 1, 8);
     if (s_pending) {
         s_pending = false;
@@ -464,26 +594,45 @@ void dx_interp_tick_end(uint64_t deadline, uint64_t period, int k, bool cut) {
         const bool blend = s_have_prev && !cut;
         bool ticked = false;
         for (int j = 1; j <= K; j++) {
-            const uint64_t tj = deadline + period * static_cast<uint64_t>(j) / static_cast<uint64_t>(K) -
-                                static_cast<uint64_t>(s_cost_ns) - 300000u;
-            if (j < K && now_ns() > tj + period / (2u * static_cast<uint64_t>(K))) { st_skipped++; continue; }   // late: skip
-            wait_until(tj);
-            present_replay(j, static_cast<float>(j) / static_cast<float>(K), blend, !ticked);
+            // shown at even steps through the frame period (finishing by the next game frame's start)
+            const uint64_t at = deadline + period * static_cast<uint64_t>(j) / static_cast<uint64_t>(K) -
+                                static_cast<uint64_t>(s_presentfn_ns);
+            if (j < K && now_ns() + static_cast<uint64_t>(s_replay_sub[0]) > at + period / (2u * static_cast<uint64_t>(K))) {
+                st_skipped++;   // too late for this in-between frame: show the real one on time instead
+                s_replay_sub[0] *= 0.85;   // (no new measurement while skipping: one slow replay must not stick)
+                continue;
+            }
+            present_replay(j, static_cast<float>(j) / static_cast<float>(K), blend, !ticked, at);
+            (j == 1 ? st_p1_sum : st_p2_sum) += (static_cast<double>(now_ns()) - static_cast<double>(deadline)) * 1e-6;
             ticked = true;
         }
         finish_frame();
         if (getenv("SH4_LOG_INTERP") && (rt_frame % 30) == 0) {
             size_t matched = 0;
             for (const DrawRec &d : s_prev) matched += d.match >= 0;
-            rt_log("SH4INTERP f=%d K=%d ops=%zu draws=%zu matched=%zu blob=%zuKB cost=%.2fms (replay %.2f) cut=%d presents=%u skipped=%u "
-                   "outside=%u flush=%u upload=%lluKB/present per-present ms: draw %.2f state %.2f buf %.2f copy/clear %.2f", rt_frame, K, s_ops.size(), s_prev.size(), matched, s_blobs.size() >> 10,
+            rt_log("SH4INTERP f=%d K=%d ops=%zu draws=%zu matched=%zu jumped=%u blob=%zuKB cost=%.2fms (replay %.2f) cut=%d presents=%u skipped=%u "
+                   "outside=%u flush=%u upload=%lluKB/present per-present ms: draw %.2f state %.2f buf %.2f copy/clear %.2f", rt_frame, K, s_ops.size(), s_prev.size(), matched, st_jumped, s_blobs.size() >> 10,
                    s_cost_ns * 1e-6, s_replay_ns * 1e-6, cut ? 1 : 0, st_presents, st_skipped, st_outside, st_flush,
                    static_cast<unsigned long long>(st_presents ? (g_dx_upload_bytes >> 10) / st_presents : 0),
                    st_presents ? st_ns_draw * 1e-6 / st_presents : 0.0, st_presents ? st_ns_state * 1e-6 / st_presents : 0.0,
                    st_presents ? st_ns_buf * 1e-6 / st_presents : 0.0, st_presents ? st_ns_copy * 1e-6 / st_presents : 0.0);
             st_ns_draw = st_ns_state = st_ns_buf = st_ns_copy = 0;
             g_dx_upload_bytes = 0;
-            st_presents = st_skipped = st_outside = st_flush = 0;
+            {
+                extern uint32_t g_dx_shader_compiles;
+                if (g_dx_shader_compiles) rt_log("SH4INTERP shader compiles (ps*1000+vs) %u", g_dx_shader_compiles);
+                g_dx_shader_compiles = 0;
+            }
+            if (st_dt_n) {
+                const double m = st_dt_sum / st_dt_n;
+                rt_log("SH4INTERP pacing ms: mean %.2f sd %.2f min %.2f max %.2f | hook at +%.2f (max %.2f) shown at +%.2f / +%.2f period %.2f est replay %.2f/%.2f present %.2f", m,
+                       sqrt(std::max(0.0, st_dt_sq / st_dt_n - m * m)), st_dt_min, st_dt_max, st_x_n ? st_x_sum / st_x_n : 0.0, st_x_max,
+                       st_x_n ? st_p1_sum / st_x_n : 0.0, st_x_n ? st_p2_sum / st_x_n : 0.0, static_cast<double>(period) * 1e-6,
+                       s_replay_sub[0] * 1e-6, s_replay_sub[1] * 1e-6, s_presentfn_ns * 1e-6);
+                st_x_sum = st_x_max = st_p1_sum = st_p2_sum = 0; st_x_n = 0;
+            }
+            st_dt_sum = st_dt_sq = st_dt_max = 0; st_dt_min = 1e9; st_dt_n = 0;
+            st_presents = st_skipped = st_outside = st_flush = st_jumped = 0;
         }
     }
     // Turn on / off between frames only.
@@ -501,6 +650,7 @@ void dx_interp_tick_end(uint64_t deadline, uint64_t period, int k, bool cut) {
         s_active = false;
         s_recording = false;
         s_prev.clear();
+        s_prev2.clear();
         rt_log("SH4INTERP off");
         return;
     } else if (s_active && !s_recording) {

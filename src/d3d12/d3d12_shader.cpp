@@ -1,3 +1,4 @@
+#include <type_traits>
 #include "d3d12_backend.h"
 #include "d3d12_upscaler.h"
 #include "d3d12_raytracing.h"
@@ -830,6 +831,8 @@ struct PsKey {
     uint32_t ps_handle = 0;
     uint8_t colorop[8] = {}, ca[8][3] = {}, alphaop[8] = {}, aa[8][3] = {}, result[8] = {}, textype[8] = {}, ttff[8] = {};
     uint8_t alphatest = 0, alphafunc = 0, fogenable = 0, fogtable = 0, specenable = 0, mvec_out = 0, mvec_alpha_clip = 0;
+    uint8_t pad_ = 0;   // no implicit padding: the key is hashed / compared as raw bytes (a garbage padding byte made
+                        // the shader cache miss ~once a frame - a fresh shader compile, ~5 ms, every frame)
     bool operator==(const PsKey &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
 };
 
@@ -847,8 +850,12 @@ struct PsoKey {
     uint8_t rtv_fmt = 0, dsv_fmt = 0;
     uint8_t mvec_bound = 0, mvec_write = 0;
     uint8_t sample_count = 1, alpha_to_cov = 0;
+    uint8_t pad_[2] = {};   // see PsKey
     bool operator==(const PsoKey &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
 };
+static_assert(std::has_unique_object_representations_v<VsKey>, "VsKey must have no padding");
+static_assert(std::has_unique_object_representations_v<PsKey>, "PsKey must have no padding");
+static_assert(std::has_unique_object_representations_v<PsoKey>, "PsoKey must have no padding");
 
 struct BytesHash {
     template <typename T>
@@ -1010,9 +1017,11 @@ static const char *hlsl_input_type_for_vsdt(uint8_t t) {
     return "float4";
 }
 
+uint32_t g_dx_shader_compiles = 0;   // shader compiles (log stat: a steady stream means a cache key problem)
 static ComPtr<ID3DBlob> compile_vs(const VsKey &k) {
     auto it = g_vs_cache.find(k);
     if (it != g_vs_cache.end()) return it->second;
+    g_dx_shader_compiles++;
 
     std::string src;
     src.reserve(6144);
@@ -1244,6 +1253,7 @@ static std::string ffp_op(int op, const std::string &a1, const std::string &a2, 
 static ComPtr<ID3DBlob> compile_ps(const PsKey &k) {
     auto it = g_ps_cache.find(k);
     if (it != g_ps_cache.end()) return it->second;
+    g_dx_shader_compiles += 1000;
 
     std::string src;
     src.reserve(4608);

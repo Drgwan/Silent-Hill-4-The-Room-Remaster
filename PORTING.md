@@ -49,13 +49,26 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   wraps the D3D8 device vtable: every call of a game frame is recorded (state, draws, buffer locks with
   before/after copies); at SH4's end-of-frame step (`0x0055ABF0`) the recording is replayed K times spread over
   the frame period, each draw's VS constants / world / view / projection blended between the previous game
-  frame and this one (draws matched by shaders + textures + buffers + ranges + occurrence). The last replay is
+  frame and this one. Matching: same shaders + buffers + ranges (+ textures, then without them for animated
+  textures), and among several candidates the one with the closest transforms - pairing by draw order mixed up
+  objects when the visible set changed (things jumped / popped). An object that jumps back while it had been
+  moving the other way (escalator steps looping, scrolling textures wrapping) is drawn unblended, else it swept
+  across the screen. Pacing: each frame is replayed ahead of time and presented at exactly 1/2 and 2/2 of the
+  game period (sd ~0.01 ms). A borrowed-camera idea for unmatched draws drew whole rooms from wrong angles -
+  don't. The last replay is
   the game frame itself; camera cuts / room changes are not blended. Deletes and releases during a recorded
   frame wait until after the replays. In-between frames reuse the RT geometry of the real frame
   (`g_rt_reuse_geometry`). Stacks with DLSS-G (60 x 2 = 120). Cost per in-between frame ~1.5 ms CPU at 200
   draws, once the draw constants were built in cached memory (`shader_bind_and_get_pso` read its constants
   back from the write-combined upload ring: ~30 us per draw - also sped up the normal game). Dev: `SH4_INTERP=K`,
-  `SH4_LOG_INTERP=1`, `SH4_INTERP_SHOTS=1` (screenshots of in-between frames as `_s1`).
+  `SH4_LOG_INTERP=1`, `SH4_INTERP_SHOTS=1` (screenshots of in-between frames as `_s1`), `SH4_INTERP_DEBUG=1`
+  (per-frame match log; a file `interp_mode` in the shot folder switches blending parts off at runtime; a file
+  `burst` holding N captures the next N presents).
+- **Shader cache keys must have no padding.** `PsKey`/`PsoKey` had implicit padding bytes; the caches hash and
+  compare raw bytes, so a garbage padding byte made a pixel shader miss the cache about once a frame - a fresh
+  HLSL compile (~5 ms) every frame, in the normal game too, and the main cause of uneven 60 FPS pacing with DLAA.
+  Explicit `pad_` members + `static_assert(has_unique_object_representations_v)`. First-time compiles still
+  hitch (~50 ms each, a few per new area): a disk shader cache would remove that.
 - **Game frame rate 30 / 60 / 120 / 144 / 240 (parked, `kSh4HighFpsEnabled`).** SH4 reads its
   rate from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the
   main loop with QPC period `0x00610DDC` = freq (`0x013DC398`) / rate; both are set in the end-of-frame wrapper

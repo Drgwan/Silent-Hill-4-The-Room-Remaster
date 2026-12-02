@@ -3174,6 +3174,18 @@ void dx_present_frame(void) {
         static const int shot_from = getenv("SH3_SHOT_FROM") ? atoi(getenv("SH3_SHOT_FROM")) : -1;   // dev: every frame
         static const int shot_to = getenv("SH3_SHOT_TO") ? atoi(getenv("SH3_SHOT_TO")) : -1;          // in [from, to]
         bool in_range = shot_from >= 0 && rt_frame >= shot_from && rt_frame <= shot_to;
+        // dev: a file "burst" (holding a count N) in the shot folder captures the next N presents
+        static int burst_left = 0;
+        if (burst_left == 0 && (rt_frame % 15) == 0 && g_interp_present_tick) {
+            char bp[512];
+            snprintf(bp, sizeof(bp), "%s\\burst", shot_dir);
+            if (FILE *bf = fopen(bp, "rb")) {
+                if (fscanf(bf, "%d", &burst_left) != 1) burst_left = 60;
+                fclose(bf);
+                remove(bp);
+            }
+        }
+        if (burst_left > 0) { burst_left--; in_range = true; }
         if (in_range || rt_frame == 1 || rt_frame == 30 || rt_frame == 60 || (rt_frame % every) == 0) {
             char path[512];
             if (g_interp_sub > 0 && getenv("SH4_INTERP_SHOTS"))
