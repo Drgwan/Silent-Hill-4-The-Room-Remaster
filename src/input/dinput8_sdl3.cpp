@@ -417,7 +417,7 @@ static void poll_keyfile(double now) {
             double hold = 0.2;
             float dur = 0, dx = 0, dy = 0;
             if (sscanf(line, "mouse %f %f %f", &dur, &dx, &dy) == 3) { sh4_test_mouse_add_now(dur, dx, dy); continue; }
-            if (!strncmp(line, "equip ", 6) || !strncmp(line, "warp ", 5) || !strncmp(line, "chars", 5) || !strncmp(line, "rig ", 4)) {
+            if (!strncmp(line, "equip ", 6) || !strncmp(line, "warp ", 5) || !strncmp(line, "chars", 5) || !strncmp(line, "rig ", 4) || !strncmp(line, "fps ", 4)) {
                 rt_log("KEYFILE %s", line);
                 sh4_dev_command(line);
                 continue;

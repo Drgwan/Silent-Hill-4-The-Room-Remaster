@@ -118,7 +118,9 @@ uint32_t sh4_display_hz(void) {   // refresh rate of the monitor the game window
     }
     return hz;
 }
+static int s_dev_fps = 0;   // dev: SH4_KEYFILE "fps <n>" switches the game rate live (A/B speed checks)
 static uint32_t sh4_wanted_fps(void) {
+    if (s_dev_fps >= 30 && s_dev_fps <= 240) return static_cast<uint32_t>(s_dev_fps);
     static int env = -1;
     if (env < 0) {
         const char *e = getenv("SH4_GAME_FPS");
@@ -783,6 +785,7 @@ void sh4_dev_command(const char *line) {
     if (sscanf(line, "equip %x", &id) == 1) s_dev_equip = static_cast<int>(id);
     else if (sscanf(line, "warp %d %d", &w, &e) == 2) { s_dev_warp_w = w; s_dev_warp_e = e; }
     else if (strncmp(line, "chars", 5) == 0) s_dev_chars = true;
+    else if (sscanf(line, "fps %d", &w) == 1) s_dev_fps = w;
     else {
         float r[6];
         if (sscanf(line, "rig %f %f %f %f %f %f", &r[0], &r[1], &r[2], &r[3], &r[4], &r[5]) == 6) sh4_ots_set_rig(r);
