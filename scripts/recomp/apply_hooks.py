@@ -20,6 +20,8 @@ HOOKED_FUNCS = [
     "sub_0055BE50",  # projection FOV (OTS FOV kept through those cameras)
     "sub_00561A20",  # room collision mesh set (OTS camera only casts against a loaded mesh)
     "sub_005415E0",  # weapon target search (free aim: the enemy under the crosshair)
+    "sub_00536BA0",  # Henry's sound pan / volume (shoulder camera: from Henry, so footsteps are centred)
+    "sub_0056C860",  # sound pan angle (shoulder camera: pan from Henry, not the camera beside him)
     "sub_00571130",  # in-game save task (HD save/load)
     "sub_00570F30",  # save/load slot list input (HD save/load)
     "sub_00570590",  # save Yes/No prompt input (HD save/load)

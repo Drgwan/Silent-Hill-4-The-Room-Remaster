@@ -633,7 +633,8 @@ float cast_seg(const float a[3], const float b[3]) {
 bool dx_get_scene_projection(float out16[16], float *out_screen_aspect);
 namespace {
 bool sh4_cutscene_now(void) { return MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u; }
-Uint64 s_ots_last_ctrl_ms = 0;   // last time Henry had control (or a message / scripted moment paused him)
+Uint64 s_ots_last_ctrl_ms = 0;
+float s_aud_spine[3] = {};   // Henry's head point on the shoulder camera rig (3D sound listener)   // last time Henry had control (or a message / scripted moment paused him)
 // Scripted moments and messages that only pause Henry: the shoulder camera stays, however long they last.
 bool sh4_paused_moment(void) {
     const uint32_t mode = MEM32(kFrameMode);
@@ -883,6 +884,11 @@ void sh4_ots_after_camera_publish(void) {
     if (g_ots.dist <= 0.0f || tgt_dist < g_ots.dist) g_ots.dist = tgt_dist;
     else g_ots.dist += (tgt_dist - g_ots.dist) * (1.0f - expf(-(4.0f + 6.0f * a) * dt));   // snappier when aiming
     float eye[3] = {pivot[0] - fwd[0] * g_ots.dist, pivot[1] - fwd[1] * g_ots.dist, pivot[2] - fwd[2] * g_ots.dist};
+    {   // 3D sound listener: behind Henry's head on the camera line, centred on him (not the shoulder camera)
+        const float fl = sqrtf(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+        const float hx = fl > 1e-4f ? fwd[0] / fl : 0.0f, hz = fl > 1e-4f ? fwd[2] / fl : 1.0f;
+        s_aud_spine[0] = spine[0] - hx * 120.0f; s_aud_spine[1] = spine[1]; s_aud_spine[2] = spine[2] - hz * 120.0f;
+    }
     // Back to a wall the boom collapses and the camera sat inside Henry's head: lift it over his shoulder
     // instead (Y is down), as far as the ceiling allows.
     {
@@ -1020,6 +1026,18 @@ uint32_t free_aim_pick(bool gun) {
 void sh4_ots_set_rig(const float v[6]) {
     for (int i = 0; i < 6; i++) s_rig[i] = v[i];
     rt_log("SH4OTS rig walk %.0f/%.0f/%.0f aim %.0f/%.0f/%.0f", v[0], v[1], v[2], v[3], v[4], v[5]);
+}
+// 3D sound: SH4 pans each sound by its direction from the camera (0x0056C860: position into the space of
+// the camera matrix copy 0x00FD5AC0, then atan2; volume uses the distance to Henry). The shoulder camera sits ~110 units
+// right of Henry, so his footsteps and nearby enemies came mostly from the left ear. With the shoulder
+// camera the pan is taken from a point just behind Henry's head instead (same orientation), like modern
+// third-person games. Returns the view matrix to use, or false to keep SH4's.
+bool sh4_ots_audio_view(float out[16]) {
+    if (!g_ots.active || g_ots.frame < rt_frame - 2) return false;
+    // 0x00FD5AC0 is a copy of the camera's world matrix (rows right / up / forward / eye); SH4 inverts it.
+    memcpy(out, GPTR(0x00FD5AC0u), 64);
+    out[12] = s_aud_spine[0]; out[13] = s_aud_spine[1]; out[14] = s_aud_spine[2];
+    return true;
 }
 bool sh4_free_aim_active(void) { return sh4_modern_mkb() && g_ots.active && g_ots.frame >= rt_frame - 2; }
 bool sh4_crosshair_wanted(void) {

@@ -675,6 +675,53 @@ extern "C" void sub_005415E0(void) {   // weapon target search (nearest enemy) -
     }
     sub_005415E0_gen();
 }
+bool sh4_ots_audio_view(float out[16]);   // sh4_controls.cpp
+extern "C" void sub_0056C860_gen(void);
+extern "C" void sub_0056C860(void) {   // sound pan angle (eax = position): from Henry, not the shoulder camera
+    // (0x00FD5AC0 = camera world matrix copy; SH4 inverts it and takes atan2 of the local position)
+    float v[16];
+    if (!sh4_ots_audio_view(v)) { sub_0056C860_gen(); return; }
+    float *view = static_cast<float *>(GPTR(0x00FD5AC0u)), saved[16];
+    memcpy(saved, view, 64);
+    static const bool log = getenv("SH4_LOG_AUDIO") != nullptr;
+    if (log) {   // dev: direction of a sound from the camera vs from Henry (view-space x / z, angle)
+        static Uint64 next = 0, next_near = 0;
+        const float *pp = static_cast<const float *>(GPTR(g_eax));
+        const uint32_t pl0 = MEM32(0x00FD5BA0u);
+        const bool near_henry = pl0 && fabsf(pp[0] - MEMF(pl0 + 0x40u)) < 150.0f && fabsf(pp[2] - MEMF(pl0 + 0x48u)) < 150.0f;
+        Uint64 &nx = near_henry ? next_near : next;
+        if (SDL_GetTicks() >= nx) {
+            nx = SDL_GetTicks() + 500u;
+            const float *p = pp;
+            auto vx = [&](const float *m) { return (p[0] - m[12]) * m[0] + (p[1] - m[13]) * m[1] + (p[2] - m[14]) * m[2]; };
+            auto vz = [&](const float *m) { return (p[0] - m[12]) * m[8] + (p[1] - m[13]) * m[9] + (p[2] - m[14]) * m[10]; };
+            const uint32_t pl = MEM32(0x00FD5BA0u);
+            rt_log("SH4AUD src=(%.0f %.0f %.0f) henry=(%.0f %.0f) cam x=%.0f z=%.0f ang=%.1f  henry x=%.0f z=%.0f ang=%.1f", p[0], p[1],
+                   p[2], pl ? MEMF(pl + 0x40u) : 0.0f, pl ? MEMF(pl + 0x48u) : 0.0f, vx(saved), vz(saved),
+                   atan2f(vx(saved), vz(saved)) * 57.3f, vx(v), vz(v), atan2f(vx(v), vz(v)) * 57.3f);
+        }
+    }
+    memcpy(view, v, 64);
+    sub_0056C860_gen();
+    memcpy(view, saved, 64);
+}
+extern "C" void sub_00536BA0_gen(void);
+extern "C" void sub_00536BA0(void) {   // Henry's own sounds (footsteps, grunts): pan angle 0x010A1D70 from the
+    // same camera matrix copy; with the shoulder camera from just behind Henry, so they come from the centre
+    float v[16];
+    if (!sh4_ots_audio_view(v)) { sub_00536BA0_gen(); return; }
+    float *view = static_cast<float *>(GPTR(0x00FD5AC0u)), saved[16];
+    memcpy(saved, view, 64);
+    memcpy(view, v, 64);
+    sub_00536BA0_gen();
+    memcpy(view, saved, 64);
+    static const bool log = getenv("SH4_LOG_AUDIO") != nullptr;
+    static Uint64 next = 0;
+    if (log && SDL_GetTicks() >= next) {
+        next = SDL_GetTicks() + 500u;
+        rt_log("SH4AUD henry pan angle=%.1f vol=%.2f", MEMF(0x010A1D70u) * 57.3f, MEMF(0x010A1D74u));
+    }
+}
 extern "C" void sub_00561A20_gen(void);
 extern "C" void sub_00561A20(void) {   // room collision mesh -> 0x012F6D78 (set on every room load)
     sub_00561A20_gen();
