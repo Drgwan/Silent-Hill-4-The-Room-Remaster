@@ -1016,6 +1016,17 @@ uint32_t free_aim_pick(bool gun) {
                         }
                     }
                 }
+                // Aiming down at an enemy on the floor (knocked down, crawling - its body lies flat, so the
+                // upright cylinder above only covers one end of it): where the ray meets the floor under the
+                // enemy, within a body length of it, counts too.
+                if (d[1] > 0.08f) {   // looking down (Y is down)
+                    const float tf = (py - o[1]) / d[1];
+                    if (tf > 0.0f) {
+                        const float fx = o[0] + d[0] * tf - px, fz = o[2] + d[2] * tf - pz;
+                        const float lie = (type == 10u ? 120.0f : 150.0f) + 0.02f * tf;
+                        if (fx * fx + fz * fz <= lie * lie && tf < best_k) { best = c; best_k = tf; }
+                    }
+                }
             } else {
                 const float ex = px - MEMF(pl + 0x40u), ez = pz - MEMF(pl + 0x48u);
                 const float dist = sqrtf(ex * ex + ez * ez);
