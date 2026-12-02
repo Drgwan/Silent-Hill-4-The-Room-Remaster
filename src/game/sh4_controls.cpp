@@ -633,6 +633,10 @@ float cast_seg(const float a[3], const float b[3]) {
 bool dx_get_scene_projection(float out16[16], float *out_screen_aspect);
 namespace {
 bool sh4_cutscene_now(void) { return MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u; }
+// The cinema-bar flags alone don't mean a cutscene: SH4 also raises them for short in-game moments with
+// the room camera (vending machine, some enemy attacks - frame mode 0, no event camera). Handing the view
+// over there swung to the fixed camera for a moment. A real cutscene also runs a scripted frame mode.
+static bool ots_cutscene(void) { return sh4_cutscene_now() && MEM32(kFrameMode) != 0u; }
 Uint64 s_ots_last_ctrl_ms = 0;
 float s_aud_spine[3] = {};   // Henry's head point on the shoulder camera rig (3D sound listener)   // last time Henry had control (or a message / scripted moment paused him)
 // Scripted moments and messages that only pause Henry: the shoulder camera stays, however long they last.
@@ -663,7 +667,7 @@ bool ots_wanted(void) {
     const bool stance = s_pose_held && MEM32(kFrameMode) == 0u && MEM32(kStateTop) == 6u;
     if ((sh4_player_control_active() || stance) && !event_cam) { s_last_ctrl = t; return true; }
     if (sh4_paused_moment()) s_last_ctrl = t;   // messages / scripted moments: the count starts after them
-    const bool cutscene = MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u;
+    const bool cutscene = ots_cutscene();
     const bool recent = g_ots.active || (g_ots.off_ms && t - g_ots.off_ms < 1000u);
     return recent && MEM32(kStateTop) == 6u && !menus_open() && !cutscene && !event_cam &&
            (t - s_last_ctrl < 20000u || sh4_paused_moment());
@@ -682,7 +686,7 @@ void sh4_ots_frame_end(void) {
     // Messages, pickups and attacks can skip SH4's camera for a while with nothing else drawing a view:
     // stay (dormant) so the next room-camera frame gets the shoulder view again, unchanged. Hand over only
     // to a cutscene, an event camera, menus or loading.
-    const bool cutscene = MEM32(0x01079C24u) != 0u || MEM32(0x01079B8Cu) != 0u;
+    const bool cutscene = ots_cutscene();
     if (MEM32(kStateTop) == 6u && !cutscene && !menus_open() && rt_frame - g_ots.event_cam_frame > 2 &&
         (rt_frame - g_ots.frame < 30 * 8 || sh4_paused_moment()))
         return;
