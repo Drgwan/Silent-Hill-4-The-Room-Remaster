@@ -680,7 +680,20 @@ void dx_rt_shutdown(void) {
     g_rt.supported = false;
 }
 
+// Motion smoothing (d3d12_interp.cpp): the in-between frames reuse the world geometry the last real frame
+// recorded (CPU-transforming every vertex again cost ~6 ms per frame; 33 ms old geometry is invisible in
+// AO / reflections).
+bool g_rt_reuse_geometry = false;
+static bool g_rt_pending_clear = false;
 void dx_rt_begin_frame(void) {
+    // The geometry is cleared lazily (first recorded draw, or an execute with nothing recorded): the frame can
+    // begin before the renderer knows whether it is an in-between frame.
+    g_rt_pending_clear = true;
+    g_rt.inv_vp_valid = false;
+    g_sh3_config.stats.dxr_active = false;
+}
+static void rt_clear_geometry(void) {
+    g_rt_pending_clear = false;
     g_rt.draw_count = 0;
     g_rt.solid_tri_count = 0;
     g_rt.cutout_tri_count = 0;
@@ -710,7 +723,8 @@ void dx_rt_record_draw(uint32_t prim_type, uint32_t prim_count, bool indexed,
                        const void *idx_data, bool idx32, uint32_t start_v_or_i, int32_t base_vertex,
                        const uint8_t *vtx_streams[16], const uint32_t strides[16], const uint32_t vtx_sizes[16],
                        int rhw, uint32_t vs_handle) {
-    if (!dx_rt_is_active() || prim_type < 4u || prim_count == 0u) return;
+    if (!dx_rt_is_active() || prim_type < 4u || prim_count == 0u || g_rt_reuse_geometry) return;
+    if (g_rt_pending_clear) rt_clear_geometry();
     if (rhw) { g_rt_rej[0]++; return; }
     if (!g_dev || g_dx.in_portrait_render || !g_dx.temporal.cur_cam_valid) { g_rt_rej[1]++; return; }
     if (!dx_is_scene_3d_eligible()) { g_rt_rej[2]++; return; }
@@ -934,6 +948,7 @@ static void rt_dbg(const char *why) {   // dev: SH4_LOG_RT=1 logs why the RT pas
 }
 
 void dx_rt_execute_on_scene(DxRes *scene_rt) {
+    if (g_rt_pending_clear && !g_rt_reuse_geometry) rt_clear_geometry();   // a real frame that recorded nothing
     if (!dx_rt_is_active() || !scene_rt || !g_dx.device5 || !g_dx.cmd4) { rt_dbg("inactive"); return; }
     if (g_rt.executed_serial == g_dx.frame_serial) return;
     if (!dx_is_scene_3d_eligible() || g_dx.temporal.frame_mv_draws < 3u) { rt_dbg("not a 3D frame"); return; }

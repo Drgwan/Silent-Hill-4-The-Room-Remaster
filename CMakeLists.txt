@@ -71,6 +71,7 @@ set(SH3_APP_SOURCES
     src/d3d12/d3d12_texreplace.cpp
     src/d3d12/d3d12_shader.cpp
     src/d3d12/d3d12_draw.cpp
+    src/d3d12/d3d12_interp.cpp
     src/d3d12/d3d12_upscaler.cpp
     src/d3d12/d3d12_raytracing.cpp
     src/d3d12/d3d12_aa.cpp

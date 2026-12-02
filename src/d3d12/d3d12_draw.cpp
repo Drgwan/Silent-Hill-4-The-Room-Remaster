@@ -50,8 +50,10 @@ static DXGI_FORMAT vsdt_to_dxgi(int type) {
     }
 }
 
+uint64_t g_dx_upload_bytes = 0, g_dx_upload_ns = 0;   // dev stats (motion smoothing log)
 static D3D12_GPU_VIRTUAL_ADDRESS upload_ring_copy(const void *src, uint32_t bytes, uint32_t align = 16u) {
     if (!bytes) bytes = 16u;
+    g_dx_upload_bytes += bytes;
     DxFrameCtx &fc = g_dx.frames[g_dx.frame_idx];
     uint8_t *cpu = nullptr;
     D3D12_GPU_VIRTUAL_ADDRESS gpu = 0;

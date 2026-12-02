@@ -2074,7 +2074,11 @@ ID3D12PipelineState *shader_bind_and_get_pso(
             rt_fatal("DX12 CBV ring exhausted");
         }
     }
-    DrawCB *cb = reinterpret_cast<DrawCB *>(cb_cpu);
+    // Build the constants in normal (cached) memory and copy them to the upload ring once at the end: the
+    // ring is write-combined, and the motion-vector matching below reads the constants back (reading
+    // write-combined memory is uncached and cost ~30 us per draw - most of the CPU time of a frame).
+    alignas(16) static DrawCB s_cb_scratch;
+    DrawCB *cb = &s_cb_scratch;
     if (v) {
         for (int i = 0; i < 96; i++) {
             if (v->const_set[i]) memcpy(g_dev->vsc[i], v->consts[i], 16);
@@ -2233,6 +2237,7 @@ ID3D12PipelineState *shader_bind_and_get_pso(
         else g_dx.temporal.frame_mv_fallback++;
     }
 
+    memcpy(cb_cpu, cb, sizeof(DrawCB));
     return pso_ptr;
 }
 

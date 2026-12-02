@@ -980,6 +980,37 @@ static uint32_t sh4_auto_rate(uint32_t want) {
     return run;
 }
 
+// ---- Motion smoothing (d3d12_interp.cpp) ------------------------------------------------------------
+// The game keeps running 30 frames a second; the renderer adds blended frames in between. Here, at the end
+// of each game frame (before SH4 schedules the next one), it is told when this frame started (deadline
+// 0x00ECB330, guest QPC = ns), how long until the next (period 0x00610DDC, doubled once when 0x00ECB218
+// is set) and whether the camera cut (no blending across a cut).
+void dx_interp_tick_end(uint64_t deadline, uint64_t period, int k, bool cut);
+int sh4_motion_smoothing_k(void) {
+    static int env = -1;
+    if (env < 0) { const char *e = getenv("SH4_INTERP"); env = e ? atoi(e) : 0; }
+    if (env >= 1) return std::min(env, 8);
+    // Display -> Frame Rate "60 FPS (Smoothed)": one in-between frame per game frame (the game logic stays 30).
+    return (!kSh4HighFpsEnabled && g_sh3_config.game_fps >= 60) ? 2 : 1;
+}
+static void sh4_motion_smoothing_tick(uint32_t rate) {
+    const uint64_t deadline = static_cast<uint64_t>(MEM32(0x00ECB330u)) | (static_cast<uint64_t>(MEM32(0x00ECB334u)) << 32);
+    uint64_t period = MEM32(0x00610DDCu);
+    if (MEM32(0x00ECB218u)) period *= 2u;
+    const int k = rate == 30u ? sh4_motion_smoothing_k() : 1;   // only on top of the original 30 FPS logic
+    static float pe[3], pf[3];
+    static uint32_t pworld = 0, proom = 0;
+    const float *m = static_cast<const float *>(GPTR(0x00FD5B00u));
+    const float de = sqrtf((m[12] - pe[0]) * (m[12] - pe[0]) + (m[13] - pe[1]) * (m[13] - pe[1]) + (m[14] - pe[2]) * (m[14] - pe[2]));
+    const float dot = m[8] * pf[0] + m[9] * pf[1] + m[10] * pf[2];
+    const uint32_t world = MEM32(0x00FD5A90u), room = MEM32(0x00FD5A94u);
+    const bool cut = de > 250.0f || dot < 0.85f || world != pworld || room != proom;
+    for (int i = 0; i < 3; i++) { pe[i] = m[12 + i]; pf[i] = m[8 + i]; }
+    pworld = world;
+    proom = room;
+    dx_interp_tick_end(deadline, period, k, cut);
+}
+
 extern "C" void sub_0055ABF0(void) {
     sub_0055ABF0_gen();
     uint32_t want = sh4_auto_rate(sh4_wanted_fps());
@@ -1057,6 +1088,7 @@ extern "C" void sub_0055ABF0(void) {
                    MEMF(m + 48u), MEMF(m + 52u), MEMF(m + 56u), MEMF(m + 8u), MEMF(m + 24u), MEMF(m + 40u));
         }
     }
+    sh4_motion_smoothing_tick(want);
 }
 
 // HD boot warning: boot splash 0x00518E30, slide 0x0108FA90 (2 = warning), fade 0x0108F990 (0..128).

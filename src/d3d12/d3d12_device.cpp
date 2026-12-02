@@ -2930,6 +2930,8 @@ static void capture_swapchain_ppm(ID3D12Resource *sc_res, D3D12_RESOURCE_STATES 
     rb_alloc->Release();
 }
 
+extern int g_interp_sub;
+extern bool g_interp_present_tick;
 void dx_present_frame(void) {
     dx_begin_frame_if_needed();
 
@@ -2943,7 +2945,7 @@ void dx_present_frame(void) {
         fps_t0 = now;
         fps_frames = 0;
     }
-    rt_frame++;
+    if (g_interp_present_tick) rt_frame++;   // game frames (motion smoothing adds presents in between)
     g_sh3_config.stats.frame_count = static_cast<uint32_t>(rt_frame);
     g_sh3_config.stats.draw_calls = g_dx.cur_draws;
     g_sh3_config.stats.triangles = g_dx.cur_tris;
@@ -3174,7 +3176,10 @@ void dx_present_frame(void) {
         bool in_range = shot_from >= 0 && rt_frame >= shot_from && rt_frame <= shot_to;
         if (in_range || rt_frame == 1 || rt_frame == 30 || rt_frame == 60 || (rt_frame % every) == 0) {
             char path[512];
-            snprintf(path, sizeof(path), "%s\\frame_%05d.ppm", shot_dir, rt_frame);
+            if (g_interp_sub > 0 && getenv("SH4_INTERP_SHOTS"))
+                snprintf(path, sizeof(path), "%s\\frame_%05d_s%d.ppm", shot_dir, rt_frame, g_interp_sub);
+            else
+                snprintf(path, sizeof(path), "%s\\frame_%05d.ppm", shot_dir, rt_frame);
             capture_swapchain_ppm(sc_res, &sc_state, g_dx.sc_w, g_dx.sc_h, path);
         }
     }
@@ -3991,6 +3996,8 @@ static const ComEntry kDevVt[] = {
     {"IDirect3DDevice8::DrawTriPatch", nullptr}, {"IDirect3DDevice8::DeletePatch", nullptr},
 };
 
+const ComEntry *dx_interp_wrap_vtable(const ComEntry *src, int n);   // d3d12_interp.cpp
 static uint32_t device_vtable(void) {
-    return com_vtable(kDevVt, static_cast<int>(sizeof(kDevVt) / sizeof(kDevVt[0])));
+    const int n = static_cast<int>(sizeof(kDevVt) / sizeof(kDevVt[0]));
+    return com_vtable(dx_interp_wrap_vtable(kDevVt, n), n);
 }

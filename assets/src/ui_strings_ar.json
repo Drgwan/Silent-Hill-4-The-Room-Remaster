@@ -288,5 +288,8 @@
  "GENERAL": "عام",
  "INPUT": "الإدخال",
  "KEYBINDINGS": "تعيين المفاتيح",
- "QUALITY": "الجودة"
+ "QUALITY": "الجودة",
+ "Frame Rate": "معدل الإطارات",
+ "30 FPS is the original. 60 FPS (Smoothed) shows 60 frames a second by drawing an in-between frame for every game frame - the game itself keeps its original 30 updates a second, so speeds, timing and fights stay exactly as made. Combine it with Frame Generation for 120.": "30 إطارًا هو الأصلي. 60 إطارًا (مُنعَّم) يعرض 60 إطارًا في الثانية برسم إطار وسيط لكل إطار من اللعبة - تبقى اللعبة نفسها على تحديثاتها الأصلية الثلاثين في الثانية، فتبقى السرعات والتوقيت والقتال كما صُممت تمامًا. اجمعه مع توليد الإطارات للحصول على 120.",
+ "60 FPS (Smoothed)": "60 FPS (مُنعَّم)"
 }

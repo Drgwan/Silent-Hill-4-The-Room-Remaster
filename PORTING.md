@@ -44,7 +44,19 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   ready texture `0x00413170` (-1 paces the loop like the original renderer), texture bits `0x004131C0`, release
   `0x00413B10`. Video: pl_mpeg; audio: minimp3 (pl_mpeg only decodes Layer II) through an SDL3 stream.
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
-- **Game frame rate 30 / 60 / 120 / 144 / 240 (Display -> Game Frame Rate, ini `game_fps`).** SH4 reads its
+- **60 FPS motion smoothing (Display -> Frame Rate "60 FPS (Smoothed)", ini `game_fps=60`).** The game logic
+  stays at its original 30 Hz (no speed / timing / boss bugs like the old 60 FPS patches). `d3d12_interp.cpp`
+  wraps the D3D8 device vtable: every call of a game frame is recorded (state, draws, buffer locks with
+  before/after copies); at SH4's end-of-frame step (`0x0055ABF0`) the recording is replayed K times spread over
+  the frame period, each draw's VS constants / world / view / projection blended between the previous game
+  frame and this one (draws matched by shaders + textures + buffers + ranges + occurrence). The last replay is
+  the game frame itself; camera cuts / room changes are not blended. Deletes and releases during a recorded
+  frame wait until after the replays. In-between frames reuse the RT geometry of the real frame
+  (`g_rt_reuse_geometry`). Stacks with DLSS-G (60 x 2 = 120). Cost per in-between frame ~1.5 ms CPU at 200
+  draws, once the draw constants were built in cached memory (`shader_bind_and_get_pso` read its constants
+  back from the write-combined upload ring: ~30 us per draw - also sped up the normal game). Dev: `SH4_INTERP=K`,
+  `SH4_LOG_INTERP=1`, `SH4_INTERP_SHOTS=1` (screenshots of in-between frames as `_s1`).
+- **Game frame rate 30 / 60 / 120 / 144 / 240 (parked, `kSh4HighFpsEnabled`).** SH4 reads its
   rate from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the
   main loop with QPC period `0x00610DDC` = freq (`0x013DC398`) / rate; both are set in the end-of-frame wrapper
   `0x0055ABF0`. Most systems (walking, cutscenes, fades) already scale with the rate; the 30-only per-frame steps
