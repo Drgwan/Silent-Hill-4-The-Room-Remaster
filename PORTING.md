@@ -86,6 +86,16 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   finished and the world stayed black behind the text. The wrappers apply the exact `128 / rate` through a
   fractional accumulator. Verified at 144 and 240: opening text over the room, Room 302 gameplay visible;
   movement/turning/story timing match 30. With VSync the rate is capped to the monitor refresh.
+  **Item pickups (frozen Henry):** four player-action functions compare Henry's animation frame with a target
+  computed from the rate, `rate == 30 ? 28 : round(rate * 0.9333 - 0.49)` (`0x005306E0`, `0x00537C30`,
+  `0x00540110`; `0x0053C250` uses `rate * 0.7`). The animation clock keeps the original speed, so at 60 the
+  target became frame 56, which the pickup animation (action 79 at player `+0x214`) never reaches: picking up
+  ammo left Henry standing with no control (`0x00537C30` waits forever). The rate wrapper `0x0055AE50` returns
+  30 to these call sites; the floor pickup `0x00540110` grabs on `frame == 28`, which lasts two game frames at
+  60, so it is edge-triggered (only the frame that enters 28, read with the game's `0x00417F50`). Found by a
+  recomp scan for bodies calling both the rate getter and the anim-frame getter: those four are all of them.
+  Hidden repro (world 2 room 7 ammo, `scratch/ammo_stat.sh`): stuck 2/4 with `SH4_ANIMRATE_ORIG=1` (old
+  behaviour), 0/15 with the fix.
   **Objects on 30 Hz ticks:** the object dispatcher `0x00553850` runs handlers that step per frame with
   per-frame constants (street pedestrians `0x0054CD90`, enemies `0x00492C00` / `0x0049BAE0`: ~2x fast at 60
   when run every frame) only on 30 Hz ticks. Between ticks the drawn node is moved ahead along its last
@@ -161,6 +171,11 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   the repo. Decoder pitfall: the code->offset table ends where the first glyph's data starts (0x1D9C codes in
   the original file, 0x1BD8 in the Arabic one); reading past it decodes glyph data as offsets (noise glyphs).
   Verified: New Game intro text pixel-identical in layout and smoother, Arabic intro joined and clean.
+- **HD maps.** The 4K PS2 pack's `map\` folder (16 hand-drawn floor-plan sheets + the symbols sheet, 2048 px)
+  matched the PC map textures only after they were dumped (they upload only while the map screen is open: hidden
+  run warping to each world and pressing M). 13 PC map textures matched at alpha-mask correlation >= 0.99 and are
+  installed with the other pack textures (PS2 alpha x2 for the sheets). Don't colour-match sparse sheets: the
+  masked mean of a mostly transparent symbols sheet gave a green gain that tinted the whole map paper.
 - **Texture text (`remaster\textures\<id>.png`).** OCR (PaddleOCR MCP) over the 201 dumped textures the HD pack
   does not cover found 5 with real writing: subway signage sheet `10d905733c0be807`, CAUTION tape
   `2c025ed44c76ef6a`, newspaper stand `44a632b81d8ddf61`, the "Don't go Out!!" note `6b5068d30e6178ce`, a small

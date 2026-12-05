@@ -445,11 +445,65 @@ static const uint32_t kFadeRateSites[] = {
     0x0054B4C2u, 0x0054B537u, 0x0054B5BBu, 0x0054C0A6u, 0x0054C462u, 0x0054C4C5u, 0x0054C650u, 0x0054F424u,
     0x0054F59Du
 };
+// Henry's item pickups time their key moment with "frame >= / == (rate == 30 ? 28 : rate * 0.9333 - 0.49)"
+// against his animation frame. The animation clock keeps the original speed at any rate, so its frames still
+// run as at 30 FPS: at 60 FPS the target became 56, which the pickup animation (action 79, holds/loops below
+// frame 56) never reaches - picking up ammo/items left Henry frozen with no control (0x00537C30 waits forever;
+// reproduced 2 of 4 hidden runs with SH4_ANIMRATE_ORIG=1, 0 of 15 with this fix). These sites see 30, so the
+// target stays frame 28 as in the original game. All four functions that compare an animation frame against
+// the rate (recomp scan: sub_0055AE50 + sub_00417F50/sub_00418080 in one body) are covered here.
+static const uint32_t kAnimFrameRateSites[] = {
+    0x00530701u, 0x00530712u,                             // 0x005306E0: action phase (>= frame 28)
+    0x00538152u, 0x00538163u, 0x005381A3u, 0x005381B4u,   // 0x00537C30: action step (>= frame 28)
+    0x0053C95Du,                                          // 0x0053C250: early-out window (rate * 0.7)
+};
+static constexpr uint32_t kPickupGrabSite = 0x00540209u;  // 0x00540110: item pickup, grab on frame == 28
 extern "C" void sub_0055AE50_gen(void);
 extern "C" void sub_0055AE50(void) {
     uint32_t ret = MEM32(g_esp);
+    static const bool s_log_rate = std::getenv("SH4_LOG_RATE") != nullptr;
+    if (s_log_rate) {
+        static uint32_t s_seen[256]; static int s_n = 0;
+        bool known = false;
+        for (int i = 0; i < s_n; ++i) if (s_seen[i] == ret) { known = true; break; }
+        if (!known && s_n < 256) { s_seen[s_n++] = ret; rt_log("SH4RATE site %08X t=%u", ret, rt_frame); }
+    }
     for (uint32_t s : kFadeRateSites)
         if (s == ret) { g_eax = 30u; g_esp += 4u; return; }   // + emulated ret
+    static const bool s_orig_anim_rate = std::getenv("SH4_ANIMRATE_ORIG") != nullptr;   // dev A/B: old behaviour
+    if (s_log_rate) for (uint32_t s : kAnimFrameRateSites)
+        if (s == ret) {
+            static Uint64 s_next = 0;
+            if (SDL_GetTicks() >= s_next) {
+                s_next = SDL_GetTicks() + 500u;
+                const uint32_t a = MEM32(0x010A10D8u);
+                rt_log("SH4ANIMSITE %08X act=%u anim=%08X clock=%d", ret, MEM32(0x010A1134u), a,
+                       a ? static_cast<int32_t>(MEM32(a + 0x34u)) : 0);
+            }
+        }
+    if (!s_orig_anim_rate) for (uint32_t s : kAnimFrameRateSites)
+        if (s == ret) { g_eax = 30u; g_esp += 4u; return; }
+    if (ret == kPickupGrabSite && !s_orig_anim_rate) {
+        // Above 30 FPS each animation frame lasts several game frames: grab only when the animation ENTERS
+        // frame 28 (the original game saw it once per pass). Frame read with the game's own 0x00417F50, so
+        // looping animations behave like the original too. eax 30 -> target 28; eax 0 -> target 0 (no match).
+        static uint32_t s_anim = 0u;
+        static int32_t s_prev = -1;
+        const uint32_t anim = MEM32(g_esi + 0x1B8u);   // Henry's action animation (0x00540110 keeps the player in ESI)
+        int32_t frame = -1;
+        if (anim) {
+            const uint32_t sv_ebx = g_ebx, sv_ecx = g_ecx, sv_edx = g_edx, sv_esi = g_esi, sv_edi = g_edi;
+            frame = static_cast<int32_t>(guest_call(0x00417F50u, 1, &anim, 0));
+            g_ebx = sv_ebx; g_ecx = sv_ecx; g_edx = sv_edx; g_esi = sv_esi; g_edi = sv_edi;
+        }
+        if (anim != s_anim) { s_anim = anim; s_prev = -1; }
+        const bool repeat = frame == 28 && s_prev == 28;
+        if (frame == 28 && !repeat) rt_log("SH4PICKUP grab anim=%08X", anim);
+        s_prev = frame;
+        g_eax = repeat ? 0u : 30u;
+        g_esp += 4u;
+        return;
+    }
     sub_0055AE50_gen();
 }
 static double s_fade_scale = 0.0, s_fade_acc = 0.0;
@@ -1158,6 +1212,12 @@ static void sh4_ctrl_probe_tick(void) {
     uint32_t pl = MEM32(0x00FD5BA0u);
     if (pl) rt_log("SH4CTRL   player yaw=%.3f pitch=%.3f pos=(%.1f %.1f) active=%d", MEMF(pl + 0x84u), MEMF(pl + 0x80u), MEMF(pl + 0x40u), MEMF(pl + 0x48u),
                    sh4_player_control_active() ? 1 : 0);
+    if (pl) {
+        const uint32_t anim = MEM32(pl + 0x1B8u);
+        rt_log("SH4CTRL   act=%u sub=%u kind=%u 220=%u 228=%u 3b0=%u 3b8=%u anim=%08X clock=%d",
+               MEM32(pl + 0x214u), MEM32(pl + 0x218u), MEM32(pl + 0x3A8u), MEM32(pl + 0x220u), MEM32(pl + 0x228u),
+               MEM32(pl + 0x3B0u), MEM32(pl + 0x3B8u), anim, anim ? static_cast<int32_t>(MEM32(anim + 0x34u)) : 0);
+    }
     s_ctrl_calls[0] = s_ctrl_calls[1] = s_ctrl_calls[2] = s_ctrl_calls[3] = 0;
 }
 
