@@ -43,6 +43,14 @@ static FILE *g_log_file = nullptr;
 static char g_log_ring[16384];
 static size_t g_log_ring_len = 0;
 
+void rt_exit_process(unsigned code) {
+    rt_log("Process exit (%u)", code);
+    fflush(stdout); fflush(stderr);
+    if (g_log_file) fflush(g_log_file);
+    TerminateProcess(GetCurrentProcess(), code);
+    ExitProcess(code);   // not reached
+}
+
 void rt_log(const char *fmt, ...) {
     char line[1024];
     va_list ap;
@@ -607,6 +615,11 @@ void sh3_save_config(void) {
     fprintf(f, "dx12_sharpen=%.3f\n", g_sh3_config.dx12_sharpen);
     fprintf(f, "dx12_vignette=%.3f\n", g_sh3_config.dx12_vignette);
     fprintf(f, "dx12_flashlight_boost=%.3f\n", g_sh3_config.dx12_flashlight_boost);
+    fprintf(f, "hd_texture_max=%d\n", g_sh3_config.hd_texture_max);
+    fprintf(f, "hd_font=%d\n", g_sh3_config.hd_font);
+    fprintf(f, "dx12_pp_lighting=%d\n", g_sh3_config.dx12_pp_lighting ? 1 : 0);
+    fprintf(f, "dx12_bloom=%.2f\n", g_sh3_config.dx12_bloom);
+    fprintf(f, "dx12_film_grain=%d\n", g_sh3_config.dx12_film_grain ? 1 : 0);
     fprintf(f, "dx12_gamma=%.3f\n", g_sh3_config.dx12_gamma);
     fprintf(f, "dx12_mvec_enable=%d\n", g_sh3_config.dx12_mvec_enable ? 1 : 0);
     fprintf(f, "dx12_upscaler=%d\n", g_sh3_config.dx12_upscaler);
@@ -753,6 +766,11 @@ static void read_ini(void) {
         if (sscanf(line, " dx12_sharpen = %f", &fv) == 1 && fv >= 0.0f && fv <= 1.0f) g_sh3_config.dx12_sharpen = fv;
         if (sscanf(line, " dx12_vignette = %f", &fv) == 1 && fv >= 0.0f && fv <= 1.0f) g_sh3_config.dx12_vignette = fv;
         if (sscanf(line, " dx12_flashlight_boost = %f", &fv) == 1 && fv >= 0.5f && fv <= 2.5f) g_sh3_config.dx12_flashlight_boost = fv;
+        if (sscanf(line, " hd_font = %u", &a) == 1) g_sh3_config.hd_font = a ? 1 : 0;
+        if (sscanf(line, " hd_texture_max = %u", &a) == 1 && (a == 1024 || a == 2048 || a == 4096 || a == 8192)) g_sh3_config.hd_texture_max = static_cast<int>(a);
+        if (sscanf(line, " dx12_pp_lighting = %u", &a) == 1) g_sh3_config.dx12_pp_lighting = a != 0;
+        if (sscanf(line, " dx12_film_grain = %u", &a) == 1) g_sh3_config.dx12_film_grain = a != 0;
+        if (sscanf(line, " dx12_bloom = %f", &fv) == 1 && fv >= 0.0f && fv <= 2.0f) g_sh3_config.dx12_bloom = fv;
         if (sscanf(line, " dx12_gamma = %f", &fv) == 1 && fv >= 0.5f && fv <= 2.0f) g_sh3_config.dx12_gamma = fv;
         if (sscanf(line, " dx12_mvec_enable = %u", &a) == 1) g_sh3_config.dx12_mvec_enable = (a != 0);
         if (sscanf(line, " dx12_upscaler = %u", &a) == 1 && a <= 3) g_sh3_config.dx12_upscaler = static_cast<int>(a);
@@ -855,7 +873,7 @@ static void game_thread_entry(void *) {
     rt_log("Guest entry point returned cleanly.");
     sh3_save_config();
     d3d12_shutdown();
-    ExitProcess(0);
+    rt_exit_process(0);
 }
 
 static bool is_pe_x86_32(const char *path) {

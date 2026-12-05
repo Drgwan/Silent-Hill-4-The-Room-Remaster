@@ -34,6 +34,9 @@
 #include <cstring>
 #include <vector>
 
+extern uint64_t g_dev_present_ns;   // d3d12_device.cpp (dev pacing stats)
+extern uint64_t g_dev_peek_ns;      // win32_user.cpp
+
 namespace {
 
 struct Movie {
@@ -126,6 +129,7 @@ double elapsed_s(void) {
     return static_cast<double>(SDL_GetTicksNS() - g_mv.start_ns) * 1e-9;
 }
 
+Uint64 g_fmv_lock_ns = 0, g_fmv_unlock_ns = 0, g_fmv_ended_ns = 0;   // dev pacing stats (SH4_LOG_FMV)
 // Copy the newest decoded frame into SH4's texture `idx` (scaled to the texture size).
 bool upload(int idx) {
     uint32_t tex = MEM32(0x00ECB190u + 4u * static_cast<uint32_t>(idx));   // SH4's two movie textures
@@ -133,7 +137,9 @@ bool upload(int idx) {
     if (!g_mv.lock_va) g_mv.lock_va = galloc(16);
     uint32_t vtbl = MEM32(tex);
     uint32_t lock_args[5] = {tex, 0u, g_mv.lock_va, 0u, 0u};
+    const Uint64 tl0 = SDL_GetTicksNS();
     if (static_cast<int32_t>(guest_call(MEM32(vtbl + 0x40u), 5, lock_args, 1)) < 0) return false;
+    g_fmv_lock_ns += SDL_GetTicksNS() - tl0;
     int32_t pitch = static_cast<int32_t>(MEM32(g_mv.lock_va));
     uint32_t bits = MEM32(g_mv.lock_va + 4u);
     const int tw = 640, th = 480;
@@ -148,7 +154,9 @@ bool upload(int idx) {
         }
     }
     uint32_t unlock_args[2] = {tex, 0u};
+    const Uint64 tu0 = SDL_GetTicksNS();
     guest_call(MEM32(vtbl + 0x44u), 2, unlock_args, 1);
+    g_fmv_unlock_ns += SDL_GetTicksNS() - tu0;
     return true;
 }
 
@@ -196,6 +204,20 @@ extern "C" uint32_t sh4_movie_open(uint32_t player, uint32_t path_va) {
     char host[1024];
     const char *gpath = path_va ? static_cast<const char *>(GPTR(path_va)) : "";
     rt_path(gpath, host, sizeof(host));
+    // Replacement movies: <game>\remaster\movie\m_NN.pac is played instead of movie\m_NN.pac when present
+    // (same MPEG-1 program-stream format; the original files stay untouched).
+    {
+        const char *base = gpath;
+        for (const char *p = gpath; *p; p++)
+            if (*p == '\\' || *p == '/') base = p + 1;
+        char rel[300], alt[1024];
+        snprintf(rel, sizeof(rel), "remaster\\movie\\%s", base);
+        rt_path(rel, alt, sizeof(alt));
+        if (*base && GetFileAttributesA(alt) != INVALID_FILE_ATTRIBUTES) {
+            rt_log("FMV: using replacement %s", alt);
+            snprintf(host, sizeof(host), "%s", alt);
+        }
+    }
     close_movie();
     plm_t *plm = plm_create_with_filename(host);
     if (!plm || !plm_probe(plm, 5000 * 1024)) {
@@ -271,7 +293,9 @@ extern "C" void sub_004130A0(void) {
 // 0x00413110 ended(player) -> 1 when playback completed  stdcall
 extern "C" void sub_00413110(void) {
     uint32_t player = arg(0);
+    const Uint64 te0 = SDL_GetTicksNS();
     if (ours(player)) pump();
+    g_fmv_ended_ns += SDL_GetTicksNS() - te0;
     g_eax = (ours(player) && g_mv.ended) ? 1u : 0u;
     ret_stdcall(1);
 }
@@ -283,10 +307,28 @@ extern "C" void sub_00413170(void) {
     if (ours(player)) {
         Guard guard;
         pump();
+        static const bool log_fmv = getenv("SH4_LOG_FMV") != nullptr;   // dev: playback pacing per second
+        static uint32_t st_calls = 0, st_up = 0;
+        static Uint64 st_t0 = 0, st_in = 0, st_last = 0, st_gap_max = 0;
+        const Uint64 tin = SDL_GetTicksNS();
+        if (st_last && tin - st_last > st_gap_max) st_gap_max = tin - st_last;
+        st_calls++;
         if (g_mv.new_frame) {
             int next = g_mv.cur ^ 1;
-            if (upload(next)) { g_mv.cur = next; g_mv.have_frame = true; result = next; }
+            if (upload(next)) { g_mv.cur = next; g_mv.have_frame = true; result = next; st_up++; }
             g_mv.new_frame = false;
+        }
+        st_in += SDL_GetTicksNS() - tin;
+        st_last = SDL_GetTicksNS();
+        if (log_fmv) {
+            const Uint64 now = SDL_GetTicks();
+            if (!st_t0) st_t0 = now;
+            if (now - st_t0 >= 1000u) {
+                rt_log("FMVSTAT t=%.1f video=%.2f uploads=%u ready_calls=%u lock=%.1f unlock=%.1f in_ready=%.1f present=%.1f ms max_gap=%.1f ms ended=%.1f peek=%.1f ms",
+                       elapsed_s(), plm_get_time(g_mv.plm), st_up, st_calls, g_fmv_lock_ns * 1e-6, g_fmv_unlock_ns * 1e-6, st_in * 1e-6,
+                       g_dev_present_ns * 1e-6, st_gap_max * 1e-6, g_fmv_ended_ns * 1e-6, g_dev_peek_ns * 1e-6);
+                st_up = st_calls = 0; st_t0 = now; g_fmv_lock_ns = g_fmv_unlock_ns = 0; st_in = 0; g_dev_present_ns = 0; st_gap_max = 0; g_fmv_ended_ns = 0; g_dev_peek_ns = 0;
+            }
         }
         else if (g_mv.ended || static_cast<int32_t>(arg(1)) > 0) result = g_mv.cur;   // like SH4's renderer:
         // -1 = "no new frame yet" (SH4 sleeps 2 ms and asks again, which paces the movie); once

@@ -1023,8 +1023,8 @@ SH3_WINAPI(k32_GlobalMemoryStatus, "GlobalMemoryStatus", 1) {
 
 SH3_WINAPI(k32_GetLastError, "GetLastError", 0) { return g_last_error; }
 SH3_WINAPI(k32_SetLastError, "SetLastError", 1) { g_last_error = ARG(0); return 0; }
-SH3_WINAPI(k32_TerminateProcess, "TerminateProcess", 2) { rt_log("TerminateProcess(%u)", ARG(1)); d3d12_shutdown(); ExitProcess(ARG(1)); }
-SH3_WINAPI(k32_ExitProcess, "ExitProcess", 1) { rt_log("ExitProcess(%u)", ARG(0)); d3d12_shutdown(); ExitProcess(ARG(0)); }
+SH3_WINAPI(k32_TerminateProcess, "TerminateProcess", 2) { rt_log("TerminateProcess(%u)", ARG(1)); d3d12_shutdown(); rt_exit_process(ARG(1)); }
+SH3_WINAPI(k32_ExitProcess, "ExitProcess", 1) { rt_log("ExitProcess(%u)", ARG(0)); d3d12_shutdown(); rt_exit_process(ARG(0)); }
 SH3_WINAPI(k32_FatalAppExitA, "FatalAppExitA", 2) { rt_fatal("FatalAppExitA: %s", GSTR(ARG(1))); }
 SH3_WINAPI(k32_SetUnhandledExceptionFilter, "SetUnhandledExceptionFilter", 1) { return 0; }
 SH3_WINAPI(k32_UnhandledExceptionFilter, "UnhandledExceptionFilter", 1) { return 1; }

@@ -52,6 +52,16 @@ HOOKED_FUNCS = [
     "sub_0052A760",  # title state -> HD title screen visibility and fades
     "sub_004F8E90",  # in-game pause tick -> HD pause menu drives SH4's pause actions
     "sub_004F8A30",  # in-game pause draw -> hidden when the HD pause is shown
+    "sub_005508A0",  # street traffic: spawn a car (+ pre-run its first frames at the 30 FPS step)
+    "sub_00550B10",  # street traffic manager (spawn countdown counts 30 Hz frames at any rate)
+    "sub_0054E1A0",  # street pedestrians manager (spawn countdown at 30 Hz)
+    "sub_00553850",  # object update dispatcher: per-frame handlers run on 30 Hz ticks, drawn in between
+    "sub_0055B530",  # character motion tree update (dev log SH4_LOG_MOTION)
+    "sub_004184D0",  # character motion anim clock step (Henry walk/run cycle) scaled by 30 / rate
+    "sub_00419620",  # character motion cross-fade step scaled by 30 / rate
+    "sub_00418480",  # character motion "advance by delta" (synchronized walk/run blends) scaled by 30 / rate
+    "sub_004192A0",  # model animation clock step (props like the subway escalators) scaled by 30 / rate
+    "sub_0045C280",  # enemy spawn: created as in the 30 FPS game (rate reads 30) - enemies run on 30 Hz ticks
 ]
 
 # Per-frame steps hard-coded for 30 FPS: inside these functions only, the listed constants
@@ -96,6 +106,7 @@ def patch_frame_steps(text: str, found: set) -> str:
 # exact text replacements in the generated C, each limited to one function. Every entry must match
 # (the build fails otherwise) and re-running is a no-op.
 FIX_DECL = ("float sh4_map_zoom_scale(void);  /* apply_hooks.py */\n"
+            "float sh4_traffic_step_scale(void);  /* apply_hooks.py */\n"
             "unsigned int sh4_bg_screen_size(void);  /* apply_hooks.py */\n"
             "unsigned int sh4_bg_screen_extent_bits(void);  /* apply_hooks.py */\n")
 _F = "    _fa = (uint32_t)(%s) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); _zr = _fa; /* %s */\n"
@@ -122,6 +133,14 @@ CODE_PATCHES = [
     # size it to the screen instead (sharper above 4096 wide, no wasted memory below).
     ("sub_00403250", 1, "    eax = 0x1000;\n",
      "    eax = sh4_bg_screen_size(); /* background screen size (Steam006) */\n"),
+    # Street traffic (Henry's bedroom window view) at high frame rates. Each car (0x00550300) moves
+    # speed (+0x180) along its path every frame and advances to the next waypoint when speed / distance
+    # > 0.98: both use the per-frame speed, so at 60 FPS the cars drove twice as fast. Scale those two
+    # reads by 30 / rate (the path tangents, speed * 15, stay as they are so the curves keep their shape).
+    ("sub_00550300", 1, "    fp_top() = RECOMP_FP_PC(MEMF(edi + 0x180) / fp_top()); /* fdivr dword ptr [edi + 0x180] */\n",
+     "    fp_top() = RECOMP_FP_PC((MEMF(edi + 0x180) * sh4_traffic_step_scale()) / fp_top()); /* fdivr [edi + 0x180] (30 Hz step) */\n"),
+    ("sub_00550300", 1, "loc_005507C7: ;\n    fp_push(MEMF(edi + 0x180)); /* fld float */\n",
+     "loc_005507C7: ;\n    fp_push(MEMF(edi + 0x180) * sh4_traffic_step_scale()); /* fld float (30 Hz step) */\n"),
     ("sub_004034F0", 1, "    PUSH32(esp, 0x1000);\n    PUSH32(esp, 0x1000);\n",
      "    PUSH32(esp, sh4_bg_screen_size());\n    PUSH32(esp, sh4_bg_screen_size()); /* background screen size (Steam006) */\n"),
     ("sub_0055A5C0", 0, " = 0x457FF800;\n", " = sh4_bg_screen_extent_bits(); /* size - 0.5 (Steam006) */\n"),

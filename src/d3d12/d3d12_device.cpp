@@ -276,6 +276,8 @@ static void create_upload_ring(DxUploadRing &ring, uint32_t bytes) {
     ring.head = 0;
 }
 
+static constexpr uint64_t kDeferPendingFrame = UINT64_MAX - 1u;
+
 static void drain_completed_deferred(bool force_all = false) {
     if (g_dx.deferred_releases.empty()) return;
     uint64_t done = (force_all || !g_dx.fence) ? UINT64_MAX : g_dx.fence->GetCompletedValue();
@@ -300,7 +302,10 @@ void dx_defer_release(const DeferredRelease &dr) {
     if (!g_dx.initialized) return;
     DeferredRelease item = dr;
     if (g_dx.in_frame) {
-        item.fence_val = g_dx.next_fence;
+        // Still recorded in the open command list: release only after this frame's own fence (set at Present).
+        // Using next_fence here let a mid-frame dx_flush_gpu (which signals without submitting the open list)
+        // free e.g. an HD texture's upload buffer before its copy ran - a GPU page fault / device hang.
+        item.fence_val = kDeferPendingFrame;
     } else {
         item.fence_val = (g_dx.next_fence > 1u) ? (g_dx.next_fence - 1u) : 0u;
     }
@@ -325,6 +330,35 @@ static void wait_for_fence(uint64_t val) {
     WaitForSingleObject(g_dx.fence_event, INFINITE);
 }
 
+// Logs DRED data after a device removal (SH4_DRED=1): the last GPU operations and any page-fault address.
+void dx_log_dred(void) {
+    if (!g_dx.device) return;
+    ComPtr<ID3D12DeviceRemovedExtendedData> dred;
+    if (FAILED(g_dx.device->QueryInterface(IID_PPV_ARGS(&dred)))) return;
+    rt_log("DRED: removed reason 0x%08X", static_cast<unsigned>(g_dx.device->GetDeviceRemovedReason()));
+    D3D12_DRED_PAGE_FAULT_OUTPUT pf{};
+    if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&pf))) {
+        rt_log("DRED: page fault VA 0x%llX", static_cast<unsigned long long>(pf.PageFaultVA));
+        int n = 0;
+        for (auto *a = pf.pHeadExistingAllocationNode; a && n < 12; a = a->pNext, n++)
+            rt_log("DRED:   existing alloc type=%d", static_cast<int>(a->AllocationType));
+        n = 0;
+        for (auto *a = pf.pHeadRecentFreedAllocationNode; a && n < 12; a = a->pNext, n++)
+            rt_log("DRED:   recently freed alloc type=%d", static_cast<int>(a->AllocationType));
+    }
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT bc{};
+    if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&bc))) {
+        int nodes = 0;
+        for (auto *nd = bc.pHeadAutoBreadcrumbNode; nd && nodes < 6; nd = nd->pNext, nodes++) {
+            const UINT done = nd->pLastBreadcrumbValue ? *nd->pLastBreadcrumbValue : 0;
+            if (done >= nd->BreadcrumbCount) continue;   // finished list
+            rt_log("DRED: list completed %u/%u ops", done, nd->BreadcrumbCount);
+            for (UINT i = (done > 6 ? done - 6 : 0); i < nd->BreadcrumbCount && i < done + 4; i++)
+                rt_log("DRED:   op[%u]=%d%s", i, static_cast<int>(nd->pCommandHistory[i]), i == done ? "  <-- first not completed" : "");
+        }
+    }
+}
+
 void dx_flush_gpu(void) {
     if (!g_dx.initialized) return;
     uint64_t fv = g_dx.next_fence++;
@@ -336,6 +370,7 @@ void dx_flush_gpu(void) {
     wait_for_fence(fv);
     HRESULT drr = g_dx.device->GetDeviceRemovedReason();
     if (FAILED(drr)) {
+        dx_log_dred();
         rt_fatal("DX12 GPU Device Removed detected after flush (reason=0x%08X, frame=%d)", static_cast<unsigned>(drr), rt_frame);
     }
     drain_completed_deferred(false);
@@ -376,6 +411,8 @@ void dx_flush_and_reopen_cmd(void) {
     if (FAILED(hr)) rt_fatal("DX12 cmd->Close failed during mid-frame flush (hr=0x%08X)", static_cast<unsigned>(hr));
     ID3D12CommandList *lists[1] = {g_dx.cmd.Get()};
     g_dx.queue->ExecuteCommandLists(1, lists);
+    for (DeferredRelease &dr : g_dx.deferred_releases)
+        if (dr.fence_val == kDeferPendingFrame) dr.fence_val = g_dx.next_fence;   // submitted: the flush below covers it
     dx_flush_gpu();
     DxFrameCtx &fc = g_dx.frames[g_dx.frame_idx];
     fc.cmd_alloc->Reset();
@@ -2382,6 +2419,15 @@ void dx_init_core(void) {
         }
     }
 
+    if (getenv("SH4_DRED")) {   // dev: Device Removed Extended Data (breadcrumbs + page fault address), no SDK needed
+        ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred;
+        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred)))) {
+            dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            rt_log("DX12 DRED enabled");
+        }
+    }
+
     UINT factory_flags = debug_enabled ? DXGI_CREATE_FACTORY_DEBUG : 0;
     HRESULT hr = dx_upscaler_create_factory(factory_flags, &g_dx.factory);
     if (FAILED(hr) && factory_flags != 0) {
@@ -2863,6 +2909,9 @@ static void render_imgui_overlay(float vp_x, float vp_y, float vp_w, float vp_h)
     ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), g_dx.cmd.Get());
 }
 
+ID3D12Resource *dx_upscaler_dev_hudless(D3D12_RESOURCE_STATES **state);
+void dx_upscaler_set_hudless_source(int srv_cpu_slot, uint32_t w, uint32_t h);
+
 static void capture_swapchain_ppm(ID3D12Resource *sc_res, D3D12_RESOURCE_STATES *sc_state,
                                   uint32_t w, uint32_t h, const char *path) {
     D3D12_RESOURCE_DESC rd = sc_res->GetDesc();
@@ -3140,6 +3189,10 @@ void dx_present_frame(void) {
                     dx_transition(bgpu, bst, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 }
             }
+            if (dx_sh4_inplace_aa_done()) {
+                // frame generation must see what is presented (grain, SH4 screen effects), not the mid-frame AA output
+                dx_upscaler_set_hudless_source(bb->srv_cpu_slot, bb->w, bb->h);
+            }
             if (up_srv < 0 && !modern_title_active() && !modern_options_active() &&
                 !modern_saveload_active() && !modern_boot_splash_active()) {
                 int aa_srv = dx_aa_apply_post_aa(bb->srv_cpu_slot, bb->w, bb->h);
@@ -3193,6 +3246,13 @@ void dx_present_frame(void) {
             else
                 snprintf(path, sizeof(path), "%s\\frame_%05d.ppm", shot_dir, rt_frame);
             capture_swapchain_ppm(sc_res, &sc_state, g_dx.sc_w, g_dx.sc_h, path);
+            D3D12_RESOURCE_STATES *hl_st = nullptr;
+            if (getenv("SH4_SHOT_HUDLESS")) {
+                if (ID3D12Resource *hl = dx_upscaler_dev_hudless(&hl_st)) {
+                    snprintf(path, sizeof(path), "%s\\hudless_%05d.ppm", shot_dir, rt_frame);
+                    capture_swapchain_ppm(hl, hl_st, g_dx.sc_w, g_dx.sc_h, path);
+                }
+            }
         }
     }
 
@@ -3227,9 +3287,13 @@ void dx_present_frame(void) {
     uint64_t fv = g_dx.next_fence++;
     g_dx.queue->Signal(g_dx.fence.Get(), fv);
     g_dx.frames[g_dx.frame_idx].fence_value = fv;
+    for (DeferredRelease &dr : g_dx.deferred_releases)
+        if (dr.fence_val == kDeferPendingFrame) dr.fence_val = fv;   // recorded this frame: free once it has run
     g_dx.in_frame = false;
     g_dx.frame_serial++;
 
+    void dx_upscaler_after_present(void);
+    dx_upscaler_after_present();   // Reflex sleep before the next frame's input + logic
     rt_pump_events();
     uint32_t nw = 0, nh = 0;
     if (rt_window_resized(&nw, &nh)) {
@@ -3242,7 +3306,7 @@ void dx_present_frame(void) {
         if (rt_frame >= atoi(exit_at)) {
             rt_log("SH3_EXIT_AFTER_FRAMES=%d reached cleanly, exiting.", rt_frame);
             d3d12_shutdown();
-            ExitProcess(0);
+            rt_exit_process(0);
         }
     }
 }
@@ -3536,7 +3600,13 @@ SH3_METHOD(dev_SetCursorProperties, 4) { return 0; }
 SH3_METHOD(dev_SetCursorPosition, 4) { return 0; }
 SH3_METHOD(dev_ShowCursor, 2) { return 0; }
 SH3_METHOD(dev_Reset, 2) { device_reset(ARG(1)); return 0; }
-SH3_METHOD(dev_Present, 5) { dx_present_frame(); return 0; }
+uint64_t g_dev_present_ns = 0;   // dev pacing stats (SH4_LOG_FMV)
+SH3_METHOD(dev_Present, 5) {
+    const uint64_t t0 = SDL_GetTicksNS();
+    dx_present_frame();
+    g_dev_present_ns += SDL_GetTicksNS() - t0;
+    return 0;
+}
 SH3_METHOD(dev_GetBackBuffer, 4) { res_addref(g_dev->backbuffer); MEM32(ARG(3)) = g_dev->backbuffer; return 0; }
 SH3_METHOD(dev_GetRasterStatus, 2) { MEM32(ARG(1)) = 1; MEM32(ARG(1) + 4) = 0; return 0; }
 SH3_METHOD(dev_SetGammaRamp, 3) { return 0; }

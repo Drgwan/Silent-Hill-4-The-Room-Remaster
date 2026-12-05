@@ -113,6 +113,11 @@ void host_crash_handlers(void (*on_crash)(uintptr_t fault_addr, uint32_t exc_cod
 void host_backtrace(FILE *out);
 
 void rt_log(const char *fmt, ...);
+// Leave the process after d3d12_shutdown(): TerminateProcess, not ExitProcess. ExitProcess runs every DLL's
+// detach, and Streamline's DLSS plugin then releases its NGX feature against the already destroyed D3D12
+// device - an access violation inside NVSDK_NGX_D3D12_ReleaseFeature on every quit with DLSS. Logs are
+// flushed per line and saves are written synchronously, so nothing is lost.
+[[noreturn]] void rt_exit_process(unsigned code);
 [[noreturn]] void rt_fatal(const char *fmt, ...);
 void rt_dump_thread(FILE *out);
 const char *rt_recent_logs(void);

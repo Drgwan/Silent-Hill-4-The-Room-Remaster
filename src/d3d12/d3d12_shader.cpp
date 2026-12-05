@@ -7,6 +7,7 @@
 #include "../game/game_addrs.h"
 
 #include <d3dcompiler.h>
+#include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 static void sp(std::string &out, const char *fmt, ...) {
@@ -64,6 +66,7 @@ struct alignas(256) DrawCB {
     float uClipToPrevClip[16];
     float uJitterNdc[4];
     float uMvParams[4];
+    float uTexScale[8][4];   // per stage RGBA multiplier for HD replacements (PS2 alpha 0..128 -> x2, colour match), else 1
 };
 static constexpr uint32_t kDrawCBSize = (sizeof(DrawCB) + 255u) & ~255u;
 
@@ -98,6 +101,7 @@ cbuffer DrawCB : register(b0) {
     row_major float4x4 uClipToPrevClip;
     float4 uJitterNdc;
     float4 uMvParams;
+    float4 uTexScale[8];
 };
 float4 to4_(float4 v) { return v; }
 float4 to4_(float s)  { return float4(s, s, s, s); }
@@ -134,6 +138,8 @@ struct D3d8VShader {
     bool used = false;
     bool has_func = false;
     std::string hlsl_body;
+    std::string hlsl_body_pp;   // SH4 lit shaders: hlsl_body that also writes world pos / normal to oT6 / oT7
+    int pp_points = 0;          // point lights in its lighting (c22-24, c25-27)
     std::string hlsl_prev_pos_body;
     std::vector<uint32_t> tokens;
     std::vector<VsPosOp> pos_ops;
@@ -545,6 +551,28 @@ uint32_t shader_create_vs(uint32_t decl, uint32_t func) {
             if (func) {
                 v.hlsl_body = translate_vs_body(v, func, false);
                 v.hlsl_prev_pos_body = translate_vs_body(v, func, true);
+                // SH4's lit vertex shaders (characters, items, doors): skinned world position in r0, normalised
+                // world normal in r1, then ambient + point light(s) c22-24 (c25-27) + 3 directional lights
+                // c14-16 / c18-20, times c8 + c9, into oD0. Keep r0 / r1 for per-pixel lighting (oT6 / oT7).
+                v.hlsl_body_pp.clear();
+                v.pp_points = 0;
+                {
+                    const std::string &b = v.hlsl_body;
+                    const bool lit = b.find("oD0 = to4_((r11 * r2 + c[9]));") != std::string::npos &&
+                                     b.find("r9 = to4_((r0 + (-c[22])));") != std::string::npos &&
+                                     b.find("r1 = to4_((r1 * r8));") != std::string::npos &&
+                                     b.find("r10.x = to4_((to4_(dot((r1).xyz, (c[14]).xyz)))).x;") != std::string::npos &&
+                                     // oT6 / oT7 free: only declared and zero-initialised, never written by the shader
+                                     b.find("  oT6 =") == std::string::npos && b.find("  oT6.") == std::string::npos &&
+                                     b.find("  oT7 =") == std::string::npos && b.find("  oT7.") == std::string::npos;
+                    const size_t end = b.rfind('}');
+                    if (lit && end != std::string::npos) {
+                        v.pp_points = b.find("r9 = to4_((r0 + (-c[25])));") != std::string::npos ? 2 : 1;
+                        v.hlsl_body_pp = b.substr(0, end) + "  oT6 = float4(r0.xyz, 1.0);\n  oT7 = float4(r1.xyz, 0.0);\n" + b.substr(end);
+                        static int n_lit = 0;
+                        if (n_lit++ < 64) rt_log("SH4PPL lit vertex shader #%d (%d point light%s)", n_lit, v.pp_points, v.pp_points > 1 ? "s" : "");
+                    }
+                }
                 v.hash = fnv1a(v.hlsl_body.data(), v.hlsl_body.size());
                 v.tokens.clear();
                 for (uint32_t p = func + 4;;) {
@@ -822,6 +850,8 @@ struct VsKey {
     uint8_t diffsrc = 0, ambsrc = 0, specsrc = 0, emissrc = 0, vblend = 0, specenable = 0, fogmode = 0;
     uint8_t light[8] = {};
     uint8_t tci[8] = {}, tcgen[8] = {}, ttff[8] = {}, tcsize[8] = {}, colorop[8] = {};
+    uint8_t pp_light = 0;   // SH4 lit vertex shader: also output world position / normal (oT6 / oT7) for per-pixel lighting
+    uint8_t pad_[3] = {};   // no implicit padding (see PsKey)
     uint16_t present_mask = 0;
     uint8_t input_types[16] = {};
     bool operator==(const VsKey &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
@@ -831,7 +861,7 @@ struct PsKey {
     uint32_t ps_handle = 0;
     uint8_t colorop[8] = {}, ca[8][3] = {}, alphaop[8] = {}, aa[8][3] = {}, result[8] = {}, textype[8] = {}, ttff[8] = {};
     uint8_t alphatest = 0, alphafunc = 0, fogenable = 0, fogtable = 0, specenable = 0, mvec_out = 0, mvec_alpha_clip = 0;
-    uint8_t pad_ = 0;   // no implicit padding: the key is hashed / compared as raw bytes (a garbage padding byte made
+    uint8_t pp_light = 0;   // 1/2: SH4 character lighting per pixel (1 or 2 point lights) from vT6 / vT7; no implicit padding: the key is hashed / compared as raw bytes (a garbage padding byte made
                         // the shader cache miss ~once a frame - a fresh shader compile, ~5 ms, every frame)
     bool operator==(const PsKey &o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
 };
@@ -920,6 +950,11 @@ D3D12_GPU_DESCRIPTOR_HANDLE dx_get_sampler_for_stage(int s) {
     sk.mag = static_cast<uint8_t>(t[16] >= 2 ? 1 : 0);
     sk.min = static_cast<uint8_t>(t[17] >= 2 ? 1 : 0);
     sk.mip = static_cast<uint8_t>(t[18] == 0 ? 0 : (t[18] == 1 ? 1 : 2));
+    // HD replacements carry their own full mip chain (often 16x the original size): always sample it with
+    // trilinear mips, even where the game's texture had none, or a 4K texture shimmers when seen small.
+    if (is_game_tex && tex->hd_srv >= 0 && sk.min && sk.mag) sk.mip = 2;
+    // HD font: 4x glyphs drawn at 1.5-4.5x the game's size - always filtered, or point sampling makes them jagged
+    if (is_game_tex && tex->hd_srv >= 0 && tex->tex_hash == kHdFontTexHash) { sk.min = sk.mag = 1; sk.mip = 2; }
     sk.aniso = (g_sh3_config.dx12_aniso_16x && is_game_tex && sk.min && sk.mag) ? 16u : 1u;
     int8_t lod_q = 0;
     if (is_game_tex && g_dx.mvec_rt_bound && g_dx.bound_rt && g_dx.sc_w > 0u && dx_upscaler_is_scaling_active()) {
@@ -1017,6 +1052,113 @@ static const char *hlsl_input_type_for_vsdt(uint8_t t) {
     return "float4";
 }
 
+
+// ---- Shader disk cache ---------------------------------------------------------------------------------
+// D3D8 shaders are translated to HLSL and compiled with D3DCompile the first time a draw needs them
+// (5-50 ms each: the short freeze the first time an effect, enemy or room appears). Compiled blobs are kept
+// in remaster\shader_cache.bin, keyed by the full HLSL source + target (two 64-bit hashes), so later runs
+// load them instead of compiling. Changing the HLSL generator just makes new keys; a bad or oversized file
+// is started over.
+namespace {
+struct DiskKey {
+    uint64_t a, b;
+    bool operator==(const DiskKey &o) const { return a == o.a && b == o.b; }
+};
+struct DiskKeyHash { size_t operator()(const DiskKey &k) const { return static_cast<size_t>(k.a ^ (k.b * 0x9E3779B97F4A7C15ull)); } };
+std::unordered_map<DiskKey, std::vector<uint8_t>, DiskKeyHash> g_disk_shaders;
+bool g_disk_loaded = false;
+FILE *g_disk_out = nullptr;
+constexpr char kDiskPath[] = "remaster\\shader_cache.bin";
+constexpr char kDiskMagic[8] = {'S', 'H', '4', 'R', 'S', 'C', '0', '1'};
+constexpr long kDiskMaxBytes = 96L << 20;
+uint32_t g_disk_hits = 0, g_disk_misses = 0;
+
+DiskKey disk_key(const std::string &src, const char *target) {
+    uint64_t a = 0xCBF29CE484222325ull, b = 0x84222325CBF29CE4ull;
+    auto mix = [&](const char *p, size_t n) {
+        for (size_t i = 0; i < n; i++) {
+            const uint8_t c = static_cast<uint8_t>(p[i]);
+            a = (a ^ c) * 0x100000001B3ull;
+            b = (b ^ c) * 0x00000100000001B3ull + 0x9E3779B97F4A7C15ull;
+            b ^= b >> 29;
+        }
+    };
+    mix(target, strlen(target));
+    mix("\0", 1);
+    mix(src.data(), src.size());
+    return {a, b ^ (static_cast<uint64_t>(src.size()) << 32)};
+}
+
+void disk_load(void) {
+    g_disk_loaded = true;
+    if (const char *e = getenv("SH4_SHADER_CACHE"); e && e[0] == '0') return;   // dev: off
+    bool fresh = true;
+    if (FILE *f = fopen(kDiskPath, "rb")) {
+        fseek(f, 0, SEEK_END);
+        const long size = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        char magic[8] = {};
+        if (size > 8 && size < kDiskMaxBytes && fread(magic, 1, 8, f) == 8 && memcmp(magic, kDiskMagic, 8) == 0) {
+            fresh = false;
+            for (;;) {
+                uint64_t ka = 0, kb = 0;
+                uint32_t n = 0;
+                if (fread(&ka, 8, 1, f) != 1 || fread(&kb, 8, 1, f) != 1 || fread(&n, 4, 1, f) != 1) break;
+                if (n == 0 || n > (4u << 20)) break;   // torn / bad tail: keep what was read
+                std::vector<uint8_t> blob(n);
+                if (fread(blob.data(), 1, n, f) != n) break;
+                g_disk_shaders[{ka, kb}] = std::move(blob);
+            }
+        }
+        fclose(f);
+    }
+    if (fresh) {
+        g_disk_shaders.clear();
+        if (FILE *f = fopen(kDiskPath, "wb")) { fwrite(kDiskMagic, 1, 8, f); fclose(f); }
+    }
+    g_disk_out = fopen(kDiskPath, "ab");
+    rt_log("Shader disk cache: %zu shaders loaded from %s%s", g_disk_shaders.size(), kDiskPath, fresh ? " (new file)" : "");
+}
+}  // namespace
+
+// D3DCompile through the disk cache.
+static HRESULT compile_cached(const std::string &src, const char *name, const char *target, ComPtr<ID3DBlob> &blob,
+                              ComPtr<ID3DBlob> &err) {
+    if (!g_disk_loaded) disk_load();
+    const DiskKey key = disk_key(src, target);
+    auto it = g_disk_shaders.find(key);
+    if (it != g_disk_shaders.end() && SUCCEEDED(D3DCreateBlob(it->second.size(), &blob))) {
+        memcpy(blob->GetBufferPointer(), it->second.data(), it->second.size());
+        g_disk_hits++;
+        return S_OK;
+    }
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    HRESULT hr = D3DCompile(src.data(), src.size(), name, nullptr, nullptr, "main", target,
+                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob, &err);
+    g_disk_misses++;
+    if (SUCCEEDED(hr) && blob) {
+        const uint32_t n = static_cast<uint32_t>(blob->GetBufferSize());
+        std::vector<uint8_t> bytes(static_cast<const uint8_t *>(blob->GetBufferPointer()),
+                                   static_cast<const uint8_t *>(blob->GetBufferPointer()) + n);
+        if (g_disk_out && ftell(g_disk_out) < kDiskMaxBytes) {
+            fwrite(&key.a, 8, 1, g_disk_out);
+            fwrite(&key.b, 8, 1, g_disk_out);
+            fwrite(&n, 4, 1, g_disk_out);
+            fwrite(bytes.data(), 1, n, g_disk_out);
+            fflush(g_disk_out);
+        }
+        g_disk_shaders[key] = std::move(bytes);
+        static int logged = 0;
+        if (logged < 200) {
+            logged++;
+            const double ms = static_cast<double>(SDL_GetPerformanceCounter() - t0) * 1000.0 /
+                              static_cast<double>(SDL_GetPerformanceFrequency());
+            rt_log("SH4SHADER compiled %s in %.1f ms (disk cache: %u hits, %u compiled)", target, ms, g_disk_hits, g_disk_misses);
+        }
+    }
+    return hr;
+}
+
 uint32_t g_dx_shader_compiles = 0;   // shader compiles (log stat: a steady stream means a cache key problem)
 static ComPtr<ID3DBlob> compile_vs(const VsKey &k) {
     auto it = g_vs_cache.find(k);
@@ -1047,7 +1189,7 @@ static ComPtr<ID3DBlob> compile_vs(const VsKey &k) {
     src += "};\n";
 
     if (!k.ffp) {
-        src += vs_of(k.vs_handle)->hlsl_body;
+        src += (k.pp_light && !vs_of(k.vs_handle)->hlsl_body_pp.empty()) ? vs_of(k.vs_handle)->hlsl_body_pp : vs_of(k.vs_handle)->hlsl_body;
         if (k.mvec_out) {
             src += vs_of(k.vs_handle)->hlsl_prev_pos_body;
         }
@@ -1200,8 +1342,7 @@ static ComPtr<ID3DBlob> compile_vs(const VsKey &k) {
             "}\n");
 
     ComPtr<ID3DBlob> blob, err;
-    HRESULT hr = D3DCompile(src.data(), src.size(), "d3d8_vs.hlsl", nullptr, nullptr, "main", "vs_5_1",
-                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob, &err);
+    HRESULT hr = compile_cached(src, "d3d8_vs.hlsl", "vs_5_1", blob, err);
     if (FAILED(hr)) {
         rt_fatal("HLSL VS compile failed:\n%s\n--- SOURCE ---\n%s",
                  err ? static_cast<const char *>(err->GetBufferPointer()) : "(no log)", src.c_str());
@@ -1295,9 +1436,9 @@ SamplerState gSamp7 : register(s7);
         if (cube) {
             sp(src, "float4 sample_stage%d(float4 tc) { return gTexCube[%d].Sample(gSamp%d, tc.xyz); }\n", s, s, s);
         } else if (proj) {
-            sp(src, "float4 sample_stage%d(float4 tc) { float w = (abs(tc.w) > 1e-6) ? tc.w : 1.0; return gTex2D[%d].Sample(gSamp%d, tc.xy / w); }\n", s, s, s);
+            sp(src, "float4 sample_stage%d(float4 tc) { float w = (abs(tc.w) > 1e-6) ? tc.w : 1.0; return saturate(gTex2D[%d].Sample(gSamp%d, tc.xy / w) * uTexScale[%d]); }\n", s, s, s, s);
         } else {
-            sp(src, "float4 sample_stage%d(float4 tc) { return gTex2D[%d].Sample(gSamp%d, tc.xy); }\n", s, s, s);
+            sp(src, "float4 sample_stage%d(float4 tc) { return saturate(gTex2D[%d].Sample(gSamp%d, tc.xy) * uTexScale[%d]); }\n", s, s, s, s);
         }
     }
 
@@ -1320,11 +1461,30 @@ SamplerState gSamp7 : register(s7);
         sp(src, "  return cur;\n}\n");
     }
 
+
+    if (k.pp_light) {   // SH4 character lighting per pixel: the vertex shader's lighting, evaluated with interpolated P / N
+        src += "float4 sh4_pp_light(float3 P, float3 N) {\n"
+               "  float3 acc = c[0].rgb;\n"
+               "  float3 lv = P - c[22].xyz; float il = rsqrt(max(dot(lv, lv), 1e-6));\n"
+               "  float2 f = clamp(float2(dot(lv * il, N), il * c[24].x + c[24].y), c[0].xy, c[1].xy);\n"
+               "  acc += f.x * f.y * c[23].rgb;\n";
+        if (k.pp_light >= 2)
+            src += "  lv = P - c[25].xyz; il = rsqrt(max(dot(lv, lv), 1e-6));\n"
+                   "  f = clamp(float2(dot(lv * il, N), il * c[27].x + c[27].y), c[0].xy, c[1].xy);\n"
+                   "  acc += f.x * f.y * c[26].rgb;\n";
+        src += "  float3 d = max(float3(dot(N, c[14].xyz), dot(N, c[15].xyz), dot(N, c[16].xyz)), c[0].xyz);\n"
+               "  acc += d.x * c[18].rgb + d.y * c[19].rgb + d.z * c[20].rgb;\n"
+               "  return saturate(float4(acc, c[1].w) * c[8] + c[9]);\n"
+               "}\n";
+    }
+    const char *pp_call = k.pp_light
+        ? "  { float3 ppN = inp.vT7.xyz; float ppl = dot(ppN, ppN); if (ppl > 1e-8) inp.vD0 = sh4_pp_light(inp.vT6.xyz, ppN * rsqrt(ppl)); }\n"
+        : "";
     if (k.mvec_out) {
         sp(src, "struct PSOut { float4 color : SV_Target0; float2 mvec : SV_Target1; };\n"
-                "PSOut main(PSIn inp) {\n  float4 col = saturate(ps_main(inp));\n");
+                "PSOut main(PSIn inp) {\n%s  float4 col = saturate(ps_main(inp));\n", pp_call);
     } else {
-        sp(src, "float4 main(PSIn inp) : SV_Target {\n  float4 col = saturate(ps_main(inp));\n");
+        sp(src, "float4 main(PSIn inp) : SV_Target {\n%s  float4 col = saturate(ps_main(inp));\n", pp_call);
     }
     if (k.fogenable) {
         if (k.fogtable == 3) sp(src, "  float fz = inp.vFog.y; float ff = saturate((uFogParams.y - fz) / max(uFogParams.y - uFogParams.x, 1e-6));\n");
@@ -1360,8 +1520,7 @@ SamplerState gSamp7 : register(s7);
     }
 
     ComPtr<ID3DBlob> blob, err;
-    HRESULT hr = D3DCompile(src.data(), src.size(), "d3d8_ps.hlsl", nullptr, nullptr, "main", "ps_5_1",
-                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &blob, &err);
+    HRESULT hr = compile_cached(src, "d3d8_ps.hlsl", "ps_5_1", blob, err);
     if (FAILED(hr)) {
         rt_fatal("HLSL PS compile failed:\n%s\n--- SOURCE ---\n%s",
                  err ? static_cast<const char *>(err->GetBufferPointer()) : "(no log)", src.c_str());
@@ -1558,6 +1717,71 @@ static bool current_fade_is_opaque(void) {
     uint8_t ftype = GA8(ga::kFadeType, 0u);
     float fcurt = GAF(ga::kFadeLevel, 0u);
     return std::isfinite(fcurt) && fcurt >= 0.96f && ftype >= 2u && ftype <= 13u;
+}
+
+
+// ---- SH4 scene lights (for the ray tracer) ---------------------------------------------------------
+// Point lights from SH4's lit vertex shaders: c22 position (world), c23 colour, c24 falloff
+// (att = clamp(x / d + y, 0, 1): zero beyond d = -x / y). SH4 picks the nearest lights per object, so a
+// frame carries several; they are collected per frame and the ray tracer uses the one lighting the most
+// draws (kept while it is still in use, so shadows do not jump between lights).
+namespace {
+struct SceneLightAcc { Sh4SceneLight l; uint32_t uses; };
+SceneLightAcc g_sl_cur[8], g_sl_last[8];
+int g_sl_ncur = 0, g_sl_nlast = 0;
+uint32_t g_sl_serial = 0;
+Sh4SceneLight g_sl_pick;
+uint32_t g_sl_pick_serial = 0, g_sl_pick_frame = 0;
+
+void sl_add(const float *p, const float *col, const float *a) {
+    const float lum = col[0] * 0.2126f + col[1] * 0.7152f + col[2] * 0.0722f;
+    const float range = (a[1] < -1e-6f && a[0] > 0.0f) ? -a[0] / a[1] : 3000.0f;
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || lum < 0.004f || range < 10.0f) return;
+    for (int i = 0; i < g_sl_ncur; i++) {
+        Sh4SceneLight &l = g_sl_cur[i].l;
+        if (fabsf(l.pos[0] - p[0]) < 1.0f && fabsf(l.pos[1] - p[1]) < 1.0f && fabsf(l.pos[2] - p[2]) < 1.0f) { g_sl_cur[i].uses++; return; }
+    }
+    if (g_sl_ncur >= 8) return;
+    SceneLightAcc &n = g_sl_cur[g_sl_ncur++];
+    n.uses = 1;
+    n.l.valid = true;
+    for (int k = 0; k < 3; k++) { n.l.pos[k] = p[k]; n.l.col[k] = col[k]; }
+    n.l.range = std::min(range, 20000.0f);
+}
+}  // namespace
+
+void sh4_note_scene_lights(const float *c, int n) {
+    if (g_sl_serial != g_dx.frame_serial) {
+        memcpy(g_sl_last, g_sl_cur, sizeof(g_sl_cur));
+        g_sl_nlast = g_sl_ncur;
+        g_sl_ncur = 0;
+        g_sl_serial = g_dx.frame_serial;
+    }
+    for (int i = 0; i < n && i < 2; i++) sl_add(c + (22 + 3 * i) * 4, c + (23 + 3 * i) * 4, c + (24 + 3 * i) * 4);
+}
+
+const Sh4SceneLight *sh4_scene_lights(void) {
+    if (g_sl_pick_frame == g_dx.frame_serial) return g_sl_pick.valid ? &g_sl_pick : nullptr;
+    g_sl_pick_frame = g_dx.frame_serial;
+    const bool cur = (g_sl_serial == g_dx.frame_serial);
+    const SceneLightAcc *L = cur ? g_sl_cur : g_sl_last;
+    const int n = cur ? g_sl_ncur : g_sl_nlast;
+    if (n <= 0 || g_dx.frame_serial - g_sl_serial > 30u) {
+        if (g_dx.frame_serial - g_sl_pick_serial > 30u) g_sl_pick.valid = false;
+        return g_sl_pick.valid ? &g_sl_pick : nullptr;
+    }
+    int best = 0;
+    for (int i = 1; i < n; i++) if (L[i].uses > L[best].uses) best = i;
+    if (g_sl_pick.valid) {   // keep the current light while it is still lighting something this frame
+        for (int i = 0; i < n; i++) {
+            const Sh4SceneLight &l = L[i].l;
+            if (fabsf(l.pos[0] - g_sl_pick.pos[0]) < 1.0f && fabsf(l.pos[1] - g_sl_pick.pos[1]) < 1.0f && fabsf(l.pos[2] - g_sl_pick.pos[2]) < 1.0f &&
+                L[i].uses * 3u >= L[best].uses) { best = i; break; }
+        }
+    }
+    g_sl_pick = L[best].l;
+    g_sl_pick_serial = g_dx.frame_serial;
+    return &g_sl_pick;
 }
 
 bool dx_is_scene_3d_eligible(void) {
@@ -1782,6 +2006,20 @@ void dx_temporal_end_frame(void) {
     st.jitter_px_x = ts.jitter_px_x;
     st.jitter_px_y = ts.jitter_px_y;
     st.camera_cut = ts.camera_cut;
+    static const bool log_taa = std::getenv("SH4_LOG_TAA") != nullptr;   // dev: temporal (DLSS/TAA/FG) state per second
+    if (log_taa) {
+        static uint32_t n = 0, n_mv = 0, n_cut = 0; static uint64_t d_tot = 0, d_match = 0, d_fb = 0, t0 = 0;
+        n++; if (wrote_mv) n_mv++; if (ts.camera_cut) n_cut++;
+        d_tot += ts.frame_mv_draws; d_match += ts.frame_mv_matched; d_fb += ts.frame_mv_fallback;
+        const uint64_t now = SDL_GetTicks();
+        if (!t0) t0 = now;
+        if (now - t0 >= 1000u) {
+            rt_log("SH4TAA frames=%u wrote_mv=%u cuts=%u mv draws/frame=%.0f matched=%.0f fallback=%.0f jitter=%d",
+                   n, n_mv, n_cut, n ? double(d_tot) / n : 0.0, n ? double(d_match) / n : 0.0, n ? double(d_fb) / n : 0.0,
+                   dx_jitter_enabled() ? 1 : 0);
+            n = n_mv = n_cut = 0; d_tot = d_match = d_fb = 0; t0 = now;
+        }
+    }
 
     if (wrote_mv && ts.cur_cam_valid) {
         memcpy(ts.prev_view, ts.cur_view, 64);
@@ -1858,6 +2096,15 @@ ID3D12PipelineState *shader_bind_and_get_pso(
     vk.ffp = (!v || !v->has_func) ? 1 : 0;
     vk.mvec_out = write_mvec ? 1 : 0;
     vk.vs_handle = vk.ffp ? 0u : vs_handle;
+    if (!vk.ffp && v && v->pp_points > 0 && !rhw) {
+        // SH4's room lights, as handed to its lit vertex shaders: point light(s) c22-24 (c25-27). The ray tracer
+        // uses them (shadows, bounce light); they are the same lights the game lights characters with.
+        sh4_note_scene_lights(&g_dev->vsc[0][0], v->pp_points);
+    }
+    if (!vk.ffp && v && !v->hlsl_body_pp.empty() && !rhw && g_sh3_config.dx12_pp_lighting && !getenv("SH4_NO_PPL")) {
+        vk.pp_light = 1;
+        pk.pp_light = static_cast<uint8_t>(v->pp_points);
+    }
     pk.ps_handle = p ? g_dev->ps : 0u;
     pk.mvec_out = write_mvec ? 1 : 0;
     pk.mvec_alpha_clip = (write_mvec && blend_flag != 0u && zwrite_flag == 0u && !alphatest_on) ? 1u : 0u;
@@ -1874,6 +2121,31 @@ ID3D12PipelineState *shader_bind_and_get_pso(
         }
     }
 
+    {   // dev (SH4_DRAW_CENSUS=1): what kind of draws make up a frame, and dump every vertex shader's HLSL once
+        static const bool census = getenv("SH4_DRAW_CENSUS") != nullptr;
+        if (census && !rhw) {
+            static uint32_t last_f = 0, n_ffp_lit = 0, n_ffp_unlit = 0, n_vs = 0;
+            static std::unordered_map<uint32_t, uint32_t> per_vs;
+            static std::unordered_set<uint32_t> dumped;
+            if (vk.ffp) { if (rs[137]) n_ffp_lit++; else n_ffp_unlit++; }
+            else {
+                n_vs++; per_vs[vs_handle]++;
+                if (dumped.insert(vs_handle).second && v) {
+                    char path[256];
+                    snprintf(path, sizeof(path), "remaster\\vs_dump\\vs_%08X.hlsl", vs_handle);
+                    CreateDirectoryA("remaster\\vs_dump", nullptr);
+                    if (FILE *f = fopen(path, "w")) { fputs(v->hlsl_body.c_str(), f); fclose(f); }
+                }
+            }
+            if (rt_frame - last_f >= 120) {
+                std::string top;
+                for (auto &kv : per_vs) { char b[40]; snprintf(b, sizeof(b), " %X:%u", kv.first, kv.second); top += b; }
+                rt_log("SH4CENSUS w=%u r=%u draws(2s) ffp_lit=%u ffp_unlit=%u vs=%u |%s", MEM32(0x00FD5A90u), MEM32(0x00FD5A94u),
+                       n_ffp_lit, n_ffp_unlit, n_vs, top.c_str());
+                n_ffp_lit = n_ffp_unlit = n_vs = 0; per_vs.clear(); last_f = rt_frame;
+            }
+        }
+    }
     if (vk.ffp) {
         vk.rhw = static_cast<uint8_t>(rhw);
         vk.is_point = static_cast<uint8_t>((rhw && topo_type == D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT) ? 1 : 0);
@@ -2058,7 +2330,14 @@ ID3D12PipelineState *shader_bind_and_get_pso(
         }
 
         ComPtr<ID3D12PipelineState> new_pso;
+        const uint64_t pso_t0 = SDL_GetPerformanceCounter();
         HRESULT hr = g_dx.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&new_pso));
+        {
+            const double ms = static_cast<double>(SDL_GetPerformanceCounter() - pso_t0) * 1000.0 /
+                              static_cast<double>(SDL_GetPerformanceFrequency());
+            static int slow_logged = 0;
+            if (ms > 2.0 && slow_logged < 100) { slow_logged++; rt_log("SH4PSO created in %.1f ms (%zu PSOs)", ms, g_pso_cache.size() + 1); }
+        }
         if (FAILED(hr)) {
             rt_log("PSO fail details: removed=0x%08X topo=%u cull=%u fill=%u zen=%u zw=%u zf=%u sten=%u blend=%u sb=%u db=%u bop=%u mask=%u vs=0x%X ps=0x%X rhw=%d",
                    static_cast<unsigned>(g_dx.device->GetDeviceRemovedReason()),
@@ -2168,6 +2447,11 @@ ID3D12PipelineState *shader_bind_and_get_pso(
     cb->uMvParams[1] = apply_jitter ? 1.0f : 0.0f;
     cb->uMvParams[2] = 0.0f;
     cb->uMvParams[3] = 0.0f;
+    for (int ts = 0; ts < 8; ts++) {
+        const DxRes *tr = g_dev->tex[ts] ? res_of(g_dev->tex[ts]) : nullptr;
+        const bool hd = tr && tr->hd_srv >= 0;
+        for (int k = 0; k < 4; k++) cb->uTexScale[ts][k] = hd ? tr->hd_scale[k] : 1.0f;
+    }
 
     if (write_mvec) {
         g_dx.mvec_written_serial = g_dx.frame_serial;

@@ -179,6 +179,14 @@ static LONG CALLBACK veh_handler(EXCEPTION_POINTERS *ep) {
         code != EXCEPTION_PRIV_INSTRUCTION) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    // A fault while the process is already exiting (ExitProcess from an outside thread, e.g. a kill, tearing
+    // down DLLs / memory under the running game threads) is not a game crash: finish the exit quietly.
+    using PFN_RtlDllShutdownInProgress = BOOLEAN(NTAPI *)(void);
+    static const auto p_shutdown = reinterpret_cast<PFN_RtlDllShutdownInProgress>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress"));
+    if (p_shutdown && p_shutdown()) {
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
     if (g_in_crash.exchange(true)) {
         return EXCEPTION_CONTINUE_SEARCH;
     }

@@ -43,6 +43,13 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   `0x00413090`, stop `0x004130A0`, ended `0x00413110`, volume `0x00413130`, position `0x00413150` (ST0),
   ready texture `0x00413170` (-1 paces the loop like the original renderer), texture bits `0x004131C0`, release
   `0x00413B10`. Video: pl_mpeg; audio: minimp3 (pl_mpeg only decodes Layer II) through an SDL3 stream.
+  **Replacement movies:** `<game>\remaster\movie\m_NN.pac` is played instead of `movie\m_NN.pac` when present
+  (same MPEG-1 PS format; Layer I or II audio). The originals are never touched. The current pack is 640x480
+  anamorphic 16:9 (no letterbox bars), 30 fps, MP2 audio. Dev: `SH4_LOG_FMV=1` logs FMVSTAT pacing per second,
+  `SH4_TEST_MOVIE=<id>:<s>` plays a movie N seconds into gameplay.
+  **FMV pacing pitfall:** the HD-texture id hash used to read each movie frame back from the write-combined upload
+  ring (~60 ms per frame, movies ran at ~6 FPS). Uploads convert into system memory first, and textures re-filled
+  every frame skip the hash.
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
 - **60 FPS motion smoothing (Display -> Frame Rate "60 FPS (Smoothed)", ini `game_fps=60`).** The game logic
   stays at its original 30 Hz (no speed / timing / boss bugs like the old 60 FPS patches). `d3d12_interp.cpp`
@@ -79,7 +86,29 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   finished and the world stayed black behind the text. The wrappers apply the exact `128 / rate` through a
   fractional accumulator. Verified at 144 and 240: opening text over the room, Room 302 gameplay visible;
   movement/turning/story timing match 30. With VSync the rate is capped to the monitor refresh.
-  Not yet verified: enemies, combat (weapon charge), bosses, hauntings.
+  **Objects on 30 Hz ticks:** the object dispatcher `0x00553850` runs handlers that step per frame with
+  per-frame constants (street pedestrians `0x0054CD90`, enemies `0x00492C00` / `0x0049BAE0`: ~2x fast at 60
+  when run every frame) only on 30 Hz ticks. Between ticks the drawn node is moved ahead along its last
+  motion: models via `+0x408`; characters via their root transform node `[obj+0x30]` (draw object inside the
+  object, no parent; bone 0 hangs off it). An enemy's root node is written later in the tick frame, not
+  inside its handler, so its motion is sampled on the next frame. The true position is restored before the
+  next tick (game logic never sees the drawn one). Dev: `SH4_NO_CHAR_SMOOTH`, `SH4_LOG_T30`.
+  **All enemies (and bosses) as in the 30 FPS game:** every enemy type spawns through one table,
+  `0x00615348 + type * 16` = {update, init, draw, free} (`0x00470050`, spawn `0x0045C280`). The enemy code is
+  mixed: most of it steps by the enemy frame step `0x00614FF0` (= 1 / rate, set by `0x0045E830`), some of it
+  per frame. So every update handler in the table runs on 30 Hz ticks, and during a tick (and at spawn) the
+  rate `0x005D5248` and the enemy step `0x00614FEC/FF0/FF4` read their 30 FPS values. Ticking alone halved the
+  dt-driven ones (subway ghost flight 90 -> 45 per 1/30 s). Verified per type, one room each (16 types found by
+  a room sweep of worlds 2-8), 30 vs 60, 3 runs each: animation x1.6 -> x0.93, steps x4.6 -> x0.87, bursts
+  x1.9 -> x1.07; the rest within run-to-run noise. Bosses (world 9) are in the same table but were not
+  reachable from a hidden test. Dev: `SH4_TICK30_ENEMIES=0` (off); scratch `roomsweep.sh`, `typesweep.sh`.
+  **Character animation clocks:** the motion tree (`0x0055B530`) steps its anims with `0x004184D0`
+  (time += speed), `0x00418480` (time += delta, synchronized walk/run blends) and fades with `0x00419620`,
+  once per frame with no rate check: Henry's walk/run cycle played 2x at 60 (sliding feet). Wrappers scale
+  the steps by 30 / rate (full step inside 30 Hz tick handlers). Props via sgAnime `0x004192A0` (subway
+  escalators) likewise. Verified: walk 1.15 Hz / run 1.56 Hz and attack 1.8 s at 30 and 60, enemy speed
+  equal at 30 and 60. Cutscenes (`0x00560860`, step 30 / rate) were already correct.
+  Not yet verified: bosses.
 - **DLSS / DLAA size check.** NGX only accepts DLAA when render size == output size (DLSS: render <= output);
   otherwise it reports success but writes nothing (black screen). The upscaler now skips DLSS/DLAA in those
   cases (e.g. a windowed 1280x720 test window with a 2560x1440 game). Dev: `SH4_SL_VERBOSE=1` puts NGX's own
@@ -116,6 +145,26 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   The map is drawn once into a render target and re-presented, so there are no draws while it is open.
   Dev: `SH4_TEX_LOG=1` logs uploads; `SH4_DRAWTEX_AT=0` logs the textures of every draw for 90 frames after
   the Map key (M) is pressed.
+- **HD font (`d3d12_hdfont.cpp`, `scripts/font/`).** SH4 draws all its own text (intro text, subtitles, messages,
+  memos, item names) from one 512x512 glyph sheet filled at run time: each letter is decoded from
+  `data\fontdata_kr.bin` (European fonts 0/1, 32/26 px; Arabic translation replaces the file) by `0x00556BC0` into
+  a 26x34 slot of a 4-bit image at `0x01237208` (19x15 slots, slot cache `0x0125BBC8`, lookup `0x00556F40`), then
+  converted through the font palette and uploaded as A8R8G8B8. The sheet changes with every new letter, so it is
+  recognised on upload (every pixel's alpha = palette alpha of its 4-bit value) and each slot is hashed (FNV-1a
+  over the 26x34 nibbles); changed slots are redrawn into a 2048x2048 sheet from `remaster\font\hd_font.bin`
+  (every glyph of both font files, 4x with Real-ESRGAN `realesr-general-x4v3` via the upscale MCP). Unknown slots
+  fall back to bilinear; never-written slots are value 15 (font init fills 0xFF). The HD sheet is always sampled
+  linear + mips. Setting `hd_font=0` or env `SH4_HD_FONT_OFF=1` uses the game's own sheet.
+  Rebuild the data: `python scripts/font/font_sheets.py <work>` (decodes, de-duplicates, writes 1024px sheets +
+  glyphs.json), upscale `<work>\sheets` to `<work>\up_general`, then `build_hd_font.py <work> general
+  "<game>\remaster\font\hd_font.bin"`. The file is derived from Konami's font: it stays in the game folder, not
+  the repo. Decoder pitfall: the code->offset table ends where the first glyph's data starts (0x1D9C codes in
+  the original file, 0x1BD8 in the Arabic one); reading past it decodes glyph data as offsets (noise glyphs).
+  Verified: New Game intro text pixel-identical in layout and smoother, Arabic intro joined and clean.
+- **Texture text (`remaster\textures\<id>.png`).** OCR (PaddleOCR MCP) over the 201 dumped textures the HD pack
+  does not cover found 5 with real writing: subway signage sheet `10d905733c0be807`, CAUTION tape
+  `2c025ed44c76ef6a`, newspaper stand `44a632b81d8ddf61`, the "Don't go Out!!" note `6b5068d30e6178ce`, a small
+  card `c390c01d42e00c04`; upscaled 4x (alpha clamped to the original range) and installed.
 - **HD boot warning.** Boot splash `0x00518E30` (wrapped): slide `0x0108FA90` (0 Konami, 1 KCET, 2 warning), sub-states
   1 fade-in / 2 hold / 3 fade-out, fade `0x0108F990` (0..128). Slide 2 is drawn as `assets/warning_bg.png` + the
   warning text (SH3:DE disclaimer style) under SH4's own fade; skipping still works natively.
@@ -243,6 +292,21 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   - Dev: `SH4_LOG_AIM=1` (per-candidate ray test + search callers), `SH4_KEYFILE=<path>` (append "L+2",
     "mouse 0.5 400 0", "equip 10" (weapon id only, model stays), "warp 2 5", "chars" while the game runs;
     used with SH3_KEYS).
+- **Modern lighting** (Graphics -> MODERN LIGHTING):
+  - Per-pixel lighting: SH4's lit vertex shaders (skinned world pos in r0, normal in r1, point lights c22-24 /
+    c25-27, directional c14-16 / c18-20, material c8 / c9) also output P / N to oT6 / oT7 and the pixel shader
+    re-evaluates the same lighting per pixel. Detection must ignore the generic `oT6 = oT7 = float4(0,0,0,1)`
+    init line (checking for any "oT6" silently disabled it). Log: `SH4PPL lit vertex shader #n`. Dev A/B `SH4_NO_PPL`.
+  - Bloom (`d3d12_bloom.cpp`, ini `dx12_bloom` 0 / 0.5 / 1 / 2): runs at the first 2D draw after the 3D world
+    (same point as the in-place AA, so under SH4's grain / effects / HUD). SH4 is dark LDR, so the bright pass is
+    relative: luma above k x the 1/32-scale local average (plus a floor), 6-level 13-tap down / tent up chain,
+    soft-shouldered additive composite. Dev: `SH4_NO_BLOOM`, `SH4_BLOOM_GAIN`, `SH4_BLOOM_DEBUG` (shows the buffer).
+  - RT room-light shadows: SH4's point light c22 (world space, c24 = falloff, range = -x/y) is collected per frame
+    from the lit draws; the light used by the most draws (sticky while still used) goes to RT light slot 3 for soft
+    shadows (RT Light Shadows / Path Tracing) and path-traced bounce. Dev `SH4_LOG_RT`.
+  - Film Grain toggle (ini `dx12_film_grain`): SH4's grain = the first 2D draw into the backbuffer after the 3D
+    world (FVF 0x144, triangle list, 128x128 texture, alpha blend). Off removes what frame generation smears.
+    Dev `SH4_LOG_POST2D` lists the post-3D backbuffer draws.
 
 ## Engine ↔ game addresses
 All 85 SH3 memory references in the engine (renderer, upscaler, RT, input, Win32 layer) now go through

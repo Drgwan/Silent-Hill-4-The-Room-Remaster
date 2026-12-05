@@ -146,8 +146,11 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
     bool scene_3d_ok = dx_is_scene_3d_eligible();
     // SH4: the first pre-transformed (2D) draw into the backbuffer after the 3D world - the film grain,
     // then screen effects and HUD - gets the anti-aliased scene underneath (see dx_sh4_inplace_aa).
-    if (g_dev && g_dev->vs < 0xF0000000u && (g_dev->vs & 0xEu) == 4u && g_dev->rt == g_dev->backbuffer)
+    if (g_dev && g_dev->vs < 0xF0000000u && (g_dev->vs & 0xEu) == 4u && g_dev->rt == g_dev->backbuffer) {
         dx_sh4_inplace_aa(res_of(g_dev->backbuffer));
+        bool dx_bloom_apply(DxRes *bb);
+        dx_bloom_apply(res_of(g_dev->backbuffer));   // modern lighting: glow on the finished 3D world
+    }
     for (int s = 0; s < static_cast<int>(MAX_STAGES); s++) {
         uint32_t to = g_dev->tex[s];
         if (to && (to == scene_a || to == scene_b)) {
@@ -178,6 +181,34 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
     for (int s = 0; s < static_cast<int>(MAX_STAGES); s++) {
         if (bound_tex[s] && (bound_tex[s] == rt || bound_tex[s] == rt->parent)) {
             bound_tex[s] = nullptr;
+        }
+    }
+
+    {   // dev (SH4_LOG_POST2D): the draws into the backbuffer after the 3D world, one frame every ~5 s
+        static const bool log2d = getenv("SH4_LOG_POST2D") != nullptr;
+        static uint32_t log_frame = 0;
+        if (log2d && g_dev && rt == res_of(g_dev->backbuffer) && dx_sh4_inplace_aa_done()) {
+            if (log_frame == 0 || (g_dx.frame_serial - log_frame) > 300u) log_frame = g_dx.frame_serial;
+            if (log_frame == g_dx.frame_serial) {
+                const uint32_t *rs = g_dev->rs;
+                DxRes *t0 = bound_tex[0], *t1 = bound_tex[1];
+                rt_log("POST2D f=%u vs=%X prim=%u blend=%u sb=%u db=%u op=%u zen=%u t0=%ux%u fmt=%d t1=%ux%u tex0=%08X tex1=%08X cop0=%u cop1=%u tf=%08X",
+                       g_dx.frame_serial, g_dev->vs, prim_type, rs[27], rs[19], rs[20], rs[171], rs[7], t0 ? t0->w : 0u, t0 ? t0->h : 0u,
+                       t0 ? static_cast<int>(t0->dxgi_fmt) : -1, t1 ? t1->w : 0u, t1 ? t1->h : 0u, g_dev->tex[0], g_dev->tex[1],
+                       g_dev->tss[0][1], g_dev->tss[1][1], rs[60]);
+            }
+        }
+    }
+
+    // Film grain (Graphics -> Film Grain): SH4's grain is the first pre-transformed draw into the backbuffer
+    // after the 3D world - one alpha-blended triangle list with a 128x128 noise texture. Off skips it (no
+    // grain for frame generation to smear between frames).
+    if (!g_sh3_config.dx12_film_grain && g_dev && rt == res_of(g_dev->backbuffer) && dx_sh4_inplace_aa_done() &&
+        g_dev->vs == 0x144u && prim_type == 4u && g_dev->rs[27] && bound_tex[0] && bound_tex[0]->w == 128u && bound_tex[0]->h == 128u) {
+        static uint32_t grain_serial = 0;
+        if (grain_serial != g_dx.frame_serial) {
+            grain_serial = g_dx.frame_serial;
+            return false;
         }
     }
 

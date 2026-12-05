@@ -103,13 +103,14 @@ The script downloads the team's official archive and copies only its `data` file
 | Recompilation pipeline for SH4 (x86 → C) | ✅ 9,848 / 9,848 functions lifted, 0 failures |
 | Generated C compiles to a native x64 library (MSVC) | ✅ 0 errors |
 | Boot to title screen on the DirectX 12 renderer | ✅ Logos, intro movie and main menu run natively (x64 / DX12) |
-| Main menu → New Game → gameplay | 🔧 In progress |
-| Frame-rate decoupling (unlocked FPS without the old 60 FPS patch bugs) | ⏳ Planned |
-| Controller support + button prompts | ⏳ Planned |
-| 4K / widescreen, AA / DLAA, DLSS / FSR / Frame Gen | ⏳ Planned |
-| Over-the-shoulder camera | ⏳ Planned |
-| Modern UI / Classic toggle, installer | ⏳ Planned |
-| SH4 port bug fixes | ⏳ Planned |
+| Main menu → New Game → gameplay | ✅ Every world playable (Room 302, subway, forest, water prison, building, home, hospital, past, last) |
+| Frame-rate decoupling (unlocked FPS without the old 60 FPS patch bugs) | ✅ 30 / 60 FPS: game logic stays on its 30 Hz tick; Henry, enemies, props, escalators and cutscenes keep their original speed (bosses not yet verified) |
+| Controller support + button prompts | ✅ |
+| 4K / widescreen, AA / DLAA, DLSS / FSR / Frame Gen | ✅ |
+| Over-the-shoulder camera | ✅ Free aim, mouse and keyboard |
+| Modern UI, HD title screen, smooth FMVs | ✅ Replacement movies are read from `remaster\movie\` (originals untouched) |
+| Installer | ⏳ Planned |
+| SH4 port bug fixes | 🔧 In progress (restored hauntings and map aspect ratio fix, credit Steam006) |
 
 Detailed technical roadmap: [PORTING.md](PORTING.md).
 

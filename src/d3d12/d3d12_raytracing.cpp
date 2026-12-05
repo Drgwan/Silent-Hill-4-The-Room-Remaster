@@ -1215,6 +1215,19 @@ void dx_rt_execute_on_scene(DxRes *scene_rt) {
         cb.extraLightCol[i][3] = 1.0f;
     }
 
+    // SH4's room light (from its lit vertex shaders) in the last slot: the shader's room-light shadows read slot 3
+    if (const Sh4SceneLight *sl = sh4_scene_lights()) {
+        for (int k = 0; k < 3; k++) { cb.extraLightPos[3][k] = sl->pos[k]; cb.extraLightCol[3][k] = sl->col[k]; }
+        cb.extraLightPos[3][3] = sl->range;
+        cb.extraLightCol[3][3] = 1.0f;
+        static float last_pos[3] = {};
+        if (getenv("SH4_LOG_RT") && (fabsf(last_pos[0] - sl->pos[0]) + fabsf(last_pos[1] - sl->pos[1]) + fabsf(last_pos[2] - sl->pos[2])) > 1.0f) {
+            memcpy(last_pos, sl->pos, sizeof(last_pos));
+            rt_log("RT SH4 light f=%u w=%u r=%u pos=(%.0f %.0f %.0f) col=(%.2f %.2f %.2f) range=%.0f", g_dx.frame_serial, MEM32(0x00FD5A90u),
+                   MEM32(0x00FD5A94u), sl->pos[0], sl->pos[1], sl->pos[2], sl->col[0], sl->col[1], sl->col[2], sl->range);
+        }
+    }
+
     uint32_t fbits = 0u;
     if (g_sh3_config.dx12_rt_shadows) fbits |= 1u;
     if (g_sh3_config.dx12_rt_ao) fbits |= 2u;

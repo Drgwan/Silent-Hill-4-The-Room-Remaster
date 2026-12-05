@@ -15,6 +15,10 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <D3D12MemAlloc.h>
+#include <SDL3/SDL_timer.h>
+
+#include <algorithm>
+#include <array>
 
 #include <cstdio>
 #include <cstring>
@@ -41,9 +45,18 @@ struct HdTex {
     D3D12MA::Allocation *alloc = nullptr;
     int srv = -1;
     bool failed = false;
+    std::array<float, 4> scale{1.0f, 1.0f, 1.0f, 1.0f};
+    int users = 0;   // game textures drawing it; freed (VRAM) when the last one is released
 };
 
-std::unordered_set<uint64_t> g_available;   // ids with a replacement PNG on disk
+
+std::unordered_set<uint64_t> g_available;   // ids with a replacement PNG / DDS on disk
+struct DdsFile { std::string path; };
+std::unordered_map<uint64_t, DdsFile> g_dds;   // ids with a .dds replacement
+// remaster\textures\hd_textures.txt: "<id> <r> <g> <b> <a>" multipliers per replacement. Textures converted from
+// the PS2 version need a = 2 (PS2 alpha runs 0..128) and, where the PC art was graded differently, an RGB gain.
+std::unordered_map<uint64_t, std::array<float, 4>> g_scale;
+uint32_t g_max_dim = 4096;                     // DDS: largest mip used (setting: HD texture size)
 std::unordered_map<uint64_t, HdTex> g_loaded;
 std::unordered_set<uint64_t> g_dumped;
 bool g_scanned = false;
@@ -187,6 +200,7 @@ void scan_once(void) {
         CreateDirectoryA(g_dir_dump.c_str(), nullptr);
     }
 
+    if (getenv("SH4_HD_TEX_OFF")) { rt_log("HD textures: off (SH4_HD_TEX_OFF)"); return; }   // dev: A/B
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA((g_dir_textures + "*.png").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
@@ -196,6 +210,29 @@ void scan_once(void) {
         } while (FindNextFileA(h, &fd));
         FindClose(h);
     }
+    // <id>.dds: block-compressed (BC1-BC7) or 32-bit, with mips, uploaded as is (no decode).
+    h = FindFirstFileA((g_dir_textures + "*.dds").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            uint64_t id = 0;
+            if (strlen(fd.cFileName) >= 20 && sscanf(fd.cFileName, "%16llx", reinterpret_cast<unsigned long long *>(&id)) == 1) {
+                g_available.insert(id);
+                g_dds[id] = {g_dir_textures + fd.cFileName};
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    if (FILE *mf = fopen((g_dir_textures + "hd_textures.txt").c_str(), "r")) {
+        char line[256];
+        while (fgets(line, sizeof(line), mf)) {
+            unsigned long long id = 0;
+            std::array<float, 4> v{1.0f, 1.0f, 1.0f, 1.0f};
+            if (sscanf(line, "%16llx %f %f %f %f", &id, &v[0], &v[1], &v[2], &v[3]) == 5) g_scale[id] = v;
+        }
+        fclose(mf);
+    }
+    if (const char *m = getenv("SH4_HD_TEX_MAX")) g_max_dim = static_cast<uint32_t>(atoi(m));
+    else if (g_sh3_config.hd_texture_max > 0) g_max_dim = static_cast<uint32_t>(g_sh3_config.hd_texture_max);
     // TexMod packages (*.tpf) and loose TexMod-named files (0x1234ABCD.png / .jpg / .bmp / .dds).
     h = FindFirstFileA((g_dir_textures + "*.tpf").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
@@ -301,7 +338,7 @@ bool write_png(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_
 }
 
 void dump(uint64_t id, DXGI_FORMAT f, const uint8_t *data, uint32_t row_pitch, uint32_t w, uint32_t h) {
-    if (w < 64 || h < 64 || g_dumped.count(id) || g_dumped.size() > 6000) return;
+    if (w < 16 || h < 16 || g_dumped.count(id) || g_dumped.size() > 40000) return;   // 16+: small decals/signs too
     g_dumped.insert(id);
     std::vector<uint8_t> rgba;
     if (f == DXGI_FORMAT_BC1_UNORM || f == DXGI_FORMAT_BC2_UNORM || f == DXGI_FORMAT_BC3_UNORM) {
@@ -363,10 +400,155 @@ bool load_png_rgba(const std::string &path, std::vector<uint8_t> &px, UINT &w, U
     return ok;
 }
 
+// ---- DDS replacements ----------------------------------------------------------------------------
+uint32_t dds_block_bytes(DXGI_FORMAT f) {
+    switch (f) {
+    case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC1_UNORM_SRGB: case DXGI_FORMAT_BC4_UNORM: case DXGI_FORMAT_BC4_SNORM: return 8;
+    case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC2_UNORM_SRGB: case DXGI_FORMAT_BC3_UNORM: case DXGI_FORMAT_BC3_UNORM_SRGB:
+    case DXGI_FORMAT_BC5_UNORM: case DXGI_FORMAT_BC5_SNORM: case DXGI_FORMAT_BC6H_UF16: case DXGI_FORMAT_BC6H_SF16:
+    case DXGI_FORMAT_BC7_UNORM: case DXGI_FORMAT_BC7_UNORM_SRGB: return 16;
+    default: return 0;
+    }
+}
+
+// Reads a DDS (DX10 header or legacy DXT1/3/5 / 32-bit), skips mips above g_max_dim and uploads the rest.
+bool load_dds(const std::string &path, HdTex &t, UINT &out_w, UINT &out_h) {
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::vector<uint8_t> file;
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size > 148 && size < (512L << 20)) {
+        file.resize(static_cast<size_t>(size));
+        if (fread(file.data(), 1, file.size(), f) != file.size()) file.clear();
+    }
+    fclose(f);
+    if (file.size() < 148 || memcmp(file.data(), "DDS ", 4) != 0) return false;
+    auto u32 = [&](size_t o) { uint32_t v; memcpy(&v, file.data() + o, 4); return v; };
+    uint32_t h = u32(12), w = u32(16), mips = std::max(1u, u32(28));
+    const uint32_t pf_flags = u32(80), fourcc = u32(84), bits = u32(88), rmask = u32(92);
+    size_t off = 128;
+    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+    if (fourcc == 0x30315844u) { fmt = static_cast<DXGI_FORMAT>(u32(128)); off = 148; }   // 'DX10'
+    else if (fourcc == 0x31545844u) fmt = DXGI_FORMAT_BC1_UNORM;                          // 'DXT1'
+    else if (fourcc == 0x33545844u) fmt = DXGI_FORMAT_BC2_UNORM;
+    else if (fourcc == 0x35545844u) fmt = DXGI_FORMAT_BC3_UNORM;
+    else if ((pf_flags & 0x40u) && bits == 32) fmt = rmask == 0xFFu ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
+    const uint32_t bb = dds_block_bytes(fmt);
+    if (!bb && fmt != DXGI_FORMAT_R8G8B8A8_UNORM && fmt != DXGI_FORMAT_B8G8R8A8_UNORM) return false;
+    if (w == 0 || h == 0 || w > 16384 || h > 16384) return false;
+    auto level_bytes = [&](uint32_t lw, uint32_t lh, uint32_t *rows, uint32_t *row_bytes) {
+        if (bb) { *rows = std::max(1u, (lh + 3) / 4); *row_bytes = std::max(1u, (lw + 3) / 4) * bb; }
+        else { *rows = lh; *row_bytes = lw * 4; }
+        return static_cast<size_t>(*rows) * *row_bytes;
+    };
+    // skip mips larger than the size setting
+    while (mips > 1 && std::max(w, h) > g_max_dim) {
+        uint32_t r, rb;
+        off += level_bytes(w, h, &r, &rb);
+        w = std::max(1u, w / 2); h = std::max(1u, h / 2); mips--;
+    }
+    if (bb) {   // BC textures need a 4-aligned top level; drop mips below 4x4 that D3D12 would reject
+        if ((w & 3) || (h & 3)) return false;
+        uint32_t keep = 1, lw = w, lh = h;
+        while (keep < mips && (lw / 2) >= 4 && (lh / 2) >= 4) { lw /= 2; lh /= 2; keep++; }
+        mips = keep;
+    }
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = w; rd.Height = h; rd.DepthOrArraySize = 1; rd.MipLevels = static_cast<UINT16>(mips);
+    rd.Format = fmt;
+    rd.SampleDesc.Count = 1;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fps(mips);
+    std::vector<UINT> nrows(mips);
+    std::vector<UINT64> rowsz(mips);
+    UINT64 total = 0;
+    g_dx.device->GetCopyableFootprints(&rd, 0, mips, 0, fps.data(), nrows.data(), rowsz.data(), &total);
+    {   // the file must hold every level we upload
+        size_t need = off;
+        uint32_t lw = w, lh = h;
+        for (uint32_t m = 0; m < mips; m++) { uint32_t r, rb; need += level_bytes(lw, lh, &r, &rb); lw = std::max(1u, lw / 2); lh = std::max(1u, lh / 2); }
+        if (need > file.size()) return false;
+    }
+    D3D12MA::ALLOCATION_DESC ad{};
+    ad.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+    if (FAILED(g_dx.allocator->CreateResource(&ad, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, &t.alloc, IID_PPV_ARGS(&t.res)))) return false;
+    D3D12_RESOURCE_DESC ud{};
+    ud.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    ud.Width = total; ud.Height = 1; ud.DepthOrArraySize = 1; ud.MipLevels = 1;
+    ud.SampleDesc.Count = 1; ud.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12MA::ALLOCATION_DESC uad{};
+    uad.HeapType = D3D12_HEAP_TYPE_UPLOAD;
+    ID3D12Resource *up = nullptr;
+    D3D12MA::Allocation *upa = nullptr;
+    if (FAILED(g_dx.allocator->CreateResource(&uad, &ud, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, &upa, IID_PPV_ARGS(&up)))) {
+        t.res->Release(); t.alloc->Release(); t.res = nullptr; t.alloc = nullptr;
+        return false;
+    }
+    uint8_t *m = nullptr;
+    if (SUCCEEDED(up->Map(0, nullptr, reinterpret_cast<void **>(&m)))) {
+        size_t src = off;
+        uint32_t lw = w, lh = h;
+        for (uint32_t lv = 0; lv < mips; lv++) {
+            uint32_t r, rb;
+            level_bytes(lw, lh, &r, &rb);
+            for (uint32_t y = 0; y < r; y++)
+                memcpy(m + fps[lv].Offset + static_cast<size_t>(y) * fps[lv].Footprint.RowPitch, file.data() + src + static_cast<size_t>(y) * rb, rb);
+            src += static_cast<size_t>(r) * rb;
+            lw = std::max(1u, lw / 2); lh = std::max(1u, lh / 2);
+        }
+        up->Unmap(0, nullptr);
+    }
+    for (uint32_t lv = 0; lv < mips; lv++) {
+        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+        dst.pResource = t.res; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = lv;
+        src.pResource = up; src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; src.PlacedFootprint = fps[lv];
+        g_dx.cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
+    D3D12_RESOURCE_STATES st = D3D12_RESOURCE_STATE_COPY_DEST;
+    dx_transition(t.res, &st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    dx_defer_release({up, upa, -1, -1, -1});
+    t.srv = dx_alloc_srv_cpu_slot();
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = fmt;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2D.MipLevels = mips;
+    g_dx.device->CreateShaderResourceView(t.res, &sd, dx_srv_cpu(t.srv));
+    out_w = w; out_h = h;
+    return true;
+}
+
+void hd_release(uint64_t id) {
+    auto it = g_loaded.find(id);
+    if (it == g_loaded.end() || it->second.failed) return;
+    if (--it->second.users > 0) return;
+    HdTex &h = it->second;
+    dx_defer_release({h.res, h.alloc, -1, -1, h.srv});
+    g_loaded.erase(it);   // loaded again from disk when a room uses it again
+}
+
 HdTex *load_hd(uint64_t id) {
     auto it = g_loaded.find(id);
     if (it != g_loaded.end()) return it->second.failed ? nullptr : &it->second;
     HdTex &t = g_loaded[id];
+    if (auto d = g_dds.find(id); d != g_dds.end()) {
+        UINT w = 0, h = 0;
+        const uint64_t t0 = SDL_GetPerformanceCounter();
+        if (!load_dds(d->second.path, t, w, h)) {
+            t.failed = true;
+            rt_log("HD textures: cannot read %s", d->second.path.c_str());
+            return nullptr;
+        }
+        if (auto sc = g_scale.find(id); sc != g_scale.end()) t.scale = sc->second;
+        static int logged = 0;
+        if (logged++ < 400)
+            rt_log("HD textures: using %016llx.dds (%ux%u, x%.2f %.2f %.2f %.2f) in %.1f ms", static_cast<unsigned long long>(id), w, h,
+                   t.scale[0], t.scale[1], t.scale[2], t.scale[3],
+                   static_cast<double>(SDL_GetPerformanceCounter() - t0) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency()));
+        return &t;
+    }
     char name[64];
     std::vector<uint8_t> px;
     UINT w = 0, h = 0;
@@ -432,6 +614,7 @@ HdTex *load_hd(uint64_t id) {
     sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sd.Texture2D.MipLevels = 1;
     g_dx.device->CreateShaderResourceView(t.res, &sd, dx_srv_cpu(t.srv));
+    if (auto sc = g_scale.find(id); sc != g_scale.end()) t.scale = sc->second;
     rt_log("HD textures: using %s (%ux%u)", name, w, h);
     return &t;
 }
@@ -449,21 +632,33 @@ void texrep_on_upload(DxRes *t, DXGI_FORMAT f, const uint8_t *rows, uint32_t row
         tm_crc = crc32_texmod(rows, row_pitch, nrows, row_bytes);
         if (log_crc) rt_log("TEXCRC %08X %ux%u fmt=%u dxgi=%u", tm_crc, w, h, d3d_fmt, static_cast<unsigned>(f));
         if (tm && (g_texmod.count(tm_crc) || g_texmod_files.count(tm_crc)) && !t->is_rt) {
+            if (t->hd_srv >= 0) hd_release(t->tex_hash);
             t->tex_hash = kTexModTag | tm_crc;
             t->hd_srv = -1;
-            if (HdTex *hd = load_hd(kTexModTag | tm_crc)) { t->hd_srv = hd->srv; return; }
+            if (HdTex *hd = load_hd(kTexModTag | tm_crc)) { hd->users++; t->hd_srv = hd->srv; return; }
         }
     }
     static const bool want_ids = getenv("SH4_DRAWTEX_AT") != nullptr;   // dev: ids for the draw log
     if (g_available.empty() && !g_dump && !want_ids) { t->tex_hash = tm ? (kTexModTag | tm_crc) : 0; t->hd_srv = -1; return; }
+    if (t->hd_srv >= 0 && t->tex_hash == kHdFontTexHash) hdfont_on_free(t);   // was the glyph sheet, not any more
+    if (t->hd_srv >= 0) { hd_release(t->tex_hash); t->hd_srv = -1; }   // re-upload: drop the old reference
     uint64_t id = 0xCBF29CE484222325ull;
     uint32_t hdr[3] = {w, h, d3d_fmt};
     id = fnv1a(id, hdr, sizeof(hdr));
     for (uint32_t r = 0; r < nrows; r++) id = fnv1a(id, rows + static_cast<size_t>(r) * row_pitch, row_bytes);
     t->tex_hash = id;
     t->hd_srv = -1;
+    for (int k = 0; k < 4; k++) t->hd_scale[k] = 1.0f;
     if (g_available.count(id)) {
-        if (HdTex *hd = load_hd(id)) t->hd_srv = hd->srv;
+        if (HdTex *hd = load_hd(id)) { hd->users++; t->hd_srv = hd->srv; for (int k = 0; k < 4; k++) t->hd_scale[k] = hd->scale[k]; }
     }
     if (g_dump && !t->is_rt) dump(id, f, rows, row_pitch, w, h);
+}
+
+// Called when the game frees a texture: drop its reference to an HD replacement.
+void texrep_on_free(DxRes *t) {
+    if (!t || t->hd_srv < 0) return;
+    if (t->tex_hash == kHdFontTexHash) { hdfont_on_free(t); return; }
+    hd_release(t->tex_hash);
+    t->hd_srv = -1;
 }

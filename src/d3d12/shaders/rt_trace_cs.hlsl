@@ -359,6 +359,36 @@ void main(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
+    // Room light shadows (SH4): the game's point light (the lamp that lights Henry and the monsters) casts
+    // soft ray-traced shadows - characters and objects shadow the floor and walls around them. Weighted by
+    // how much that light would reach the point, so unlit corners are not darkened further.
+    if ((doShadows || doPT) && gFlashPosInt.w <= 0.02 && gExtraLightCol[3].w > 0.5 && fogVis > 0.02 && validN > 0.05) {
+        float3 toL = gExtraLightPos[3].xyz - wC;
+        float dL = length(toL);
+        float rng = max(gExtraLightPos[3].w, 200.0);
+        float3 lL = toL / max(dL, 1e-3);
+        float ndl = saturate(dot(N, lL));
+        float att = saturate(1.0 - dL / rng);
+        float w = ndl * att * saturate(dot(gExtraLightCol[3].rgb, float3(0.2126, 0.7152, 0.0722)) * 4.0);
+        if (w > 0.01 && dL > 25.0) {
+            float3 lt, lb;
+            build_basis(lL, lt, lb);
+            float baseAng = rand01(seed) * 6.2831853;
+            float unocc = 0.0;
+            const int kLs = 2;
+            for (int s = 0; s < kLs; s++) {
+                float rad = sqrt((float(s) + 0.5) / float(kLs)) * 50.0;   // lamp-sized source: soft edges
+                float ang = baseAng + float(s) * 2.3999632;
+                float3 target = gExtraLightPos[3].xyz + (lt * cos(ang) + lb * sin(ang)) * rad;
+                float3 svec = target - rayOrg;
+                float sdist = length(svec);
+                if (!trace_shadow_occluded(rayOrg, svec / max(sdist, 1e-3), 2.0, max(4.0, sdist - 60.0), solidMask)) unocc += 1.0;
+            }
+            float rawVis = unocc / float(kLs);
+            shadowVis = min(shadowVis, lerp(1.0, rawVis, saturate(w * 2.5) * fogVis * validN));
+        }
+    }
+
     float aoVis = 1.0;
     if (doAO && fogVis > 0.02 && validN > 0.05) {
         float aoRad = 420.0 * kWS;

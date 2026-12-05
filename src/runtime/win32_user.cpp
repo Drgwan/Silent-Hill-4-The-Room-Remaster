@@ -621,7 +621,15 @@ static int next_message(uint32_t m, int remove) {
     }
     return 1;
 }
-SH3_WINAPI(u32_PeekMessageA, "PeekMessageA", 5) { return static_cast<uint32_t>(next_message(ARG(0), ARG(4) & 1u)); }
+uint64_t g_dev_peek_ns = 0;   // dev pacing stats (SH4_LOG_FMV)
+SH3_WINAPI(u32_PeekMessageA, "PeekMessageA", 5) {
+    LARGE_INTEGER a, b, f;
+    QueryPerformanceCounter(&a);
+    const uint32_t r = static_cast<uint32_t>(next_message(ARG(0), ARG(4) & 1u));
+    QueryPerformanceCounter(&b); QueryPerformanceFrequency(&f);
+    g_dev_peek_ns += static_cast<uint64_t>((b.QuadPart - a.QuadPart) * 1000000000.0 / static_cast<double>(f.QuadPart));
+    return r;
+}
 SH3_WINAPI(u32_GetMessageA, "GetMessageA", 4) {
     while (!next_message(ARG(0), 1)) Sleep(1);
     return MEM32(ARG(0) + 4) != GUEST_WM_QUIT ? 1u : 0u;

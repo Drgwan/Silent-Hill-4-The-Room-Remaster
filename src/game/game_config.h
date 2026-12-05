@@ -1,9 +1,10 @@
 #pragma once
 
-// Game frame rates above 30 are parked until the end of the project: the game was made for 30 and
-// higher rates still change some speeds (NPCs, street traffic). The code stays (sh4_game.cpp: fades,
-// auto rate, frame steps); flip this to bring back the Game Frame Rate option. Dev: SH4_GAME_FPS=<n>.
-constexpr bool kSh4HighFpsEnabled = false;
+// Real 60 FPS game logic (SH3 DE approach): the game runs 60 frames a second with its per-frame steps
+// scaled, and systems that had no rate input (pedestrians, street traffic, some enemies) kept on a 30 Hz
+// tick (sh4_game.cpp). Frame generation then doubles it to 120. The option offers 30 / 60 only.
+// false = the old "60 FPS (Smoothed)": 30 FPS logic plus blended in-between frames (adds a frame of lag).
+constexpr bool kSh4HighFpsEnabled = true;
 #include <cstdint>
 
 enum Sh3ScreenMode : int {
@@ -195,6 +196,11 @@ struct Sh3Config {
     float dx12_sharpen = 0.25f;
     float dx12_vignette = 0.16f;
     float dx12_flashlight_boost = 1.25f;
+    int hd_texture_max = 4096;
+    int hd_font = 1;           // 1 = draw SH4's own text from remaster\font\hd_font.bin (4x glyphs)
+    bool dx12_pp_lighting = true;
+    float dx12_bloom = 1.0f;
+    bool dx12_film_grain = true;    // SH4's film grain (off: nothing for frame generation to smear)        // Modern lighting: bloom / light glow strength (0 = off, 1 = default, 2 = strong)   // Modern lighting: SH4's character/object lighting per pixel instead of per vertex   // HD texture packs (.dds): largest size used (1024 / 2048 / 4096); less VRAM
     float dx12_gamma = 1.0f;
     bool dx12_mvec_enable = true;
     bool dx12_force_jitter = false;

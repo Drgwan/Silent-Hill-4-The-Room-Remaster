@@ -82,6 +82,7 @@ struct UpscalerState {
     PFun_slPCLSetMarker *p_slPCLSetMarker = nullptr;
 
     sl::FrameToken *cur_frame_token = nullptr;
+    bool next_frame_ready = false;   // token + Reflex sleep already done after the last Present
     uint32_t sl_frame_counter = 0;
     uint64_t sl_consts_serial = 0;
     bool sl_dlss_allocated = false;
@@ -670,8 +671,12 @@ static void sl_submit_common_constants(uint32_t render_w, uint32_t render_h, boo
         }
     }
 
-    static const float jsx = getenv("SH4_DLSS_JX") ? static_cast<float>(atof(getenv("SH4_DLSS_JX"))) : -1.0f;   // dev
-    static const float jsy = getenv("SH4_DLSS_JY") ? static_cast<float>(atof(getenv("SH4_DLSS_JY"))) : -1.0f;
+    // Jitter sign: our jitter moves the image by +jitter_px (x right, y down, see dx_temporal_update_camera_if_needed);
+    // Streamline wants that same pixel offset. -1 (the old default) left DLSS/DLAA undoing the jitter the wrong
+    // way: still frames converged, but whenever the camera moved the sub-pixel jitter leaked into the output and the
+    // image shook ~1 px in an 8-frame cycle (very visible on fine detail, e.g. the subway escalator cutscene).
+    static const float jsx = getenv("SH4_DLSS_JX") ? static_cast<float>(atof(getenv("SH4_DLSS_JX"))) : 1.0f;   // dev
+    static const float jsy = getenv("SH4_DLSS_JY") ? static_cast<float>(atof(getenv("SH4_DLSS_JY"))) : 1.0f;
     c.jitterOffset = sl::float2(jsx * ts.jitter_px_x, jsy * ts.jitter_px_y);
     c.mvecScale = sl::float2(render_w > 0 ? (1.0f / static_cast<float>(render_w)) : 1.0f,
                              render_h > 0 ? (1.0f / static_cast<float>(render_h)) : 1.0f);
@@ -1580,6 +1585,16 @@ void dx_upscaler_begin_frame(void) {
     g_up.noise_scratch_serial = 0;
 
     if (g_up.sl_init_ok && g_up.p_slGetNewFrameToken) {
+        if (g_up.next_frame_ready) {
+            // Token taken, Reflex sleep done and simulation started right after the last Present (see
+            // dx_upscaler_after_present): the game has read input and run its logic since; now it renders.
+            g_up.next_frame_ready = false;
+            if (g_up.sl_pcl_ok && g_up.p_slPCLSetMarker && g_up.cur_frame_token) {
+                g_up.p_slPCLSetMarker(sl::PCLMarker::eSimulationEnd, *g_up.cur_frame_token);
+                g_up.p_slPCLSetMarker(sl::PCLMarker::eRenderSubmitStart, *g_up.cur_frame_token);
+            }
+            return;
+        }
         g_up.sl_frame_counter++;
         sl::FrameToken *tok = nullptr;
         if (g_up.p_slGetNewFrameToken(tok, &g_up.sl_frame_counter) == sl::Result::eOk && tok) {
@@ -1598,6 +1613,23 @@ void dx_upscaler_begin_frame(void) {
             }
         }
     }
+}
+
+// Reflex: sleep BEFORE the game reads input and runs its logic, not after. dx_upscaler_begin_frame runs at
+// the first draw of a frame - by then SH4 has already polled input and simulated, so sleeping there made
+// the input older by the sleep (higher latency with Reflex on). Called right after Present: next frame's
+// token, the Reflex sleep and the simulation-start marker happen here, before SH4's next frame begins.
+void dx_upscaler_after_present(void) {
+    if (!g_up.sl_init_ok || !g_up.p_slGetNewFrameToken) return;
+    g_up.sl_frame_counter++;
+    sl::FrameToken *tok = nullptr;
+    if (g_up.p_slGetNewFrameToken(tok, &g_up.sl_frame_counter) != sl::Result::eOk || !tok) return;
+    g_up.cur_frame_token = tok;
+    bool force_reflex = (g_up.active_fg_sc == FG_SC_DLSS_G && g_sh3_config.dx12_frame_gen);
+    sl_apply_reflex_options(force_reflex);
+    if (g_up.sl_reflex_ok && g_up.p_slReflexSleep) g_up.p_slReflexSleep(*tok);
+    if (g_up.sl_pcl_ok && g_up.p_slPCLSetMarker) g_up.p_slPCLSetMarker(sl::PCLMarker::eSimulationStart, *tok);
+    g_up.next_frame_ready = true;
 }
 
 int dx_upscaler_on_scene_composite(DxRes *scene_rt) {
@@ -1820,6 +1852,25 @@ int dx_upscaler_on_scene_composite_out(DxRes *scene_rt, uint32_t want_out_w, uin
         return g_up.upscale_rt_srv;
     }
     return -1;
+}
+
+// SH4 path (AA run in place mid-frame, see dx_sh4_inplace_aa): the upscaler output is the 3D world only,
+// before SH4's film grain and its screen effects (contrast / glow), so frame generation built every
+// generated frame from a brighter, flatter, grain-free image - a light/dark flicker every other frame at
+// 120 FPS. Use the finished backbuffer instead; SH4's own HUD is rare in gameplay (ours is drawn later).
+void dx_upscaler_set_hudless_source(int srv_cpu_slot, uint32_t w, uint32_t h) {
+    if (srv_cpu_slot < 0 || w == 0 || h == 0) return;
+    g_up.composite_used_upscaler = false;
+    g_up.hudless_src_srv = srv_cpu_slot;
+    g_up.hudless_src_w = w;
+    g_up.hudless_src_h = h;
+}
+
+// Dev: the HUD-less colour handed to frame generation this frame (for SH3_SHOT comparisons), or null.
+ID3D12Resource *dx_upscaler_dev_hudless(D3D12_RESOURCE_STATES **state) {
+    if (!g_up.fg_running_now || !g_up.hudless_rt) return nullptr;
+    *state = &g_up.hudless_rt_state;
+    return g_up.hudless_rt;
 }
 
 void dx_upscaler_prepare_present(float vp_x, float vp_y, float vp_w, float vp_h, const float blit_consts[12]) {

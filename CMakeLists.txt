@@ -69,6 +69,8 @@ set(SH3_APP_SOURCES
     src/d3d12/d3d12_device.cpp
     src/d3d12/d3d12_resources.cpp
     src/d3d12/d3d12_texreplace.cpp
+    src/d3d12/d3d12_hdfont.cpp
+    src/d3d12/d3d12_bloom.cpp
     src/d3d12/d3d12_shader.cpp
     src/d3d12/d3d12_draw.cpp
     src/d3d12/d3d12_interp.cpp
@@ -143,6 +145,8 @@ if(SH3_ALL_PRESENT)
     if(MSVC)
         target_compile_options(SH3Recomp PRIVATE /W3 /wd4244 /wd4267 /wd4996 /EHsc)
         target_link_options(SH3Recomp PRIVATE /STACK:16777216 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+        # Dev: function address map (build/release/sh4r.map) to resolve debugger addresses to sub_XXXXXXXX.
+        target_link_options(SH3Recomp PRIVATE /MAP)
     endif()
 
     set(SL_RUNTIME_DIR "${CMAKE_SOURCE_DIR}/tools/deps/streamline/bin/x64")

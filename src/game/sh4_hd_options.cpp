@@ -762,6 +762,10 @@ enum OptId : int {
     OPT_LENS_FLARE,
     OPT_NOISE_EFFECT,
     OPT_ANISO_16X,
+    OPT_HDR_GFX_LIGHTING,
+    OPT_PP_LIGHTING,
+    OPT_BLOOM,
+    OPT_FILM_GRAIN,
     OPT_POSTPROCESS,
     OPT_FLASHLIGHT_BOOST,
     OPT_GAMMA,
@@ -1087,7 +1091,7 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_SCREEN_MODE,    OPT_KIND_ENUM, "Screen Mode",           "Switch between Windowed, Borderless, and Full Screen display.");
         push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
-        push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Frame Rate",            "30 FPS is the original. 60 FPS (Smoothed) shows 60 frames a second by drawing an in-between frame for every game frame - the game itself keeps its original 30 updates a second, so speeds, timing and fights stay exactly as made. Combine it with Frame Generation for 120.");
+        push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Frame Rate",            "30 FPS is the original. 60 FPS runs the game itself at 60 (camera, Henry, controls), with speeds kept as made: moves are scaled and the few systems built for 30 (street traffic, some monsters) keep their 30 updates. Combine it with Frame Generation for 120.");
         push(OPT_CINEMA_BARS,    OPT_KIND_ENUM, "Cutscene Borders",      "On: the original black borders in story scenes. Off: scenes fill the screen.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "On: wide resolutions show extra picture at the sides with the original vertical view. Off: Silent Hill 4's PC behaviour (the whole view is zoomed out).");
         push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
@@ -1104,12 +1108,16 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_FRAME_GEN,        OPT_KIND_ENUM,   "Frame Generation",      "Generates intermediate frames via NVIDIA DLSS-G or AMD FSR Frame Gen.");
         push(OPT_REFLEX,           OPT_KIND_ENUM,   "NVIDIA Reflex",         "Reduces system render latency on NVIDIA GPUs.");
         push(OPT_HDR_GFX_RT,       OPT_KIND_HEADER, "RAY TRACING", "");
-        push(OPT_RT_SHADOWS,       OPT_KIND_ENUM,   "RT Flashlight Shadows", "DXR 1.1 soft ray-traced shadows cast by Henry's flashlight.");
+        push(OPT_RT_SHADOWS,       OPT_KIND_ENUM,   "RT Light Shadows",      "DXR 1.1 soft ray-traced shadows from each room's light: Henry, monsters and objects shadow the floor and walls around them.");
         push(OPT_RT_AO,            OPT_KIND_ENUM,   "RT Ambient Occlusion",  "DXR 1.1 ray-traced contact shadows in corners, corridors, and creases.");
         push(OPT_RT_REFLECTIONS,   OPT_KIND_ENUM,   "RT Wet Reflections",    "DXR 1.1 glossy ray-traced reflections on damp floors and puddles.");
         push(OPT_RT_PATHTRACING,   OPT_KIND_ENUM,   "RT Path Tracing (Exp)", "Experimental multi-bounce DXR 1.1 path-traced indirect lighting.");
         push(OPT_HDR_GFX_QUALITY,  OPT_KIND_HEADER, "QUALITY", "");
         push(OPT_ANISO_16X,        OPT_KIND_ENUM,   "Anisotropic Filtering", "Sharpens floor and wall textures viewed at oblique angles.");
+        push(OPT_HDR_GFX_LIGHTING, OPT_KIND_HEADER, "MODERN LIGHTING", "");
+        push(OPT_PP_LIGHTING,      OPT_KIND_ENUM,   "Per-Pixel Lighting",    "Lights Henry, monsters and objects per pixel instead of per vertex, with the game's own lights: smoother, more defined shading without the blotchy look of 2004 vertex lighting.");
+        push(OPT_BLOOM,            OPT_KIND_ENUM,   "Light Glow (Bloom)",    "A soft glow around lamps, lit windows and screens - what stands out from its dark surroundings glows, as the eye sees it. Drawn under the film grain and HUD.");
+        push(OPT_FILM_GRAIN,       OPT_KIND_ENUM,   "Film Grain",            "Silent Hill 4's film grain. Frame Generation has to guess the grain in its in-between frames, which can look like shimmering or melting in motion - turn it off for the cleanest image with Frame Generation.");
         push(OPT_HDR_GFX_POST,     OPT_KIND_HEADER, "POST-PROCESSING & CALIBRATION", "");
         push(OPT_POSTPROCESS,      OPT_KIND_ENUM,   "Post-Processing",       "Toggles DirectX 12 adaptive sharpening and subtle color grading.");
         push(OPT_GAMMA,            OPT_KIND_SLIDER, "Gamma",                 "Adjusts overall display brightness and gamma curve.");
@@ -1239,8 +1247,7 @@ static const char *sh4_locked_reason(OptId id) {
         if (!st.reflex_supported) return "NVIDIA Reflex needs an NVIDIA GPU.";
         return nullptr;
     case OPT_RT_SHADOWS:
-        return st.dxr_supported ? "Henry carries no flashlight in Silent Hill 4, so there is no flashlight to cast ray-traced shadows."
-                                : "Ray tracing needs a DXR-capable GPU.";
+        return st.dxr_supported ? nullptr : "Ray tracing needs a DXR-capable GPU.";
     case OPT_RT_AO:
     case OPT_RT_REFLECTIONS:
     case OPT_RT_PATHTRACING:
@@ -1306,7 +1313,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
                 snprintf(buf, cap, "%s", "30 FPS (Original)");
             }
         } else {
-            snprintf(buf, cap, "%s", g_sh3_config.game_fps >= 60 ? "60 FPS (Smoothed)" : "30 FPS (Original)");
+            snprintf(buf, cap, "%s", g_sh3_config.game_fps >= 60 ? "60 FPS (Smoothed)" : "30 FPS (Original)");   // (parked build)
         }
         break;
     case OPT_WIDESCREEN_HOR: snprintf(buf, cap, "%s", g_sh3_config.widescreen_fix ? "On" : "Off"); break;
@@ -1388,6 +1395,12 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
     case OPT_NOISE_EFFECT:   snprintf(buf, cap, "%s", (MEM8(0x00BCC1AEu) != 0u) ? "On" : "Off"); break;
     case OPT_ANISO_16X:      snprintf(buf, cap, "%s", g_sh3_config.dx12_aniso_16x ? "16x" : "Off"); break;
     case OPT_POSTPROCESS:    snprintf(buf, cap, "%s", g_sh3_config.dx12_postprocess ? "On" : "Off"); break;
+    case OPT_FILM_GRAIN:     snprintf(buf, cap, "%s", g_sh3_config.dx12_film_grain ? "On" : "Off"); break;
+    case OPT_PP_LIGHTING:    snprintf(buf, cap, "%s", g_sh3_config.dx12_pp_lighting ? "On" : "Off (Original)"); break;
+    case OPT_BLOOM:
+        snprintf(buf, cap, "%s", g_sh3_config.dx12_bloom <= 0.001f ? "Off" : g_sh3_config.dx12_bloom < 0.75f ? "Low"
+                                 : g_sh3_config.dx12_bloom < 1.5f ? "Medium" : "High");
+        break;
     case OPT_FLASHLIGHT_BOOST: {
         float v = clamp_f(g_sh3_config.dx12_flashlight_boost, 0.5f, 2.2f);
         if (out_slider_t) *out_slider_t = (v - 0.5f) / (2.2f - 0.5f);
@@ -1650,7 +1663,7 @@ static void step_opt_row(OptId id, int delta) {
         break;
     case OPT_FPS_CAP: {
         static const int kRates[5] = {30, 60, 120, 144, 240};
-        const int n = kSh4HighFpsEnabled ? 5 : 2;   // smoothing: 30 (original) / 60 (in-between frames)
+        const int n = 2;   // 30 (original) / 60 (real 60 FPS logic, or in-between frames when parked); FG gives 120
         int pos = 0;
         for (int i = 0; i < n; i++) if (kRates[i] == g_sh3_config.game_fps) pos = i;
         pos = (pos + (delta < 0 ? -1 : 1) + n) % n;
@@ -1845,6 +1858,26 @@ static void step_opt_row(OptId id, int delta) {
         play_opt_sfx(5u);
         sh3_save_config();
         break;
+    case OPT_FILM_GRAIN:
+        g_sh3_config.dx12_film_grain = !g_sh3_config.dx12_film_grain;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_PP_LIGHTING:
+        g_sh3_config.dx12_pp_lighting = !g_sh3_config.dx12_pp_lighting;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_BLOOM: {
+        static const float kLv[4] = {0.0f, 0.5f, 1.0f, 2.0f};
+        int pos = 2;
+        for (int i = 0; i < 4; i++) if (fabsf(kLv[i] - g_sh3_config.dx12_bloom) < 0.05f) pos = i;
+        pos = (pos + (delta < 0 ? -1 : 1) + 4) % 4;
+        g_sh3_config.dx12_bloom = kLv[pos];
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
     case OPT_FLASHLIGHT_BOOST: {
         float t = (g_sh3_config.dx12_flashlight_boost - 0.5f) / (2.2f - 0.5f) + static_cast<float>(delta) * 0.05f;
         set_opt_slider_norm(OPT_FLASHLIGHT_BOOST, t, true);

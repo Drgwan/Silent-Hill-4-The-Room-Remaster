@@ -77,6 +77,10 @@ struct DxUploadRing {
     void reset() { head = 0; }
 };
 
+struct Sh4SceneLight { bool valid = false; float pos[3] = {}, col[3] = {}, range = 0.0f; };
+void sh4_note_scene_lights(const float *vs_consts, int n_points);
+const Sh4SceneLight *sh4_scene_lights(void);   // the SH4 room light for the ray tracer, or null when none recently
+
 struct DeferredRelease {
     ID3D12Resource *res = nullptr;
     D3D12MA::Allocation *alloc = nullptr;
@@ -133,6 +137,8 @@ struct DxRes {
 
     uint64_t tex_hash = 0;   // HD texture replacement id of the top mip (d3d12_texreplace.cpp)
     int hd_srv = -1;         // replacement SRV slot, -1 = draw the game's own texture
+    uint32_t up_streak = 0, up_serial = 0;   // back-to-back top-mip re-uploads (streaming textures such as movies skip the id hash)
+    float hd_scale[4] = {1.0f, 1.0f, 1.0f, 1.0f};   // replacement RGBA multiplier (hd_textures.txt: PS2 alpha x2, colour match)
 };
 
 struct D3d8Light {
@@ -432,6 +438,10 @@ void dx_free_rtv_slot(int slot);
 int dx_alloc_dsv_slot(void);
 void dx_free_dsv_slot(int slot);
 int dx_alloc_srv_cpu_slot(void);
+// HD font (d3d12_hdfont.cpp): the game's run-time glyph sheet drawn from 4x glyphs
+constexpr uint64_t kHdFontTexHash = 0x48444F4E54000001ull;
+bool hdfont_on_upload(DxRes *t, const uint8_t *rows, uint32_t pitch, uint32_t w, uint32_t h, uint32_t d3d_fmt);
+void hdfont_on_free(DxRes *t);
 void texrep_on_upload(DxRes *t, DXGI_FORMAT f, const uint8_t *rows, uint32_t row_pitch, uint32_t nrows,
                       uint32_t row_bytes, uint32_t w, uint32_t h, uint32_t d3d_fmt);
 void dx_free_srv_cpu_slot(int slot);

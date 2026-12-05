@@ -1,3 +1,5 @@
+#include <unordered_set>
+#include <cstdlib>
 #include <unordered_map>
 #include <mutex>
 #include <vector>
@@ -129,8 +131,7 @@ static uint32_t sh4_wanted_fps(void) {
     if (env >= 30 && env <= 240) return static_cast<uint32_t>(env);   // dev: any rate
     if (!kSh4HighFpsEnabled) return 30u;                               // parked (see game_config.h)
     const int gf = g_sh3_config.game_fps;
-    uint32_t want = (gf == 60 || gf == 120 || gf == 144 || gf == 240)
-                        ? static_cast<uint32_t>(g_sh3_config.game_fps) : 30u;
+    uint32_t want = gf >= 60 ? 60u : 30u;   // 60 max: frame generation takes it to 120
     // SH4 advances a fixed step per frame: with VSync the game can only run as fast as the display,
     // so never ask for more frames than the monitor shows (the game would slow down instead).
     if (g_sh3_config.vsync && want > 30u) {
@@ -469,6 +470,396 @@ extern "C" void sub_00565CD0(void) {
     MEM32(0x0137F988u) = whole;
     sub_00565CD0_gen();
     MEM32(0x0137F988u) = saved;
+}
+// ---- 30 Hz systems at higher frame rates ------------------------------------------------------------
+// A few SH4 systems count or move per frame with no frame-rate input. sh4_tick30() is true on the frames
+// where a 30 FPS game would have run a frame (every frame at 30, every other frame at 60, ...); the
+// fraction since the last such frame (0..1) is used to draw objects in between. Advanced once per game
+// frame at the end of the frame (0x0055ABF0), so it describes the coming frame.
+static bool s_tick30 = true;
+static double s_tick30_acc = 0.0;
+static void sh4_tick30_advance(uint32_t rate) {
+    if (rate <= 30u) { s_tick30 = true; s_tick30_acc = 0.0; return; }
+    s_tick30_acc += 30.0 / static_cast<double>(rate);
+    s_tick30 = s_tick30_acc >= 1.0 - 1e-6;
+    if (s_tick30) s_tick30_acc -= 1.0;
+    if (s_tick30_acc < 0.0) s_tick30_acc = 0.0;
+}
+static inline bool sh4_tick30(void) { return s_tick30; }
+static inline float sh4_tick30_frac(void) { return static_cast<float>(s_tick30_acc); }
+// Skip a cdecl guest call on frames that are not 30 Hz ticks (+ emulated ret).
+#define SH4_TICK30_ONLY() do { if (!sh4_tick30()) { g_esp += 4u; return; } } while (0)
+
+// Street traffic (the view from Henry's bedroom window). Cars (0x00550300) step a fixed distance per
+// frame: apply_hooks.py scales that step by 30 / rate (sh4_traffic_step_scale), so they drive smoothly
+// at the original speed. When a car is spawned, 0x005508A0 pre-runs it for N frames to place it along
+// the road: those are 30 FPS frames, so the pre-run keeps the full step. The managers that count frames
+// down to the next spawn (cars 0x00550B10 state 2, pedestrians 0x0054E1A0 state 1) only tick at 30 Hz,
+// so the street stays as busy as at 30 FPS.
+static bool s_traffic_prerun = false;
+extern "C" float sh4_traffic_step_scale(void) { return s_traffic_prerun ? 1.0f : sh4_frame_step_scale(); }
+extern "C" void sub_005508A0_gen(void);
+extern "C" void sub_005508A0(void) {
+    const bool outer = !s_traffic_prerun;
+    s_traffic_prerun = true;
+    sub_005508A0_gen();
+    if (outer) s_traffic_prerun = false;
+}
+extern "C" void sub_00550B10_gen(void);
+extern "C" void sub_00550B10(void) {
+    const uint32_t obj = MEM32(g_esp + 4u);
+    if (obj && MEM16(obj + 0x410u) == 2u) SH4_TICK30_ONLY();
+    sub_00550B10_gen();
+}
+extern "C" void sub_0054E1A0_gen(void);
+extern "C" void sub_0054E1A0(void) {
+    const uint32_t obj = MEM32(g_esp + 4u);
+    if (obj && MEM16(obj + 0x410u) == 1u) SH4_TICK30_ONLY();
+    sub_0054E1A0_gen();
+}
+// ---- Object updates at 30 Hz ------------------------------------------------------------------------
+// SH4 updates its objects (player, NPCs, enemies, props, street people...) from one dispatcher
+// (0x00553850, the 300-slot table at 0x011B6020, stride 0x430: handler +0x404, flags +0x42C,
+// group +0x42E, model struct +0x408). Most handlers already run correctly at any frame rate. The ones in
+// s_tick30_handlers step per frame with per-frame constants and would run too fast above 30 FPS: they
+// update on 30 Hz ticks only, and on the frames in between the model is drawn ahead along its last
+// motion (position + motion * fraction since the tick), so it still moves every frame. The true
+// position is put back before the next update, so the game logic never sees the drawn one.
+// SH4_TICK30_HANDLERS (dev): extra handler addresses (hex, comma separated); "-" clears the list.
+// value: true = the object's +0x408 is a model (position +0x10, matrix via 0x00419C60) and is drawn ahead
+// along its motion between ticks; false = characters (their +0x408 is the character data, drawn from
+// transforms the handler builds): they move in 30 Hz steps, at the original speed.
+static std::unordered_map<uint32_t, bool> s_tick30_handlers = {
+    {0x0054CD90u, true},    // street pedestrian (window view): speed/acceleration per frame
+    {0x00492C00u, false},   // enemy (type 10; subway, forest, water prison): ~2x fast at 60 in every room it is in
+    {0x0049BAE0u, false},   // enemy (water prison): ~1.8-2.9x fast at 60
+    // (characters: their root node [obj+0x30] is drawn ahead between ticks, so they move every frame)
+};
+static bool s_tick30_env_read = false;
+// Every enemy type (bosses included) goes through one table: 0x00615348 + type * 16 = {update, init, draw, free}
+// (0x00470050). SH4's PC release ran at a fixed 30 FPS and its enemy code steps per frame, so ALL enemy update
+// handlers run on the 30 Hz ticks (the original timing) and are drawn ahead in between - one rule for the
+// whole game instead of finding each 2x-fast enemy.
+// The enemy code is mixed: most of it steps by the enemy frame step 0x00614FF0 (1/rate), some of it per frame.
+// So a ticked enemy also sees the 30 FPS rate and frame step (tick30_call) and is created at the 30 FPS rate
+// (sub_0045C280): it then behaves exactly as in the 30 FPS game. Measured per enemy type, one room each, 30 vs 60
+// (scratch typesweep.sh): types that were off at 60 (animation x1.6, steps x4.6, bursts x1.9) now match 30.
+// SH4_TICK30_ENEMIES=0 (dev) switches it off.
+static bool tick30_all_enemies() {
+    static const bool on = [] { const char *e = std::getenv("SH4_TICK30_ENEMIES"); return !(e && e[0] == '0'); }();
+    return on;
+}
+static void tick30_add_enemy_table() {
+    if (!tick30_all_enemies()) return;
+    size_t n = 0;
+    for (uint32_t t = 0; t < 24u; t++) {
+        const uint32_t h = MEM32(0x00615348u + t * 16u);
+        if (h < 0x00401001u || h >= 0x005B0000u) continue;   // empty slots / the no-op 0x00401000
+        if (s_tick30_handlers.emplace(h, false).second) n++;
+    }
+    rt_log("SH4TICK30 enemy table: %zu enemy update handlers on 30 Hz ticks (%zu total)", n, s_tick30_handlers.size());
+}
+static void tick30_read_env() {
+    s_tick30_env_read = true;
+    tick30_add_enemy_table();
+    const char *e = std::getenv("SH4_TICK30_HANDLERS");
+    if (!e) return;
+    if (e[0] == '-') { s_tick30_handlers.clear(); ++e; }
+    while (*e) {
+        char *end = nullptr;
+        const unsigned long v = std::strtoul(e, &end, 16);
+        if (end == e) break;
+        if (v) s_tick30_handlers.emplace(static_cast<uint32_t>(v), false);
+        e = end;
+        while (*e == ',' || *e == ' ') ++e;
+    }
+    rt_log("SH4TICK30 %zu handlers", s_tick30_handlers.size());
+}
+static int s_t30_handler_depth = 0;   // > 0 while a 30 Hz-tick handler runs (its per-frame steps are 30 Hz steps)
+// Run a 30 Hz-tick handler exactly as the original 30 FPS game did. SH4's code is mixed: some of it steps per
+// frame (fixed by ticking at 30 Hz) and some of it reads the frame-rate variable 0x005D5248 (frame time
+// 0x0055AE60 = 1 / rate, ~640 call sites). Ticked at 30 Hz but told "60", that second kind would run at half
+// speed, so the rate variable reads 30 for the duration of the call - both kinds then step a full 1/30 s.
+static void tick30_call(uint32_t h, uint32_t obj) {
+    const uint32_t rate = MEM32(0x005D5248u);
+    const bool all = tick30_all_enemies();
+    // The enemy library steps its timers/motion by its own frame step 0x00614FF0 = 1 / (rate * k) (set by
+    // 0x0045E830 from 0x005D5248; 0x00614FEC = rate * k, 0x00614FF4 = 1 / (step + 1), k = 0x00614FE8).
+    // On a 30 Hz tick it must be the 30 FPS step, or dt-driven enemies (the subway ghosts) run at half speed.
+    float e_rate = 0.0f, e_dt = 0.0f, e_inv = 0.0f;
+    if (all) {
+        MEM32(0x005D5248u) = 30u;   // the handler sees the 30 FPS rate
+        e_rate = MEMF(0x00614FECu); e_dt = MEMF(0x00614FF0u); e_inv = MEMF(0x00614FF4u);
+        const int32_t k = static_cast<int32_t>(MEM32(0x00614FE8u));
+        const float r = 30.0f * static_cast<float>(k > 0 && k < 16 ? k : 1);
+        MEMF(0x00614FECu) = r; MEMF(0x00614FF0u) = 1.0f / r; MEMF(0x00614FF4u) = 1.0f / (1.0f / r + 1.0f);
+    }
+    s_t30_handler_depth++;
+    guest_call(h, 1, &obj, 0);
+    s_t30_handler_depth--;
+    MEM32(0x005D5248u) = rate;
+    if (all) { MEMF(0x00614FECu) = e_rate; MEMF(0x00614FF0u) = e_dt; MEMF(0x00614FF4u) = e_inv; }
+}
+// Enemy spawn (0x0045C280: allocates the object, stores the type's update/init/draw/free from 0x00615348 and
+// sets it up). Enemies compute per-frame values (speed caps, timers) from the rate when they are created; as
+// they then run on 30 Hz ticks, they are created as in the 30 FPS game too (measured: a subway ghost created at
+// 60 flew at half speed once ticked).
+extern "C" void sub_0045C280_gen(void);
+extern "C" void sub_0045C280(void) {
+    if (!tick30_all_enemies()) { sub_0045C280_gen(); return; }   // experimental (see tick30_add_enemy_table)
+    const uint32_t rate = MEM32(0x005D5248u);
+    MEM32(0x005D5248u) = 30u;
+    s_t30_handler_depth++;
+    sub_0045C280_gen();
+    s_t30_handler_depth--;
+    MEM32(0x005D5248u) = rate;
+}
+struct Tick30Slot { uint32_t handler, model; float pos[3], d[3], dp[3], tp[3], cd[3]; bool valid, drawn, has_tp, need, cdrawn; };
+static Tick30Slot s_t30[300];
+static inline void t30_pos_get(uint32_t m, float *p) { for (int i = 0; i < 3; i++) p[i] = MEMF(m + 0x10u + 4u * i); }
+static inline void t30_pos_set(uint32_t m, const float *p) { for (int i = 0; i < 3; i++) MEMF(m + 0x10u + 4u * i) = p[i]; }
+static void t30_model_matrix(uint32_t m) {   // as 0x00419E00: flag 4, clear 0x10, rebuild matrix
+    MEM16(m + 0x5Eu) = static_cast<uint16_t>((MEM16(m + 0x5Eu) & 0xFFEFu) | 4u);
+    const uint32_t arg = m;
+    guest_call(0x00419C60u, 1, &arg, 0);
+}
+extern "C" void sub_00553850_gen(void);
+extern "C" void sub_00553850(void) {
+    if (!s_tick30_env_read) tick30_read_env();
+    static const bool s_orig = std::getenv("SH4_DISPATCH_ORIG") != nullptr;   // dev: original dispatcher
+    if (s_orig) { sub_00553850_gen(); return; }
+    const int32_t group = static_cast<int32_t>(MEM32(g_esp + 4u));
+    const bool tick = sh4_tick30();
+    const float frac = sh4_tick30_frac();
+    for (uint32_t i = 0; i < 300u; i++) {
+        const uint32_t e = 0x011B6424u + i * 0x430u;
+        const uint32_t h = MEM32(e);
+        if (!h || (MEM8(e + 0x28u) & 1u) || static_cast<int32_t>(static_cast<int16_t>(MEM16(e + 0x2Au))) != group) continue;
+        const uint32_t obj = e - 0x404u;
+        Tick30Slot &s = s_t30[i];
+        if (s.handler != h) s.valid = false;
+        const auto hit = s_tick30_handlers.find(h);
+        if (hit == s_tick30_handlers.end()) { s.handler = 0; s.valid = false; guest_call(h, 1, &obj, 0); continue; }
+        // Node drawn ahead between ticks: models -> +0x408; characters -> their root transform node (the draw
+        // object at [obj+0x30], inside the object, no parent; bone 0 hangs off it), so the whole skeleton moves.
+        static const bool no_char_smooth = std::getenv("SH4_NO_CHAR_SMOOTH") != nullptr;   // dev A/B
+        auto node_of = [&](void) -> uint32_t {
+            if (hit->second) {
+                const uint32_t mm = MEM32(obj + 0x408u);
+                return (mm < 0x00400000u || (mm & 3u)) ? 0u : mm;
+            }
+            if (no_char_smooth) return 0u;
+            const uint32_t n = MEM32(obj + 0x30u);
+            if (n < obj || n >= obj + 0x430u - 0x70u || (n & 3u) || MEM32(n + 0x50u) != 0u) return 0u;
+            return n;
+        };
+        if (!hit->second) {   // character: 30 Hz ticks only; its root node is drawn ahead in between
+            const uint32_t n = node_of();
+            if (s.handler != h || s.model != n) { s.has_tp = false; s.cdrawn = false; s.need = false; }
+            s.handler = h; s.model = n; s.valid = false;
+            if (tick) {
+                if (n && s.cdrawn) {   // put the true position back unless something moved the node since
+                    bool ours = true;
+                    for (int k = 0; k < 3; k++) ours = ours && MEMF(n + 0x10u + 4u * k) == s.dp[k];
+                    if (ours) { t30_pos_set(n, s.tp); t30_model_matrix(n); }
+                }
+                s.cdrawn = false;
+                tick30_call(h, obj);
+                s.need = true;   // the node gets its new position later in this frame: sample it next frame
+                if (MEM32(e) != h) { s.handler = 0; s.has_tp = false; s.need = false; }
+                continue;
+            }
+            if (!n) continue;
+            if (s.need) {
+                float cur[3];
+                t30_pos_get(n, cur);
+                for (int k = 0; k < 3; k++) s.cd[k] = s.has_tp ? cur[k] - s.tp[k] : 0.0f;
+                for (int k = 0; k < 3; k++) s.tp[k] = cur[k];
+                s.has_tp = true; s.need = false; s.cdrawn = false;
+            }
+            const float dd = s.cd[0] * s.cd[0] + s.cd[1] * s.cd[1] + s.cd[2] * s.cd[2];
+            if (dd <= 1e-6f || dd > 40000.0f) continue;   // still, or warped (200+ units in one tick)
+            bool same = true;
+            for (int k = 0; k < 3; k++) same = same && MEMF(n + 0x10u + 4u * k) == (s.cdrawn ? s.dp[k] : s.tp[k]);
+            if (!same) { s.has_tp = false; s.cdrawn = false; continue; }
+            float p[3];
+            for (int k = 0; k < 3; k++) p[k] = s.tp[k] + s.cd[k] * frac;
+            t30_pos_set(n, p);
+            t30_model_matrix(n);
+            for (int k = 0; k < 3; k++) s.dp[k] = p[k];
+            s.cdrawn = true;
+            continue;
+        }
+        uint32_t m = node_of();
+        if (tick || !m) {
+            if (s.valid && s.drawn && s.model == m && m) { t30_pos_set(m, s.pos); t30_model_matrix(m); }   // true position back
+            float before[3] = {0, 0, 0};
+            if (m) t30_pos_get(m, before);
+            tick30_call(h, obj);
+            m = MEM32(e) == h ? node_of() : 0u;
+            s.handler = MEM32(e);
+            s.drawn = false;
+            if (m && s.handler == h && s.model == m && s.valid) {
+                t30_pos_get(m, s.pos);
+                for (int k = 0; k < 3; k++) s.d[k] = s.pos[k] - before[k];
+            } else if (m) {
+                t30_pos_get(m, s.pos);
+                s.d[0] = s.d[1] = s.d[2] = 0.0f;
+            }
+            s.model = m;
+            s.valid = m != 0u && s.handler == h;
+            continue;
+        }
+        static const bool logt = std::getenv("SH4_LOG_T30") != nullptr;
+        static uint32_t c_inv = 0, c_still = 0, c_moved = 0, c_drawn = 0; static uint64_t t_log = 0;
+        if (logt) {
+            const uint64_t now = SDL_GetTicks();
+            if (!t_log) t_log = now;
+            if (now - t_log >= 1000u) {
+                rt_log("SH4T30 invalid=%u still=%u moved=%u drawn=%u", c_inv, c_still, c_moved, c_drawn);
+                c_inv = c_still = c_moved = c_drawn = 0; t_log = now;
+            }
+        }
+        if (!s.valid || s.model != m) { c_inv++; continue; }   // not a 30 Hz tick: no update
+        const float dd = s.d[0] * s.d[0] + s.d[1] * s.d[1] + s.d[2] * s.d[2];
+        if (dd <= 1e-6f || dd > 250000.0f) { c_still++; continue; }   // still, or warped / respawned
+        // the node must still be where the tick left it (nothing else moved it in between)
+        bool same = true;
+        for (int k = 0; k < 3; k++) same = same && MEMF(m + 0x10u + 4u * k) == (s.drawn ? s.dp[k] : s.pos[k]);
+        if (!same) { s.valid = false; c_moved++; continue; }
+        float p[3];
+        for (int k = 0; k < 3; k++) p[k] = s.pos[k] + s.d[k] * frac;
+        t30_pos_set(m, p);
+        t30_model_matrix(m);
+        for (int k = 0; k < 3; k++) s.dp[k] = p[k];
+        s.drawn = true;
+        c_drawn++;
+    }
+    g_esp += 4u;   // emulated ret
+}
+
+// Dev: SH4_LOG_MOTION logs character motion-tree controllers (0x0055B530) and their node callbacks once.
+extern "C" void sub_0055B530_gen(void);
+extern "C" void sub_0055B530(void) {
+    static const bool log = getenv("SH4_LOG_MOTION") != nullptr;
+    if (log) {
+        static std::unordered_map<uint32_t, int> seen;
+        const uint32_t c = MEM32(g_esp + 4u);
+        if (c && seen.size() < 64) {
+            for (int k = 0; k < 20; k++) {
+                const uint32_t n = MEM32(c + 0x94u + 4u * k);
+                if (!n) continue;
+                const uint32_t key = n ^ MEM32(n + 0x74u);
+                if (!seen.emplace(key, 1).second) continue;
+                rt_log("SH4MOT ctrl=%08X ret=%08X node%d=%08X cb74=%08X cb78=%08X flags=%08X a10=%.3f a14=%.3f a18=%.3f",
+                       c, MEM32(g_esp), k, n, MEM32(n + 0x74u), MEM32(n + 0x78u), MEM32(n + 0x68u), MEMF(n + 0x58u), MEMF(n + 0x5Cu), MEMF(n + 0x60u));
+            }
+        }
+    }
+    sub_0055B530_gen();
+}
+
+// ---- Character motion-tree clocks at higher frame rates ---------------------------------------------
+// Characters (Henry, NPCs) animate through a motion tree (0x0055B530). Each node callback steps its sgAnime
+// with 0x004184D0 (time(+0x34) += speed(+0x38), fixed point) and its cross-fade with 0x00419620
+// (weight(+0x0C) += step(+0x10)), once per frame with no rate check: at 60 FPS Henry's walk/run cycle played
+// twice as fast as his movement (walk 2.29 Hz vs 1.15 Hz at 30, feet sliding). Scale both steps by 30 / rate
+// (fraction carried per anim). Inside 30 Hz-tick handlers (enemies) the calls are 30 Hz frames: full step.
+static std::unordered_map<uint32_t, float> s_mot_rem;
+static float sh4_anim_step_scale(void);
+extern "C" void sub_004184D0_gen(void);
+extern "C" void sub_004184D0(void) {
+    const uint32_t a = MEM32(g_esp + 4u);
+    const float sc = sh4_anim_step_scale();
+    static const bool logm = getenv("SH4_LOG_ANIM") != nullptr;
+    if (logm) {
+        static uint32_t n = 0, nsc = 0; static uint64_t t0 = 0;
+        n++; if (sc < 0.999f) nsc++;
+        const uint64_t now = SDL_GetTicks();
+        if (!t0) t0 = now;
+        if (now - t0 >= 1000u) {
+            rt_log("SH4MOTCLK calls=%u scaled=%u sc=%.3f depth=%d a=%08X spd=%d", n, nsc, sc, s_t30_handler_depth, a, a ? static_cast<int32_t>(MEM32(a + 0x38u)) : 0);
+            n = nsc = 0; t0 = now;
+        }
+    }
+    if (!a || sc > 0.999f || !MEM32(a)) { sub_004184D0_gen(); return; }
+    const int32_t spd = static_cast<int32_t>(MEM32(a + 0x38u));
+    if (spd == 0) { sub_004184D0_gen(); return; }
+    if (s_mot_rem.size() > 4096u) s_mot_rem.clear();
+    float &rem = s_mot_rem[a];
+    const float want = static_cast<float>(spd) * sc + rem;
+    const int32_t step = static_cast<int32_t>(want);
+    rem = want - static_cast<float>(step);
+    MEM32(a + 0x38u) = static_cast<uint32_t>(step);
+    sub_004184D0_gen();
+    if (MEM32(a + 0x38u) == static_cast<uint32_t>(step)) MEM32(a + 0x38u) = static_cast<uint32_t>(spd);
+}
+// 0x00418480(anim, delta): time(+0x34) += delta. Called once per frame by the synchronized-blend node
+// (0x0055AEC0, Henry's walk/run cycles) and 0x00419580 with a per-frame delta - the clock that actually drives
+// the locomotion cycles (0x004184D0 above covers the plain nodes).
+extern "C" void sub_00418480_gen(void);
+extern "C" void sub_00418480(void) {
+    const uint32_t a = MEM32(g_esp + 4u);
+    const float sc = sh4_anim_step_scale();
+    const int32_t d = static_cast<int32_t>(MEM32(g_esp + 8u));
+    if (!a || sc > 0.999f || d == 0) { sub_00418480_gen(); return; }
+    if (s_mot_rem.size() > 4096u) s_mot_rem.clear();
+    float &rem = s_mot_rem[a ^ 0x80000000u];
+    const float want = static_cast<float>(d) * sc + rem;
+    const int32_t step = static_cast<int32_t>(want);
+    rem = want - static_cast<float>(step);
+    MEM32(g_esp + 8u) = static_cast<uint32_t>(step);
+    sub_00418480_gen();
+}
+extern "C" void sub_00419620_gen(void);
+extern "C" void sub_00419620(void) {
+    const uint32_t b = MEM32(g_esp + 4u);
+    const float sc = sh4_anim_step_scale();
+    if (!b || sc > 0.999f) { sub_00419620_gen(); return; }
+    const float st = MEMF(b + 0x10u);
+    if (st == 0.0f) { sub_00419620_gen(); return; }
+    const float scaled = st * sc;
+    MEMF(b + 0x10u) = scaled;
+    sub_00419620_gen();
+    if (MEMF(b + 0x10u) == scaled) MEMF(b + 0x10u) = st;   // the fade finished (step cleared) or the game set a new one
+}
+
+// ---- Model animation clocks (sgAnime) at higher frame rates -------------------------------------------
+// 0x004192A0(anim) evaluates a model animation and then advances its clock by a fixed step per call:
+// time (+0x34, fixed point) += speed (+0x38). Nothing reads the frame rate, so every animated prop that
+// plays through it ran 2x at 60 FPS - e.g. the subway escalators (room object handler 0x004ED940, speed 256:
+// clock 7680/s at 30 FPS, 15360/s at 60). Scale the step by 30 / rate, carrying the fraction per animation,
+// so props play at the original speed and still move every frame. Inside 30 Hz-tick handlers and the
+// street-traffic pre-run the calls ARE 30 Hz frames: full step there.
+static float sh4_anim_step_scale(void) {
+    static const bool off = getenv("SH4_NO_ANIMSCALE") != nullptr;   // dev A/B
+    return (off || s_t30_handler_depth > 0 || s_traffic_prerun) ? 1.0f : sh4_frame_step_scale();
+}
+static std::unordered_map<uint32_t, float> s_anim_rem;
+static inline uint32_t a_dbg_key(uint32_t a, uint32_t ra) { return a ^ (ra * 2654435761u); }
+extern "C" void sub_004192A0_gen(void);
+extern "C" void sub_004192A0(void) {
+    const uint32_t a = MEM32(g_esp + 4u);
+    static const bool off = getenv("SH4_NO_ANIMSCALE") != nullptr;   // dev A/B
+    static const bool logp = getenv("SH4_LOG_ANIM") != nullptr;
+    if (logp) {
+        static std::unordered_map<uint32_t, uint32_t> seen;
+        const uint32_t ra = MEM32(g_esp);
+        if (seen.size() < 256 && seen.emplace(a_dbg_key(a, ra), 1).second)
+            rt_log("SH4ANIM anim=%08X ret=%08X spd=%d depth=%d", MEM32(g_esp + 4u), ra, static_cast<int32_t>(MEM32(MEM32(g_esp + 4u) + 0x38u)), s_t30_handler_depth);
+    }
+    const float sc = (off || s_t30_handler_depth > 0 || s_traffic_prerun) ? 1.0f : sh4_frame_step_scale();
+    if (!a || sc > 0.999f || !MEM32(a)) { sub_004192A0_gen(); return; }
+    const int32_t spd = static_cast<int32_t>(MEM32(a + 0x38u));
+    if (spd == 0) { sub_004192A0_gen(); return; }
+    if (s_anim_rem.size() > 4096u) s_anim_rem.clear();
+    float &rem = s_anim_rem[a];
+    const float want = static_cast<float>(spd) * sc + rem;
+    const int32_t step = static_cast<int32_t>(want);   // toward zero; the remainder keeps the sign
+    rem = want - static_cast<float>(step);
+    MEM32(a + 0x38u) = static_cast<uint32_t>(step);
+    sub_004192A0_gen();
+    if (MEM32(a + 0x38u) == static_cast<uint32_t>(step)) MEM32(a + 0x38u) = static_cast<uint32_t>(spd);   // unless the game set a new speed
 }
 // ---- PC port fixes ---------------------------------------------------------------------------
 // Cutscene borders: 0x004F4870 draws the black bar sprites when 0x01079C24 / 0x01079B8C are set.
@@ -1025,6 +1416,7 @@ extern "C" void sub_0055ABF0(void) {
     }
     MEM32(0x005D5248u) = want;
     MEM32(0x00610DDCu) = static_cast<uint32_t>(freq / want);
+    sh4_tick30_advance(want);
     sh4_dev_warp_tick();
     sh4_ctrl_probe_tick();
     sh4_controls_frame();

@@ -100,8 +100,11 @@ static DxRes *new_res(int kind, uint32_t vtable) {
     return r;
 }
 
+void texrep_on_free(DxRes *t);
+
 static void free_res(DxRes *r) {
     if (!r) return;
+    texrep_on_free(r);
     if (r->kind == RES_TEXTURE || r->kind == RES_CUBE) {
         if (g_active_textures > 0) g_active_textures--;
     }
@@ -274,6 +277,7 @@ void res_ensure_gpu(DxRes *t) {
     ad.HeapType = D3D12_HEAP_TYPE_DEFAULT;
     HRESULT hr = g_dx.allocator->CreateResource(&ad, &rd, init_state, pcv, &t->gpu_alloc, IID_PPV_ARGS(&t->gpu_res));
     if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED) { void dx_log_dred(void); dx_log_dred(); }
         rt_fatal("DX12 CreateResource texture (%ux%u fmt=%u dxgi=%d rt=%d ds=%d) failed (hr=0x%08X)",
                  t->w, t->h, t->fmt, static_cast<int>(fmt), t->is_rt ? 1 : 0, t->is_depth ? 1 : 0, static_cast<unsigned>(hr));
     }
@@ -458,6 +462,7 @@ static void upload_subresource(DxRes *t, DxRes *s) {
 
     const FmtInfo *fi = fmt_info(s->fmt);
     const uint8_t *src = static_cast<const uint8_t *>(GPTR(s->mem));
+    static std::vector<uint8_t> s_upload_conv;   // converted rows (system memory), also hashed for HD replacements
     if (fi->block && t->dxgi_fmt == fi->dxgi) {
         UINT copy_rows = std::min<UINT>(nrows, (s->h + 3u) / 4u);
         UINT copy_bytes = std::min<UINT>(static_cast<UINT>(row_sz), s->pitch);
@@ -474,8 +479,14 @@ static void upload_subresource(DxRes *t, DxRes *s) {
             for (int i = 0; i < 256; i++) has_alpha |= (pal[i] & 0xFF000000u);
             pal_opaque = has_alpha ? 0u : 0xFF000000u;
         }
+        // Convert into system memory first: the upload ring is write-combined, and the HD-texture id hash below
+        // must not read it back (reading WC memory cost ~60 ms per 640x480 movie frame -> FMVs at ~6 FPS).
+        std::vector<uint8_t> &conv = s_upload_conv;
+        const size_t row_out = static_cast<size_t>(s->w) * 4u;
+        conv.resize(row_out * s->h);
         for (uint32_t y = 0; y < s->h; y++) {
-            convert_row_to_dxgi(s->fmt, src + y * s->pitch, cpu + y * fp.Footprint.RowPitch, s->w, pal, pal_opaque);
+            convert_row_to_dxgi(s->fmt, src + y * s->pitch, conv.data() + row_out * y, s->w, pal, pal_opaque);
+            memcpy(cpu + y * fp.Footprint.RowPitch, conv.data() + row_out * y, row_out);
         }
     }
     if (getenv("SH4_TEX_LOG") && s->level == 0)
@@ -485,7 +496,19 @@ static void upload_subresource(DxRes *t, DxRes *s) {
         bool blk = fi->block && t->dxgi_fmt == fi->dxgi;
         uint32_t rows = blk ? std::min<UINT>(nrows, (s->h + 3u) / 4u) : s->h;
         uint32_t rbytes = blk ? std::min<UINT>(static_cast<UINT>(row_sz), s->pitch) : s->w * 4u;
-        texrep_on_upload(t, t->dxgi_fmt, cpu, fp.Footprint.RowPitch, rows, rbytes, s->w, s->h, s->fmt);
+        // same bytes as uploaded, read from system memory (guest texture / conversion buffer), never the WC ring
+        const uint8_t *hrows = blk ? src : s_upload_conv.data();
+        const uint32_t hpitch = blk ? s->pitch : s->w * 4u;
+        // a texture re-filled every frame or two (movie frames) is never an HD-replacement target: skip the hash
+        t->up_streak = (t->up_serial && g_dx.frame_serial - t->up_serial <= 4u) ? t->up_streak + 1u : 0u;
+        t->up_serial = g_dx.frame_serial ? g_dx.frame_serial : 1u;
+        if (!blk && hdfont_on_upload(t, hrows, hpitch, s->w, s->h, s->fmt)) {
+            // the game's glyph sheet: drawn from the HD font (re-filled whenever a new letter appears)
+        } else if (t->up_streak < 4u) {
+            texrep_on_upload(t, t->dxgi_fmt, hrows, hpitch, rows, rbytes, s->w, s->h, s->fmt);
+        } else if (t->hd_srv >= 0) {
+            texrep_on_free(t);
+        }
     }
 
     dx_transition(t->gpu_res, &t->cur_state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -653,7 +676,11 @@ uint32_t res_copy_rects(uint32_t src_o, uint32_t rects, uint32_t n, uint32_t dst
     DxRes *src = res_of(src_o), *dst = res_of(dst_o);
     if (!src || !dst) return SH3_D3DERR_INVALIDCALL;
     if (src->fmt != dst->fmt && !(src->is_rt && dst->is_rt)) return SH3_D3DERR_INVALIDCALL;
-    if (g_dev && src_o == g_dev->backbuffer && src->is_rt && dst->is_rt) dx_sh4_inplace_aa(src);   // AA before SH4's effects
+    if (g_dev && src_o == g_dev->backbuffer && src->is_rt && dst->is_rt) {
+        dx_sh4_inplace_aa(src);   // AA before SH4's effects
+        bool dx_bloom_apply(DxRes *bb);
+        dx_bloom_apply(src);      // and the bloom, so SH4's glow / blur copies include it
+    }
 
     int32_t whole[4] = {0, 0, static_cast<int32_t>(src->w), static_cast<int32_t>(src->h)};
     if (!n) n = 1;

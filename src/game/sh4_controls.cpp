@@ -593,7 +593,16 @@ bool collision_ready(void) {
     if (mesh == 0u || mesh != s_coll_mesh) return false;
     // Set for this room: after the room number changed, or just before it (SH4 may load first).
     if (s_coll_set_frame < s_room_change_frame - 90) return false;
-    return MEM32(0x01236D4Cu) == 6u;   // in game, not loading
+    if (MEM32(0x01236D4Cu) != 6u) return false;   // in game
+    // In-game state stack [6 2 1 2 x]: x = 4 while a room runs (3 for one frame before); 5..7 leaving,
+    // 0..2 loading the next room while its files are still being read over the mesh. A world change (the
+    // holes, a warp) sets the new mesh pointer before that load is done, so the checks above alone let a
+    // cast walk a half-loaded mesh (crash in 0x0041DA00 two frames after entering the room).
+    if (MEM32(0x01236D50u) == 2u && MEM32(0x01236D54u) == 1u) {
+        const uint32_t x = MEM32(0x01236D5Cu);
+        if (x != 3u && x != 4u) return false;
+    }
+    return true;
 }
 
 // SH4's own segment cast against the room collision mesh: 0x00561CD0(seg[2] vec4, out vec4) -> 1 on hit.
@@ -638,6 +647,7 @@ bool sh4_cutscene_now(void) { return MEM32(0x01079C24u) != 0u || MEM32(0x01079B8
 // over there swung to the fixed camera for a moment. A real cutscene also runs a scripted frame mode.
 static bool ots_cutscene(void) { return sh4_cutscene_now() && MEM32(kFrameMode) != 0u; }
 Uint64 s_ots_last_ctrl_ms = 0;
+Uint64 s_ots_publish_ms = 0;   // last time the shoulder camera was computed (SH4's camera step ran)
 float s_aud_spine[3] = {};   // Henry's head point on the shoulder camera rig (3D sound listener)   // last time Henry had control (or a message / scripted moment paused him)
 // Scripted moments and messages that only pause Henry: the shoulder camera stays, however long they last.
 bool sh4_paused_moment(void) {
@@ -688,7 +698,7 @@ void sh4_ots_frame_end(void) {
     // to a cutscene, an event camera, menus or loading.
     const bool cutscene = ots_cutscene();
     if (MEM32(kStateTop) == 6u && !cutscene && !menus_open() && rt_frame - g_ots.event_cam_frame > 2 &&
-        (rt_frame - g_ots.frame < 30 * 8 || sh4_paused_moment()))
+        (SDL_GetTicks() - s_ots_publish_ms < 8000u || sh4_paused_moment()))   // 8 s at any frame rate (was 240 frames: 4 s at 60 FPS)
         return;
     if (g_ots.our_fov > 0.0f && MEMF(kCamFov) == g_ots.our_fov && g_ots.game_fov > 0.0f) MEMF(kCamFov) = g_ots.game_fov;
     g_ots.our_fov = -1.0f;
@@ -800,6 +810,7 @@ void sh4_ots_after_camera_publish(void) {
     }
     g_ots.active = true;
     g_ots.frame = rt_frame;
+    s_ots_publish_ms = SDL_GetTicks();
     g_ots.last_pos[0] = px; g_ots.last_pos[1] = py; g_ots.last_pos[2] = pz;
 
     Uint64 now = SDL_GetPerformanceCounter();
