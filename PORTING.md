@@ -102,7 +102,11 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   motion: models via `+0x408`; characters via their root transform node `[obj+0x30]` (draw object inside the
   object, no parent; bone 0 hangs off it). An enemy's root node is written later in the tick frame, not
   inside its handler, so its motion is sampled on the next frame. The true position is restored before the
-  next tick (game logic never sees the drawn one). Dev: `SH4_NO_CHAR_SMOOTH`, `SH4_LOG_T30`.
+  next tick (game logic never sees the drawn one). Characters are drawn ahead only by the part of the last
+  tick's motion the tick before shared (projection, 0..1): at starts, turns and reversals (dog lunges) a full
+  step threw the body past where the next tick put it and snapped back. Subway dogs (`0x00492C00`, room 2:5,
+  hidden runs): drawn/logic path 0.69 at 30, 0.94 with the full step at 60, 0.84 now; logic lunges equal at
+  30 and 60. Dev: `SH4_NO_CHAR_SMOOTH`, `SH4_T30_FULL_AHEAD`, `SH4_LOG_T30`.
   **All enemies (and bosses) as in the 30 FPS game:** every enemy type spawns through one table,
   `0x00615348 + type * 16` = {update, init, draw, free} (`0x00470050`, spawn `0x0045C280`). The enemy code is
   mixed: most of it steps by the enemy frame step `0x00614FF0` (= 1 / rate, set by `0x0045E830`), some of it
@@ -171,11 +175,12 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   the repo. Decoder pitfall: the code->offset table ends where the first glyph's data starts (0x1D9C codes in
   the original file, 0x1BD8 in the Arabic one); reading past it decodes glyph data as offsets (noise glyphs).
   Verified: New Game intro text pixel-identical in layout and smoother, Arabic intro joined and clean.
-- **HD maps.** The 4K PS2 pack's `map\` folder (16 hand-drawn floor-plan sheets + the symbols sheet, 2048 px)
-  matched the PC map textures only after they were dumped (they upload only while the map screen is open: hidden
-  run warping to each world and pressing M). 13 PC map textures matched at alpha-mask correlation >= 0.99 and are
-  installed with the other pack textures (PS2 alpha x2 for the sheets). Don't colour-match sparse sheets: the
-  masked mean of a mostly transparent symbols sheet gave a green gain that tinted the whole map paper.
+- **HD maps.** The game folder gets 14 map sheets (every floor of worlds 2-8, found by a hidden run that opens
+  the map in every room with `SH4_TEX_DUMP=1`; map sheets = white RGB with the drawing in alpha). The 4K PS2
+  pack's map sheets turned out to be soft 4x upscales (grey, blurry pencil lines when zoomed in), so the line
+  art is the original PC alpha upscaled x8 with RealESRGAN anime6b (x4 then x2, 4096 px, max alpha kept); the
+  paper (`a90f15ed`) and symbols sheet stay from the pack. The zoom hint's wide letter spacing is the game's
+  own layout (same with `SH4_HD_FONT_OFF=1`).
 - **Texture text (`remaster\textures\<id>.png`).** OCR (PaddleOCR MCP) over the 201 dumped textures the HD pack
   does not cover found 5 with real writing: subway signage sheet `10d905733c0be807`, CAUTION tape
   `2c025ed44c76ef6a`, newspaper stand `44a632b81d8ddf61`, the "Don't go Out!!" note `6b5068d30e6178ce`, a small

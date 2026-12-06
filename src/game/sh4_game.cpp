@@ -668,7 +668,7 @@ extern "C" void sub_0045C280(void) {
     s_t30_handler_depth--;
     MEM32(0x005D5248u) = rate;
 }
-struct Tick30Slot { uint32_t handler, model; float pos[3], d[3], dp[3], tp[3], cd[3]; bool valid, drawn, has_tp, need, cdrawn; };
+struct Tick30Slot { uint32_t handler, model; float pos[3], d[3], dp[3], tp[3], cd[3], pcd[3], cw; bool valid, drawn, has_tp, need, cdrawn; };
 static Tick30Slot s_t30[300];
 static inline void t30_pos_get(uint32_t m, float *p) { for (int i = 0; i < 3; i++) p[i] = MEMF(m + 0x10u + 4u * i); }
 static inline void t30_pos_set(uint32_t m, const float *p) { for (int i = 0; i < 3; i++) MEMF(m + 0x10u + 4u * i) = p[i]; }
@@ -709,7 +709,7 @@ extern "C" void sub_00553850(void) {
         };
         if (!hit->second) {   // character: 30 Hz ticks only; its root node is drawn ahead in between
             const uint32_t n = node_of();
-            if (s.handler != h || s.model != n) { s.has_tp = false; s.cdrawn = false; s.need = false; }
+            if (s.handler != h || s.model != n) { s.has_tp = false; s.cdrawn = false; s.need = false; s.cw = 0.0f; }
             s.handler = h; s.model = n; s.valid = false;
             if (tick) {
                 if (n && s.cdrawn) {   // put the true position back unless something moved the node since
@@ -727,8 +727,19 @@ extern "C" void sub_00553850(void) {
             if (s.need) {
                 float cur[3];
                 t30_pos_get(n, cur);
+                for (int k = 0; k < 3; k++) s.pcd[k] = s.has_tp ? s.cd[k] : 0.0f;
                 for (int k = 0; k < 3; k++) s.cd[k] = s.has_tp ? cur[k] - s.tp[k] : 0.0f;
                 for (int k = 0; k < 3; k++) s.tp[k] = cur[k];
+                // How far to draw ahead: the part of this tick's motion that the previous tick shared (projection,
+                // 0..1). Steady motion -> 1 (smooth); a start, turn or reversal (lunges, recoils) -> less, so the
+                // body is not thrown past where the next tick puts it (overshoot + snap back read as a longer,
+                // faster lunge at 60 FPS). Dev: SH4_T30_FULL_AHEAD=1 restores the full step.
+                {
+                    static const bool full = std::getenv("SH4_T30_FULL_AHEAD") != nullptr;
+                    const float cc = s.cd[0] * s.cd[0] + s.cd[1] * s.cd[1] + s.cd[2] * s.cd[2];
+                    const float cp = s.cd[0] * s.pcd[0] + s.cd[1] * s.pcd[1] + s.cd[2] * s.pcd[2];
+                    s.cw = full ? 1.0f : (cc > 1e-6f ? std::min(std::max(cp / cc, 0.0f), 1.0f) : 0.0f);
+                }
                 s.has_tp = true; s.need = false; s.cdrawn = false;
             }
             const float dd = s.cd[0] * s.cd[0] + s.cd[1] * s.cd[1] + s.cd[2] * s.cd[2];
@@ -737,7 +748,7 @@ extern "C" void sub_00553850(void) {
             for (int k = 0; k < 3; k++) same = same && MEMF(n + 0x10u + 4u * k) == (s.cdrawn ? s.dp[k] : s.tp[k]);
             if (!same) { s.has_tp = false; s.cdrawn = false; continue; }
             float p[3];
-            for (int k = 0; k < 3; k++) p[k] = s.tp[k] + s.cd[k] * frac;
+            for (int k = 0; k < 3; k++) p[k] = s.tp[k] + s.cd[k] * (frac * s.cw);
             t30_pos_set(n, p);
             t30_model_matrix(n);
             for (int k = 0; k < 3; k++) s.dp[k] = p[k];
