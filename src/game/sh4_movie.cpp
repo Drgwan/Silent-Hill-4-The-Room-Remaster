@@ -19,6 +19,7 @@
 //   0x00413B10 release(player)         stdcall  (wrapped: our cleanup, then SH4's)
 #include <cstdio>
 #include <cstdlib>
+#include <cstdlib>
 #include <cstring>
 #define PL_MPEG_IMPLEMENTATION
 #include "../third_party/pl_mpeg/pl_mpeg.h"
@@ -31,9 +32,12 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
+// Dev: SH4_MUTE silences movie audio too (test runs).
+static float mv_mute() { static const float m = std::getenv("SH4_MUTE") ? 0.0f : 1.0f; return m; }
 extern uint64_t g_dev_present_ns;   // d3d12_device.cpp (dev pacing stats)
 extern uint64_t g_dev_peek_ns;      // win32_user.cpp
 
@@ -92,7 +96,7 @@ void feed_audio(void) {
                 g_mv.audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
                 if (!g_mv.audio) { g_mv.audio_failed = true; rt_log("FMV: no audio device (%s)", SDL_GetError()); return; }
                 g_mv.a_hz = info.hz; g_mv.a_ch = info.channels;
-                SDL_SetAudioStreamGain(g_mv.audio, g_mv.gain * std::clamp(g_sh3_config.master_volume, 0.0f, 1.0f));
+                SDL_SetAudioStreamGain(g_mv.audio, mv_mute() * g_mv.gain * std::clamp(g_sh3_config.master_volume, 0.0f, 1.0f));
                 // Audio starts a little after the first video frame: pad with silence.
                 size_t pad = static_cast<size_t>(g_mv.audio_lead_silence * info.hz) * info.channels;
                 if (pad) { std::vector<short> z(pad, 0); SDL_PutAudioStreamData(g_mv.audio, z.data(), static_cast<int>(pad * 2)); }
@@ -261,7 +265,7 @@ extern "C" void sub_00413130(void) {
     if (ours(player) && g_mv.audio) {
         float g = (vol <= -10000) ? 0.0f : powf(10.0f, static_cast<float>(vol) / 2000.0f);
         g_mv.gain = g;
-        SDL_SetAudioStreamGain(g_mv.audio, g * std::clamp(g_sh3_config.master_volume, 0.0f, 1.0f));
+        SDL_SetAudioStreamGain(g_mv.audio, mv_mute() * g * std::clamp(g_sh3_config.master_volume, 0.0f, 1.0f));
     }
     ret_cdecl();
 }

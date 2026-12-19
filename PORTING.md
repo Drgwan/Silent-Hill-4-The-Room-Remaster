@@ -175,6 +175,15 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   the repo. Decoder pitfall: the code->offset table ends where the first glyph's data starts (0x1D9C codes in
   the original file, 0x1BD8 in the Arabic one); reading past it decodes glyph data as offsets (noise glyphs).
   Verified: New Game intro text pixel-identical in layout and smoother, Arabic intro joined and clean.
+- **Audio mixer (`src/audio/dsound8_sdl3.cpp`).** SH4 plays its sound through a few DirectSound buffers: per-scene
+  48 kHz stereo streams (`demo\*.sh4`, compressed: scene music, ambience and the DIALOGUE mixed together), 22050 Hz
+  mono effect/ambience buffers (`sound\sound.pac`, plain WAVs; flags 0x2C0), 32000 / 14962 / 16374 Hz menu sounds and
+  11025 Hz stereo scripted clips (`sound\seq*.pac`). The mixer used to output 44.1 kHz with nearest-sample
+  stepping (the 48 kHz dialogue streams lost/duplicated samples) and hard clipping. Now: 48 kHz output (scene
+  streams play 1:1), 16-tap windowed-sinc resampling for the other rates, peak limiter (0.92, 150 ms release) +
+  soft knee. Cynthia scene (2:1, hidden A/B): same loudness, energy above 16 kHz 3x lower. Dev: `SH4_AUDIO_NEAREST=1`
+  (old mixer), `SH4_AUDIO_DUMP=<file>` (final mix, raw f32), `SH4_DSB_DUMP=<dir>` (per buffer), `SH4_LOG_DSB=1`.
+  Voices are not on their own channel, so a voice-only volume needs dialogue separation.
 - **HD maps.** The game folder gets 14 map sheets (every floor of worlds 2-8, found by a hidden run that opens
   the map in every room with `SH4_TEX_DUMP=1`; map sheets = white RGB with the drawing in alpha). The 4K PS2
   pack's map sheets turned out to be soft 4x upscales (grey, blurry pencil lines when zoomed in), so the line

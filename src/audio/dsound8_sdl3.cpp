@@ -1,3 +1,4 @@
+#define _USE_MATH_DEFINES
 #include "../runtime/rt.h"
 #include "../game/game_config.h"
 
@@ -10,7 +11,11 @@
 
 void sh3_link_dsound(void) {}
 
-static constexpr int OUT_RATE = 44100;
+// 48 kHz: SH4 mixes most of its sound itself into a 48 kHz stereo buffer, so that one plays 1:1 (SDL converts to
+// the device rate with its own high-quality resampler).
+// Dev: SH4_AUDIO_NEAREST=1 restores the old mixer exactly (44.1 kHz, nearest sample, hard clip) for A/B recordings.
+static bool audio_nearest() { static const bool on = getenv("SH4_AUDIO_NEAREST") != nullptr; return on; }
+static const int OUT_RATE = audio_nearest() ? 44100 : 48000;
 static constexpr int MAX_BUFS = 512;
 
 struct DsBuf {
@@ -24,6 +29,7 @@ struct DsBuf {
     double pos = 0.0;
     float x = 0, y = 0, z = 0, mindist = 1.0f, maxdist = 1e9f;
     int mode3d = 0;
+    int id = 0;   // creation order (dev dumps)
     uint32_t notify_off[32] = {}, notify_ev[32] = {}, n_notify = 0;
 };
 
@@ -73,6 +79,54 @@ static float read_sample(const DsBuf *b, uint32_t frame, int ch) {
     return (static_cast<float>(*static_cast<const uint8_t *>(GPTR(b->mem + off))) - 128.0f) / 128.0f;
 }
 
+// Resampling: windowed-sinc (Lanczos, 16 taps, 256 phases) instead of picking the nearest sample, which made
+// low-rate streams (SH4 uses 14962 / 22050 / 32000 Hz) gritty and aliased. Cutoff follows the rate ratio when a
+// buffer plays faster than the output.
+static constexpr int kTaps = 16, kPhases = 256;
+struct SincTable {
+    float cutoff = 0.0f;
+    float w[kPhases + 1][kTaps];
+};
+static const SincTable &sinc_table(float cutoff) {
+    // A few cutoffs at most (1.0 for every upsampled stream); cache by value.
+    static SincTable tabs[8]; static int n = 0;
+    for (int i = 0; i < n; i++) if (tabs[i].cutoff == cutoff) return tabs[i];
+    SincTable &t = tabs[n < 8 ? n++ : 7];
+    t.cutoff = cutoff;
+    const double a = kTaps / 2;
+    for (int ph = 0; ph <= kPhases; ph++) {
+        const double frac = static_cast<double>(ph) / kPhases;
+        double sum = 0.0;
+        for (int k = 0; k < kTaps; k++) {
+            const double x = (k - (kTaps / 2 - 1)) - frac;   // taps at p-7 .. p+8
+            const double xc = x * cutoff;
+            const double sinc = std::fabs(xc) < 1e-9 ? 1.0 : std::sin(M_PI * xc) / (M_PI * xc);
+            const double win = std::fabs(x) >= a ? 0.0 : (std::fabs(x) < 1e-9 ? 1.0 : std::sin(M_PI * x / a) / (M_PI * x / a));
+            t.w[ph][k] = static_cast<float>(sinc * win * cutoff);
+            sum += t.w[ph][k];
+        }
+        for (int k = 0; k < kTaps; k++) t.w[ph][k] = static_cast<float>(t.w[ph][k] / sum);   // unity DC gain
+    }
+    return t;
+}
+// Interpolated sample at fractional frame position `pos` (looping buffers wrap; one-shots read silence outside).
+static float read_interp(const DsBuf *b, double pos, uint32_t nframes, int ch, const SincTable &t) {
+    const int64_t base = static_cast<int64_t>(std::floor(pos));
+    const double frac = pos - static_cast<double>(base);
+    const int ph = static_cast<int>(frac * kPhases + 0.5);
+    float acc = 0.0f;
+    for (int k = 0; k < kTaps; k++) {
+        int64_t f = base + k - (kTaps / 2 - 1);
+        if (f < 0 || f >= static_cast<int64_t>(nframes)) {
+            if (!b->looping) continue;
+            f %= static_cast<int64_t>(nframes);
+            if (f < 0) f += nframes;
+        }
+        acc += t.w[ph][k] * read_sample(b, static_cast<uint32_t>(f), ch);
+    }
+    return acc;
+}
+
 static float db_gain(int hundredths) {
     return hundredths <= -10000 ? 0.0f : powf(10.0f, static_cast<float>(hundredths) / 2000.0f);
 }
@@ -115,6 +169,8 @@ static void SDLCALL sdl3_audio_callback(void *, SDL_AudioStream *stream, int add
             uint32_t nframes = b->size / fb;
             if (!nframes) continue;
             double step = static_cast<double>(b->freq ? b->freq : b->rate) / static_cast<double>(OUT_RATE);
+            const bool exact = std::fabs(step - 1.0) < 1e-9 && b->pos == std::floor(b->pos);
+            const SincTable *tab = exact ? nullptr : &sinc_table(step > 1.0 ? static_cast<float>(1.0 / step) : 1.0f);
             float vol = db_gain(b->volume), gl = 1.0f, gr = 1.0f;
             if ((b->flags & 0x10u) && b->mode3d != 2) {
                 gains_3d(b, &gl, &gr);
@@ -141,8 +197,25 @@ static void SDLCALL sdl3_audio_callback(void *, SDL_AudioStream *stream, int add
                 }
                 uint32_t prev_byte = p * fb;
                 float g = vol * b->pause_gain;
-                mixbuf[2 * f + 0] += read_sample(b, p, 0) * g * gl;
-                mixbuf[2 * f + 1] += read_sample(b, p, 1) * g * gr;
+                float sl, sr;
+                if (exact || audio_nearest()) {
+                    sl = read_sample(b, p, 0); sr = read_sample(b, p, 1);
+                } else {
+                    sl = read_interp(b, b->pos, nframes, 0, *tab);
+                    sr = b->channels > 1 ? read_interp(b, b->pos, nframes, 1, *tab) : sl;
+                }
+                mixbuf[2 * f + 0] += sl * g * gl;
+                mixbuf[2 * f + 1] += sr * g * gr;
+                {   // Dev: SH4_DSB_DUMP=<dir> records what each buffer plays (mono float, per slot) to identify voices.
+                    static const char *dd = getenv("SH4_DSB_DUMP");
+                    static FILE *df[MAX_BUFS] = {};
+                    if (dd) {
+                        static int dfid[MAX_BUFS] = {};
+                        if (df[i] && dfid[i] != b->id) { fclose(df[i]); df[i] = nullptr; }
+                        if (!df[i]) { char pth[512]; snprintf(pth, sizeof pth, "%s\\buf%04d_%d_%X.f32", dd, b->id, b->rate, b->flags); df[i] = fopen(pth, "ab"); dfid[i] = b->id; }
+                        if (df[i]) { const float v = 0.5f * (sl + sr) * g; fwrite(&v, 4, 1, df[i]); }
+                    }
+                }
                 b->pos += step;
                 uint32_t now_byte = (static_cast<uint32_t>(b->pos) % nframes) * fb;
                 for (uint32_t k = 0; k < b->n_notify; k++) {
@@ -163,7 +236,29 @@ static void SDLCALL sdl3_audio_callback(void *, SDL_AudioStream *stream, int add
     }
     for (uint32_t ev : events_to_signal) rt_signal_event(ev);
     float master = std::clamp(g_sh3_config.master_volume, 0.0f, 1.0f);
-    for (float &s : mixbuf) s = std::clamp(s * master, -1.0f, 1.0f);
+    // Limiter instead of hard clipping (loud overlaps crackled): gain follows the peak instantly and recovers over
+    // ~150 ms, then a soft knee above 0.95 catches what is left. Below the threshold the sound is untouched.
+    static float lim_gain = 1.0f;
+    const float rel = 1.0f - std::exp(-1.0f / (0.15f * static_cast<float>(OUT_RATE)));
+    for (int f = 0; f < frames; f++) {
+        float l = mixbuf[2 * f] * master, r = mixbuf[2 * f + 1] * master;
+        if (audio_nearest()) { mixbuf[2 * f] = std::clamp(l, -1.0f, 1.0f); mixbuf[2 * f + 1] = std::clamp(r, -1.0f, 1.0f); continue; }
+        const float pk = std::max(std::fabs(l), std::fabs(r));
+        const float want = pk > 0.92f ? 0.92f / pk : 1.0f;
+        lim_gain = want < lim_gain ? want : lim_gain + (want - lim_gain) * rel;
+        l *= lim_gain; r *= lim_gain;
+        auto knee = [](float x) {
+            const float ax = std::fabs(x);
+            if (ax <= 0.95f) return x;
+            const float y = 0.95f + 0.05f * std::tanh((ax - 0.95f) / 0.05f);
+            return x < 0.0f ? -y : y;
+        };
+        mixbuf[2 * f] = knee(l); mixbuf[2 * f + 1] = knee(r);
+    }
+    {   // Dev: SH4_AUDIO_DUMP=<file> appends the final mix (raw float32 stereo, OUT_RATE) for A/B listening/analysis.
+        static FILE *dump = [] { const char *e = getenv("SH4_AUDIO_DUMP"); return e ? fopen(e, "wb") : nullptr; }();
+        if (dump) { fwrite(mixbuf.data(), sizeof(float), static_cast<size_t>(frames) * 2u, dump); fflush(dump); }
+    }
     SDL_PutAudioStreamData(stream, mixbuf.data(), frames * 8);
 }
 
@@ -246,8 +341,13 @@ SH3_METHOD(dsb_Lock, 8) {
     if (ARG(6)) MEM32(ARG(6)) = n - first;
     return 0;
 }
+static bool ds_log_on() { static const bool on = getenv("SH4_LOG_DSB") != nullptr; return on; }
 SH3_METHOD(dsb_Play, 4) {
     DsBuf *b = BUF;
+    if (ds_log_on() && !b->playing)
+        rt_log("DSB play id=%d slot=%u rate=%d freq=%d ch=%d bits=%d size=%u flags=0x%X loop=%u notify=%u vol=%d dup=%d",
+               b->id, MEM32(THIS + 4), b->rate, b->freq, b->channels, b->bits, b->size, b->flags, ARG(3) & 1u, b->n_notify,
+               b->volume, (b->flags >> 31) & 1u);
     std::lock_guard<std::mutex> lock(g_ds_mx);
     b->playing = 1;
     b->looping = static_cast<int>(ARG(3) & 1u);
@@ -394,6 +494,8 @@ static uint32_t new_buffer(uint32_t desc) {
     uint32_t flags = MEM32(desc + 4), wfx = MEM32(desc + 16);
     if ((flags & 1u) && g_primary_obj) return g_primary_obj;
     DsBuf *b = new DsBuf();
+    static int s_next_id = 0;
+    b->id = ++s_next_id;
     b->flags = flags;
     if (flags & 1u) {
         b->size = 4; b->channels = 2; b->rate = OUT_RATE; b->bits = 16;
