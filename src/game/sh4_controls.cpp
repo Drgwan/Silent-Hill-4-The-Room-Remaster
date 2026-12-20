@@ -14,6 +14,7 @@
 #include "game_config.h"
 #include "definitive_ui.h"
 #include "sh4_options.h"
+#include "sh4_photo.h"
 #include "../runtime/rt.h"
 
 void dinput_get_right_stick(float *out_x, float *out_y);
@@ -210,6 +211,13 @@ void sh4_controls_frame(void) {
         s_was_focused = focused;
     }
     if (s_test_n < 0) load_test_mouse();
+    if (sh4_photo_active()) {   // photo mode: the mouse flies its camera
+        rt_set_mouse_capture(true);
+        float pdx = 0.0f, pdy = 0.0f;
+        rt_consume_mouse_delta(&pdx, &pdy);
+        if (!getenv("SH3_KEYS")) sh4_photo_mouse(pdx, pdy);
+        return;
+    }
     // The shoulder camera stays on through attacks (the control step pauses during a swing): keep the
     // mouse captured and turning there too - releasing it showed the cursor and dropped clicks mid-combo.
     bool active = sh4_modern_mkb() && (sh4_player_control_active() || sh4_ots_active());

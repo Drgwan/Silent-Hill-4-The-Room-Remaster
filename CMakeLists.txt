@@ -71,6 +71,7 @@ set(SH3_APP_SOURCES
     src/d3d12/d3d12_texreplace.cpp
     src/d3d12/d3d12_hdfont.cpp
     src/d3d12/d3d12_bloom.cpp
+    src/d3d12/d3d12_hdr.cpp
     src/d3d12/d3d12_shader.cpp
     src/d3d12/d3d12_draw.cpp
     src/d3d12/d3d12_interp.cpp
@@ -83,6 +84,7 @@ set(SH3_APP_SOURCES
     src/game/sh4_options.cpp
     src/game/sh4_hd_options.cpp
     src/game/sh4_controls.cpp
+    src/game/sh4_photo.cpp
     src/game/sh4_movie.cpp
 )
 

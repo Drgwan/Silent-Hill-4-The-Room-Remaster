@@ -4,6 +4,7 @@
 // Edition), draws the HD pause menu and small HUD notices (toasts).
 #include "sh4_options.h"
 #include "sh4_controls.h"
+#include "sh4_photo.h"
 #include "game_config.h"
 #include "definitive_ui.h"
 #include "../runtime/rt.h"
@@ -87,6 +88,7 @@ bool sh4_hud_wants_frame(void) {
         if (getenv("SH4_OPEN_OPTIONS")) sh4_options_toggle();
     }
     if (g_open || modern_pause_menu_active() || modern_title_active() || modern_boot_splash_active()) return true;
+    if (sh4_photo_active()) return true;
     if (sh4_crosshair_wanted()) return true;
     if (sh4_hd_pause_enabled() && sh4_saveload_active()) return true;
     char tmp[8];
@@ -94,6 +96,10 @@ bool sh4_hud_wants_frame(void) {
 }
 
 void sh4_hud_render(float vp_x, float vp_y, float vp_w, float vp_h) {
+    if (sh4_photo_active()) {   // photo mode: only its own help / "saved" note
+        sh4_photo_render_ui(vp_x, vp_y, vp_w, vp_h);
+        return;
+    }
     modern_render_boot_splash(vp_x, vp_y, vp_w, vp_h);  // HD boot warning
     modern_render_title_menu(vp_x, vp_y, vp_w, vp_h);   // HD title (hidden while options are open)
     modern_render_pause_menu(vp_x, vp_y, vp_w, vp_h);   // HD pause (hidden while options are open)

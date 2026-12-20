@@ -103,6 +103,7 @@ static bool g_mouse_captured = false;
 static bool g_win_focused = true;
 static float g_mouse_dx = 0.0f;
 static float g_mouse_dy = 0.0f;
+static float g_mouse_wheel = 0.0f;
 static char g_toast_msg[128] = {};
 static Uint64 g_toast_start_ms = 0;
 static int g_game_cursor_frame = -100;
@@ -219,6 +220,12 @@ void rt_set_mouse_capture(bool capture) {
 }
 
 bool rt_is_mouse_captured(void) { return g_mouse_captured; }
+
+float rt_consume_mouse_wheel(void) {
+    float w = g_mouse_wheel;
+    g_mouse_wheel = 0.0f;
+    return w;
+}
 
 void rt_consume_mouse_delta(float *out_dx, float *out_dy) {
     if (out_dx) *out_dx = g_mouse_dx;
@@ -529,6 +536,8 @@ void rt_pump_events(void) {
                 g_prompt_mouse_accum = 0.0f;
                 set_detected_input_device(PROMPT_KEYBOARD);
             }
+        } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+            g_mouse_wheel += e.wheel.y;
         } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             g_prompt_mouse_accum = 0.0f;
             set_detected_input_device(PROMPT_KEYBOARD);

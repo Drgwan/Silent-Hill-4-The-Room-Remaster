@@ -18,6 +18,8 @@ HOOKED_FUNCS = [
     "sub_004F7080",  # camera matrix publish (OTS camera)
     "sub_0055BE90",  # render view from matrix (OTS held through attack / examine cameras)
     "sub_0055BE50",  # projection FOV (OTS FOV kept through those cameras)
+    "sub_004EF980",  # per-frame gameplay steps (photo mode: draw only, free camera)
+    "sub_00567040",  # film grain / dust overlay (PS2 strength: alpha was left on the PS2 0x80 = 1.0 scale)
     "sub_00561A20",  # room collision mesh set (OTS camera only casts against a loaded mesh)
     "sub_005415E0",  # weapon target search (free aim: the enemy under the crosshair)
     "sub_00536BA0",  # Henry's sound pan / volume (shoulder camera: from Henry, so footsteps are centred)

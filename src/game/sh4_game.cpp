@@ -18,6 +18,7 @@
 #include "../runtime/rt.h"
 #include "game_config.h"
 #include "game_addrs.h"
+#include "sh4_photo.h"
 #include "definitive_edition.h"
 #include "definitive_ui.h"
 #include "sh4_options.h"
@@ -1194,14 +1195,40 @@ extern "C" void sub_0055BE90(void) {   // render view := matrix (shoulder camera
         if (m != s_m || c != s_c) rt_log("SH4VIEW f=%d mat=%08X from %08X", rt_frame, m, c);
         s_m = m; s_c = c;
     }
-    sh4_ots_override_view(MEM32(g_esp + 4u), MEM32(g_esp));
+    if (!sh4_photo_active()) sh4_ots_override_view(MEM32(g_esp + 4u), MEM32(g_esp));
     sub_0055BE90_gen();
+}
+
+// Per-frame gameplay steps (menu dispatcher + step table 0x0062BD00[frame mode]). Photo mode replaces the
+// frame with "draw only, our camera" (sh4_photo.cpp).
+extern "C" void sub_004EF980_gen(void);
+// Film grain (mode 1) and dust specks (mode 0): 0x00567040(mode, strength). The strength comes from the room
+// data on the PS2 alpha scale (0x80 = opaque) and the PC port used it as a D3D alpha (0xFF = opaque), so the
+// grain was drawn at half the strength the PS2 shows (measured against PCSX2: frame-to-frame grain 0.42 vs
+// 0.64 mean, doubled 0.72). Doubling restores the PS2 look; SH4_GRAIN_PC=1 keeps the PC port's strength.
+extern "C" void sub_00567040_gen(void);
+extern "C" void sub_00567040(void) {
+    static const bool pc_strength = getenv("SH4_GRAIN_PC") != nullptr;
+    if (!pc_strength) {
+        int32_t a = static_cast<int32_t>(MEM32(g_esp + 8u));
+        if (a > 0) MEM32(g_esp + 8u) = static_cast<uint32_t>(a * 2 > 0xFF ? 0xFF : a * 2);
+    }
+    sub_00567040_gen();
+}
+
+extern "C" void sub_004EF980(void) {
+    if (sh4_photo_frame_step()) {
+        g_esp += 4u;   // ret
+        return;
+    }
+    sub_004EF980_gen();
 }
 extern "C" void sub_0055BE50_gen(void);
 extern "C" void sub_0055BE50(void) {   // projection FOV
     float fov = MEMF(g_esp + 4u);
-    float o = sh4_ots_override_fov(fov);
+    float o = sh4_photo_active() ? fov : sh4_ots_override_fov(fov);
     if (o != fov) MEMF(g_esp + 4u) = o;
+    sh4_photo_note_fov(o);
     sub_0055BE50_gen();
 }
 extern "C" void sub_0052F260_gen(void);

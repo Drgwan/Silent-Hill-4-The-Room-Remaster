@@ -9,6 +9,7 @@
 #include "ui_lang.h"
 #include "game_config.h"
 #include "sh4_options.h"
+#include "sh4_photo.h"
 #include "../runtime/rt.h"
 #include "../d3d12/d3d12_upscaler.h"
 #include "../d3d12/d3d12_raytracing.h"
@@ -746,6 +747,10 @@ enum OptId : int {
     OPT_RESOLUTION,
     OPT_VSYNC,
     OPT_FPS_CAP,
+    OPT_HDR10_MODE,
+    OPT_HDR10_PEAK,
+    OPT_HDR10_PAPER,
+    OPT_HDR10_HIGHLIGHTS,
     OPT_WIDESCREEN_HOR,
     OPT_UI_WIDESCREEN,
     OPT_UPSCALER,
@@ -1091,6 +1096,12 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_SCREEN_MODE,    OPT_KIND_ENUM, "Screen Mode",           "Switch between Windowed, Borderless, and Full Screen display.");
         push(OPT_RESOLUTION,     OPT_KIND_ENUM, "Resolution",            "The resolution SH4 renders at (native up to 4K). With DLSS or FSR on, it is upscaled to your screen.");
         push(OPT_VSYNC,          OPT_KIND_ENUM, "VSync",                 "Synchronizes frame presentation with your monitor refresh rate.");
+        push(OPT_HDR10_MODE,     OPT_KIND_ENUM, "HDR",                   "Real HDR on an HDR display. The picture keeps its look and its darkness: only lamps, fire, lit windows and screens - what is bright against its surroundings - shine brighter. Menus and subtitles stay at normal brightness.");
+        if (g_sh3_config.hdr_output) {
+            push(OPT_HDR10_PEAK,       OPT_KIND_SLIDER, "HDR Peak Brightness", "How bright the brightest highlights get. Auto uses what your display reports; lower it if bright lights look clipped or washed out.");
+            push(OPT_HDR10_PAPER,      OPT_KIND_SLIDER, "HDR Paper White",     "Brightness of the normal picture, menus and subtitles in HDR. Raise it in a bright room, lower it in the dark.");
+            push(OPT_HDR10_HIGHLIGHTS, OPT_KIND_ENUM,   "HDR Highlights",      "How much the brightest lights are boosted. Off shows the SDR picture on the HDR display.");
+        }
         push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Frame Rate",            "30 FPS is the original. 60 FPS runs the game itself at 60 (camera, Henry, controls), with speeds kept as made: moves are scaled and the few systems built for 30 (street traffic, some monsters) keep their 30 updates. Combine it with Frame Generation for 120.");
         push(OPT_CINEMA_BARS,    OPT_KIND_ENUM, "Cutscene Borders",      "On: the original black borders in story scenes. Off: scenes fill the screen.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "On: wide resolutions show extra picture at the sides with the original vertical view. Off: Silent Hill 4's PC behaviour (the whole view is zoomed out).");
@@ -1117,7 +1128,7 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_HDR_GFX_LIGHTING, OPT_KIND_HEADER, "MODERN LIGHTING", "");
         push(OPT_PP_LIGHTING,      OPT_KIND_ENUM,   "Per-Pixel Lighting",    "Lights Henry, monsters and objects per pixel instead of per vertex, with the game's own lights: smoother, more defined shading without the blotchy look of 2004 vertex lighting.");
         push(OPT_BLOOM,            OPT_KIND_ENUM,   "Light Glow (Bloom)",    "A soft glow around lamps, lit windows and screens - what stands out from its dark surroundings glows, as the eye sees it. Drawn under the film grain and HUD.");
-        push(OPT_FILM_GRAIN,       OPT_KIND_ENUM,   "Film Grain",            "Silent Hill 4's film grain. Frame Generation has to guess the grain in its in-between frames, which can look like shimmering or melting in motion - turn it off for the cleanest image with Frame Generation.");
+        push(OPT_FILM_GRAIN,       OPT_KIND_ENUM,   "Film Grain",            "Silent Hill 4's film grain, at the strength of the original PlayStation 2 version (the PC port drew it at half strength). Frame Generation has to guess the grain in its in-between frames, which can look like shimmering or melting in motion - turn it off for the cleanest image with Frame Generation.");
         push(OPT_HDR_GFX_POST,     OPT_KIND_HEADER, "POST-PROCESSING & CALIBRATION", "");
         push(OPT_POSTPROCESS,      OPT_KIND_ENUM,   "Post-Processing",       "Toggles DirectX 12 adaptive sharpening and subtle color grading.");
         push(OPT_GAMMA,            OPT_KIND_SLIDER, "Gamma",                 "Adjusts overall display brightness and gamma curve.");
@@ -1254,6 +1265,13 @@ static const char *sh4_locked_reason(OptId id) {
         return st.dxr_supported ? nullptr : "Ray tracing needs a DXR-capable GPU.";
     case OPT_FPS_CAP:
         return nullptr;
+    case OPT_HDR10_MODE:
+    case OPT_HDR10_PEAK:
+    case OPT_HDR10_PAPER:
+    case OPT_HDR10_HIGHLIGHTS:
+        if (!st.hdr_display && !getenv("SH4_HDR_FORCE"))
+            return "Your display is not in HDR mode. Turn on 'Use HDR' in Windows (Settings > System > Display), then come back here.";
+        return nullptr;
     case OPT_FOV_OTS:
     case OPT_FOV_AIM:
         if (!g_sh3_config.sh4_modern_mkb || g_sh3_config.camera_mode != CAM_OTS)
@@ -1274,7 +1292,7 @@ static const char *sh4_locked_reason(OptId id) {
 static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_t = nullptr) {
     if (out_slider_t) *out_slider_t = 0.0f;
     if (sh4_locked_reason(id)) {
-        snprintf(buf, cap, "%s", "Coming Soon");
+        snprintf(buf, cap, "%s", (id >= OPT_HDR10_MODE && id <= OPT_HDR10_HIGHLIGHTS) ? "Unavailable" : "Coming Soon");
         return;
     }
     if (id == OPT_SH4_GAME_OPTIONS) {
@@ -1397,6 +1415,31 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
     case OPT_POSTPROCESS:    snprintf(buf, cap, "%s", g_sh3_config.dx12_postprocess ? "On" : "Off"); break;
     case OPT_FILM_GRAIN:     snprintf(buf, cap, "%s", g_sh3_config.dx12_film_grain ? "On" : "Off"); break;
     case OPT_PP_LIGHTING:    snprintf(buf, cap, "%s", g_sh3_config.dx12_pp_lighting ? "On" : "Off (Original)"); break;
+    case OPT_HDR10_MODE:
+        snprintf(buf, cap, "%s", g_sh3_config.hdr_output ? "On" : "Off");
+        break;
+    case OPT_HDR10_PEAK: {
+        float disp = g_sh3_config.stats.hdr_display_peak > 1.0f ? g_sh3_config.stats.hdr_display_peak : 1000.0f;
+        float v = g_sh3_config.hdr_peak_nits >= 1.0f ? g_sh3_config.hdr_peak_nits : disp;
+        if (out_slider_t) *out_slider_t = clamp_f((v - 400.0f) / (4000.0f - 400.0f), 0.0f, 1.0f);
+        char tmp[96];
+        if (g_sh3_config.hdr_peak_nits >= 1.0f) snprintf(tmp, sizeof(tmp), "%.0f %s", v, ui_text_raw("nits"));
+        else snprintf(tmp, sizeof(tmp), "%s %.0f", ui_text_raw("Auto"), v);   // short: slider rows have little room
+        snprintf(buf, cap, "%s", ui_display(tmp));   // composed Arabic: shape + order it for drawing
+        break;
+    }
+    case OPT_HDR10_PAPER: {
+        float v = clamp_f(g_sh3_config.hdr_paper_white, 80.0f, 400.0f);
+        if (out_slider_t) *out_slider_t = (v - 80.0f) / (400.0f - 80.0f);
+        char tmp[64];
+        snprintf(tmp, sizeof(tmp), "%.0f %s", v, ui_text_raw("nits"));
+        snprintf(buf, cap, "%s", ui_display(tmp));
+        break;
+    }
+    case OPT_HDR10_HIGHLIGHTS:
+        snprintf(buf, cap, "%s", g_sh3_config.hdr_highlights <= 0.001f ? "Off" : g_sh3_config.hdr_highlights < 0.75f ? "Low"
+                                 : g_sh3_config.hdr_highlights < 1.5f ? "Medium" : "High");
+        break;
     case OPT_BLOOM:
         snprintf(buf, cap, "%s", g_sh3_config.dx12_bloom <= 0.001f ? "Off" : g_sh3_config.dx12_bloom < 0.75f ? "Low"
                                  : g_sh3_config.dx12_bloom < 1.5f ? "Medium" : "High");
@@ -1551,6 +1594,22 @@ static void set_opt_slider_norm(OptId id, float t, bool play_tick) {
     if (sh4_locked_reason(id)) return;
     t = clamp_f(t, 0.0f, 1.0f);
     switch (id) {
+    case OPT_HDR10_PEAK: {
+        float v = floorf((400.0f + t * (4000.0f - 400.0f)) / 50.0f + 0.5f) * 50.0f;
+        if (fabsf(v - g_sh3_config.hdr_peak_nits) > 0.5f) {
+            g_sh3_config.hdr_peak_nits = v;
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
+    case OPT_HDR10_PAPER: {
+        float v = floorf((80.0f + t * (400.0f - 80.0f)) / 10.0f + 0.5f) * 10.0f;
+        if (fabsf(v - g_sh3_config.hdr_paper_white) > 0.5f) {
+            g_sh3_config.hdr_paper_white = v;
+            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
+        }
+        break;
+    }
     case OPT_FLASHLIGHT_BOOST: {
         float v = 0.5f + t * (2.2f - 0.5f);
         v = floorf(v * 20.0f + 0.5f) / 20.0f;
@@ -1660,6 +1719,41 @@ static void step_opt_row(OptId id, int delta) {
         g_sh3_config.vsync = !g_sh3_config.vsync;
         play_opt_sfx(5u);
         sh3_save_config();
+        break;
+    case OPT_HDR10_MODE:
+        g_sh3_config.hdr_output = !g_sh3_config.hdr_output;   // the renderer switches the swapchain after this frame
+        play_opt_sfx(5u);
+        sh3_save_config();
+        build_opt_rows_for_tab(OPT_TAB_DISPLAY);   // the HDR sliders appear / disappear
+        for (int r = 0; r < g_opt.row_count; r++) {
+            if (g_opt.rows[r].id == OPT_HDR10_MODE) {
+                g_opt.sel_row = r;
+                g_opt.active_row = g_opt.pointer_mode ? -1 : r;
+                break;
+            }
+        }
+        break;
+    case OPT_HDR10_PEAK: {
+        float disp = g_sh3_config.stats.hdr_display_peak > 1.0f ? g_sh3_config.stats.hdr_display_peak : 1000.0f;
+        float cur = g_sh3_config.hdr_peak_nits >= 1.0f ? g_sh3_config.hdr_peak_nits : disp;
+        set_opt_slider_norm(OPT_HDR10_PEAK, (cur + static_cast<float>(delta) * 100.0f - 400.0f) / (4000.0f - 400.0f), true);
+        sh3_save_config();
+        break;
+    }
+    case OPT_HDR10_PAPER:
+        set_opt_slider_norm(OPT_HDR10_PAPER, (g_sh3_config.hdr_paper_white + static_cast<float>(delta) * 10.0f - 80.0f) / (400.0f - 80.0f), true);
+        sh3_save_config();
+        break;
+    case OPT_HDR10_HIGHLIGHTS: {
+        static const float kLv[4] = {0.0f, 0.5f, 1.0f, 2.0f};
+        int pos = 2;
+        for (int i = 0; i < 4; i++) if (fabsf(kLv[i] - g_sh3_config.hdr_highlights) < 0.05f) pos = i;
+        pos = (pos + (delta < 0 ? -1 : 1) + 4) % 4;
+        g_sh3_config.hdr_highlights = kLv[pos];
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    }
         break;
     case OPT_FPS_CAP: {
         static const int kRates[5] = {30, 60, 120, 144, 240};
@@ -3533,8 +3627,11 @@ bool sh4_hd_options_is_open(void) { return g_opt.active; }
 // ======================================================================================
 namespace {
 
-enum Sh4PauseItem : int { SH4P_RESUME = 0, SH4P_OPTIONS, SH4P_MAP, SH4P_SCRAPBOOK, SH4P_QUIT, SH4P_COUNT };
-const char *kSh4PauseLabels[SH4P_COUNT] = {"Resume", "Options", "Map", "Scrap Book", "Quit To Title"};
+// Item ids 0..4 are SH4's own pause items (executed natively); Photo Mode is ours. kSh4PauseOrder = shown order.
+enum Sh4PauseItem : int { SH4P_RESUME = 0, SH4P_OPTIONS, SH4P_MAP, SH4P_SCRAPBOOK, SH4P_QUIT, SH4P_PHOTO, SH4P_COUNT };
+const char *kSh4PauseLabels[SH4P_COUNT] = {"Resume", "Options", "Map", "Scrap Book", "Quit To Title", "Photo Mode"};
+const int kSh4PauseOrder[SH4P_COUNT] = {SH4P_RESUME, SH4P_OPTIONS, SH4P_MAP, SH4P_SCRAPBOOK, SH4P_PHOTO, SH4P_QUIT};
+int p4_pos(int item) { for (int k = 0; k < SH4P_COUNT; k++) if (kSh4PauseOrder[k] == item) return k; return 0; }
 
 struct Sh4PauseUi {
     bool initialized = false;
@@ -3550,6 +3647,7 @@ struct Sh4PauseUi {
     Uint64 action_ms = 0;
     bool map_enabled = true;
     bool was_in_options = false;
+    bool photo_after_close = false;   // Photo Mode: close like Resume, then photo mode starts
     float item_glow[SH4P_COUNT] = {};
     float quit_glow[2] = {};
     NormRect item_rects[SH4P_COUNT] = {};
@@ -3614,6 +3712,11 @@ float modern_pause_blur_strength(void) {
 int sh4_pause_tick(bool map_enabled, int *out_sfx) {
     *out_sfx = 0;
     Uint64 now = SDL_GetTicks();
+    if ((!g_p4.initialized || rt_frame - g_p4.last_tick_frame > 4) && sh4_photo_frames_since_end() < 30) {
+        // The key / button that closed photo mode reached SH4 as "pause": resume right away, no menu.
+        g_p4.initialized = false;
+        return SH4P_RESUME;
+    }
     if (!g_p4.initialized || rt_frame - g_p4.last_tick_frame > 4) {
         g_p4 = Sh4PauseUi{};
         g_p4.initialized = true;
@@ -3638,6 +3741,7 @@ int sh4_pause_tick(bool map_enabled, int *out_sfx) {
     if (g_p4.closing) {
         if (now - g_p4.close_ms >= static_cast<Uint64>(kP4CloseTotal * 1000.0f)) {
             g_p4.initialized = false;
+            if (g_p4.photo_after_close) sh4_photo_request();
             return SH4P_RESUME;
         }
         return -1;
@@ -3705,9 +3809,10 @@ int sh4_pause_tick(bool map_enabled, int *out_sfx) {
 
     if (cancel_t) { *out_sfx = 0x9C40; p4_begin_close(now); return -1; }
     if (up_t || down_t) {
-        int dir = up_t ? -1 : 1, s = g_p4.selected;
+        int dir = up_t ? -1 : 1, pos = p4_pos(g_p4.selected), s = g_p4.selected;
         for (int k = 0; k < SH4P_COUNT; k++) {
-            s = (s + dir + SH4P_COUNT) % SH4P_COUNT;
+            pos = (pos + dir + SH4P_COUNT) % SH4P_COUNT;
+            s = kSh4PauseOrder[pos];
             if (p4_item_enabled(s)) break;
         }
         if (s != g_p4.selected) { g_p4.selected = s; *out_sfx = 0x9C40; }
@@ -3716,6 +3821,7 @@ int sh4_pause_tick(bool map_enabled, int *out_sfx) {
     if (confirm_t) {
         switch (g_p4.selected) {
         case SH4P_RESUME: *out_sfx = 0x9C48; p4_begin_close(now); break;
+        case SH4P_PHOTO: *out_sfx = 0x9C48; g_p4.photo_after_close = true; p4_begin_close(now); break;
         case SH4P_OPTIONS: *out_sfx = 0x9C48; sh4_options_open_from_pause(); break;
         case SH4P_MAP:
         case SH4P_SCRAPBOOK:
@@ -3828,7 +3934,7 @@ void modern_render_pause_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
         const float isz = 47.0f * scale, itr = 2.2f * scale;
         const float first = vp_y + vp_h * 0.395f, step = vp_h * 0.0665f;
         for (int i = 0; i < SH4P_COUNT; i++) {
-            float ry = first + static_cast<float>(i) * step;
+            float ry = first + static_cast<float>(p4_pos(i)) * step;
             float tw = measure_tracked_text(serif, isz, itr, kSh4PauseLabels[i]);
             float hw = std::max(tw * 0.5f + 42.0f * scale, 112.0f * scale);
             g_p4.item_rects[i] = {(cx - hw) / disp_w, (ry - step * 0.46f) / disp_h, (cx + hw) / disp_w, (ry + step * 0.46f) / disp_h};

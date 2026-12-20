@@ -144,6 +144,8 @@ struct UpscalerState {
     uint32_t hudless_rt_w = 0;
     uint32_t hudless_rt_h = 0;
     D3D12_RESOURCE_STATES hudless_rt_state = D3D12_RESOURCE_STATE_COMMON;
+    ID3D12Resource *hudless_out = nullptr;            // what frame generation gets (HDR10 copy when HDR is on)
+    D3D12_RESOURCE_STATES *hudless_out_state = nullptr;
 
     ID3D12Resource *noise_scratch_rt = nullptr;
     D3D12MA::Allocation *noise_scratch_alloc = nullptr;
@@ -572,7 +574,7 @@ static bool ensure_ffx_fg_ctx(uint32_t disp_w, uint32_t disp_h, uint32_t render_
     ffxCreateContextDescFrameGenerationHudless hudless{};
     hudless.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_HUDLESS;
     hudless.header.pNext = &backend.header;
-    hudless.hudlessBackBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    hudless.hudlessBackBufferFormat = dx_hdr_on() ? FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM : FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
 
     ffxCreateContextDescFrameGenerationVersion ver{};
     ver.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
@@ -585,7 +587,7 @@ static bool ensure_ffx_fg_ctx(uint32_t disp_w, uint32_t disp_h, uint32_t render_
     desc.flags = g_dx.temporal.depth_reversed ? static_cast<uint32_t>(FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED) : 0u;
     desc.displaySize = {disp_w, disp_h};
     desc.maxRenderSize = {req_rw, req_rh};
-    desc.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    desc.backBufferFormat = dx_hdr_on() ? FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM : FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
 
     ffxReturnCode_t rc = g_up.p_ffxCreateContext(&g_up.ffx_fg_ctx, &desc.header, nullptr);
     if (rc != FFX_API_RETURN_OK || !g_up.ffx_fg_ctx) {
@@ -748,10 +750,10 @@ static void sl_set_dlssg_active(bool enable, uint32_t mvec_w, uint32_t mvec_h, u
     opt.mvecDepthHeight = mvec_h;
     opt.colorWidth = disp_w;
     opt.colorHeight = disp_h;
-    opt.colorBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+    opt.colorBufferFormat = dx_sc_format();
     opt.mvecBufferFormat = DXGI_FORMAT_R16G16_FLOAT;
     opt.depthBufferFormat = DXGI_FORMAT_R32G8X24_TYPELESS;
-    opt.hudLessBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+    opt.hudLessBufferFormat = dx_sc_format();
     sl::Result r = g_up.p_slDLSSGSetOptions(kSlViewport, opt);
     if (r == sl::Result::eOk) {
         g_up.sl_dlssg_active_opt = enable;
@@ -847,6 +849,7 @@ static bool is_gameplay_fg_eligible(void) {
 }
 
 static void render_hudless_buffer(float vp_x, float vp_y, float vp_w, float vp_h, const float blit_consts[12]) {
+    g_up.hudless_out = nullptr;
     if (g_up.hudless_src_srv < 0 || !g_dx.blit_pso || !g_dx.blit_rs) return;
     ensure_hudless_rt(g_dx.sc_w, g_dx.sc_h);
     if (!g_up.hudless_rt) return;
@@ -887,13 +890,22 @@ static void render_hudless_buffer(float vp_x, float vp_y, float vp_w, float vp_h
     g_dx.cmd->SetGraphicsRoot32BitConstants(1, 12, hc, 0);
     g_dx.cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     g_dx.cmd->DrawInstanced(3, 1, 0, 0);
+    g_up.hudless_out = g_up.hudless_rt;
+    g_up.hudless_out_state = &g_up.hudless_rt_state;
+    if (dx_hdr_on()) {   // frame generation works on the HDR10 swapchain: give it the HUD-less image in HDR10 too
+        dx_transition(g_up.hudless_rt, &g_up.hudless_rt_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        D3D12_RESOURCE_STATES *st = nullptr;
+        ID3D12Resource *h = dx_hdr_convert_hudless(g_up.hudless_rt_srv, g_dx.sc_w, g_dx.sc_h, &st);
+        g_up.hudless_out = h;
+        g_up.hudless_out_state = st;
+    }
 }
 
 static HRESULT create_swapchain_for_kind(FgSwapchainKind kind, HWND hwnd, uint32_t w, uint32_t h, IDXGISwapChain3 **out_sc) {
     DXGI_SWAP_CHAIN_DESC1 scd{};
     scd.Width = w;
     scd.Height = h;
-    scd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    scd.Format = dx_sc_format();
     scd.SampleDesc.Count = 1;
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     scd.BufferCount = DX12_FRAMES;
@@ -1031,6 +1043,7 @@ static void destroy_current_swapchain(void) {
     for (uint32_t i = 0; i < DX12_FRAMES; i++) {
         g_dx.sc_buffers[i].Reset();
     }
+    dx_hdr_release_buffers();
     g_dx.swapchain.Reset();
 
     if (g_up.ffx_fg_sc_ctx && g_up.p_ffxDestroyContext) {
@@ -1404,6 +1417,7 @@ void dx_upscaler_sync_swapchain_if_needed(void) {
     }
     g_dx.swapchain = new_sc;
     g_dx.frame_idx = g_dx.swapchain->GetCurrentBackBufferIndex();
+    dx_hdr_set_color_space();
     dx_rebuild_swapchain_rtvs();
     dx_temporal_reset_history();
     g_up.fg_running_now = false;
@@ -1868,9 +1882,9 @@ void dx_upscaler_set_hudless_source(int srv_cpu_slot, uint32_t w, uint32_t h) {
 
 // Dev: the HUD-less colour handed to frame generation this frame (for SH3_SHOT comparisons), or null.
 ID3D12Resource *dx_upscaler_dev_hudless(D3D12_RESOURCE_STATES **state) {
-    if (!g_up.fg_running_now || !g_up.hudless_rt) return nullptr;
-    *state = &g_up.hudless_rt_state;
-    return g_up.hudless_rt;
+    if (!g_up.fg_running_now || !g_up.hudless_out) return nullptr;
+    *state = g_up.hudless_out_state;
+    return g_up.hudless_out;
 }
 
 void dx_upscaler_prepare_present(float vp_x, float vp_y, float vp_w, float vp_h, const float blit_consts[12]) {
@@ -1887,7 +1901,7 @@ void dx_upscaler_prepare_present(float vp_x, float vp_y, float vp_w, float vp_h,
     if (g_up.active_fg_sc == FG_SC_DLSS_G) {
         if (eligible && g_up.cur_frame_token && g_up.p_slSetTagForFrame) {
             render_hudless_buffer(vp_x, vp_y, vp_w, vp_h, blit_consts);
-            if (g_up.hudless_rt) {
+            if (g_up.hudless_out) {
                 uint32_t rw = g_dx.mvec_rt_w;
                 uint32_t rh = g_dx.mvec_rt_h;
                 sl_submit_common_constants(rw, rh);
@@ -1895,13 +1909,13 @@ void dx_upscaler_prepare_present(float vp_x, float vp_y, float vp_w, float vp_h,
                 D3D12_RESOURCE_STATES read_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
                 dx_transition(depth_res, depth_state, read_state);
                 dx_transition(g_dx.mvec_rt, &g_dx.mvec_rt_state, read_state);
-                dx_transition(g_up.hudless_rt, &g_up.hudless_rt_state, read_state);
+                dx_transition(g_up.hudless_out, g_up.hudless_out_state, read_state);
 
                 sl::Extent mv_ext{0, 0, rw, rh};
                 sl::Extent disp_ext{0, 0, g_dx.sc_w, g_dx.sc_h};
                 sl::Resource r_depth(sl::ResourceType::eTex2d, depth_res, static_cast<uint32_t>(read_state));
                 sl::Resource r_mvec(sl::ResourceType::eTex2d, g_dx.mvec_rt, static_cast<uint32_t>(read_state));
-                sl::Resource r_hudless(sl::ResourceType::eTex2d, g_up.hudless_rt, static_cast<uint32_t>(read_state));
+                sl::Resource r_hudless(sl::ResourceType::eTex2d, g_up.hudless_out, static_cast<uint32_t>(read_state));
 
                 sl::ResourceTag tags[3] = {
                     sl::ResourceTag(&r_depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &mv_ext),
@@ -1929,10 +1943,10 @@ void dx_upscaler_prepare_present(float vp_x, float vp_y, float vp_w, float vp_h,
             bool run_fg = false;
             if (eligible) {
                 render_hudless_buffer(vp_x, vp_y, vp_w, vp_h, blit_consts);
-                if (g_up.hudless_rt) {
+                if (g_up.hudless_out) {
                     dx_transition(depth_res, depth_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                     dx_transition(g_dx.mvec_rt, &g_dx.mvec_rt_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                    dx_transition(g_up.hudless_rt, &g_up.hudless_rt_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    dx_transition(g_up.hudless_out, g_up.hudless_out_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                     run_fg = true;
                 }
             }
@@ -1946,7 +1960,7 @@ void dx_upscaler_prepare_present(float vp_x, float vp_y, float vp_w, float vp_h,
             cfg.frameGenerationCallbackUserContext = &g_up.ffx_fg_ctx;
             cfg.frameGenerationEnabled = run_fg;
             cfg.allowAsyncWorkloads = false;
-            cfg.HUDLessColor = run_fg ? ffxApiGetResourceDX12(g_up.hudless_rt, FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{};
+            cfg.HUDLessColor = run_fg ? ffxApiGetResourceDX12(g_up.hudless_out, FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{};
             cfg.flags = 0u;
             cfg.onlyPresentGenerated = false;
             cfg.generationRect.left = static_cast<int32_t>(vp_x);

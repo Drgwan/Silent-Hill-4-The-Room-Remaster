@@ -167,6 +167,7 @@ bool rt_should_quit(void);
 void rt_set_mouse_capture(bool capture);
 bool rt_is_mouse_captured(void);
 void rt_consume_mouse_delta(float *out_dx, float *out_dy);
+float rt_consume_mouse_wheel(void);   // wheel notches since the last call
 bool rt_mouse_button_down(int button);
 bool rt_window_focused(void);
 void rt_show_toast(const char *msg);

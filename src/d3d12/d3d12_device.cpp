@@ -519,8 +519,11 @@ void dx_finish_rt_resize(uint32_t prev_rt, uint32_t prev_ds, uint32_t prev_flag)
 static void create_swapchain_rtvs(void) {
     for (uint32_t i = 0; i < DX12_FRAMES; i++) {
         g_dx.sc_buffers[i].Reset();
-        HRESULT hr = g_dx.swapchain->GetBuffer(i, IID_PPV_ARGS(&g_dx.sc_buffers[i]));
+        ComPtr<ID3D12Resource> real;
+        HRESULT hr = g_dx.swapchain->GetBuffer(i, IID_PPV_ARGS(&real));
         if (FAILED(hr)) rt_fatal("SwapChain::GetBuffer(%u) failed (hr=0x%08X)", i, static_cast<unsigned>(hr));
+        // HDR: the renderer keeps drawing SDR into a stand-in; the last pass converts it into `real`
+        g_dx.sc_buffers[i] = dx_hdr_wrap_buffer(i, real, g_dx.sc_w, g_dx.sc_h);
         g_dx.sc_rtvs[i] = dx_rtv_cpu(static_cast<int>(i));
         g_dx.device->CreateRenderTargetView(g_dx.sc_buffers[i].Get(), nullptr, g_dx.sc_rtvs[i]);
     }
@@ -537,8 +540,9 @@ static void resize_swapchain(uint32_t new_w, uint32_t new_h) {
     dx_flush_gpu();
     dx_upscaler_pre_resize();
     for (uint32_t i = 0; i < DX12_FRAMES; i++) g_dx.sc_buffers[i].Reset();
+    dx_hdr_release_buffers();
     UINT flags = g_dx.tearing_supported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
-    HRESULT hr = g_dx.swapchain->ResizeBuffers(DX12_FRAMES, new_w, new_h, DXGI_FORMAT_R8G8B8A8_UNORM, flags);
+    HRESULT hr = g_dx.swapchain->ResizeBuffers(DX12_FRAMES, new_w, new_h, dx_sc_format(), flags);
     if (FAILED(hr)) {
         rt_log("DX12 ResizeBuffers(%ux%u) failed (hr=0x%08X)", new_w, new_h, static_cast<unsigned>(hr));
         return;
@@ -548,6 +552,48 @@ static void resize_swapchain(uint32_t new_w, uint32_t new_h) {
     g_dx.frame_idx = g_dx.swapchain->GetCurrentBackBufferIndex();
     create_swapchain_rtvs();
     dx_upscaler_post_resize(new_w, new_h);
+    dx_aa_on_sc_resize();
+}
+
+// HDR on/off (option, or the window moved to / from an HDR display): same swapchain, new buffer format.
+static void hdr_switch_if_needed(void) {
+    static const char *flips = getenv("SH4_HDR_FLIP_FRAMES");   // dev: "a,b,..." toggle the HDR option at those frames
+    if (flips) {
+        static int done = 0, k = 0;
+        k = 0;
+        for (const char *p = flips; p && *p; k++) {
+            if (k == done && rt_frame >= atoi(p)) {
+                g_sh3_config.hdr_output = !g_sh3_config.hdr_output;
+                rt_log("HDR: dev flip -> option %d", g_sh3_config.hdr_output ? 1 : 0);
+                done++;
+                break;
+            }
+            p = strchr(p, ',');
+            if (p) p++;
+        }
+    }
+    dx_hdr_query_display(false);
+    bool want = dx_hdr_wanted();
+    if (want == dx_hdr_on() || !g_dx.swapchain) return;
+    dx_flush_gpu();
+    dx_upscaler_pre_resize();
+    for (uint32_t i = 0; i < DX12_FRAMES; i++) g_dx.sc_buffers[i].Reset();
+    dx_hdr_release_buffers();
+    dx_hdr_set_on(want);
+    UINT flags = g_dx.tearing_supported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    HRESULT hr = g_dx.swapchain->ResizeBuffers(DX12_FRAMES, g_dx.sc_w, g_dx.sc_h, dx_sc_format(), flags);
+    if (FAILED(hr)) {
+        rt_log("HDR: switching the swapchain to %s failed (hr=0x%08X); staying SDR", want ? "HDR10" : "SDR", static_cast<unsigned>(hr));
+        dx_hdr_mark_failed();
+        dx_hdr_set_on(false);
+        hr = g_dx.swapchain->ResizeBuffers(DX12_FRAMES, g_dx.sc_w, g_dx.sc_h, dx_sc_format(), flags);
+        if (FAILED(hr)) rt_fatal("DX12 ResizeBuffers back to SDR failed (hr=0x%08X)", static_cast<unsigned>(hr));
+    }
+    rt_log("HDR: output %s", dx_hdr_on() ? "on (HDR10)" : "off (SDR)");
+    dx_hdr_set_color_space();
+    g_dx.frame_idx = g_dx.swapchain->GetCurrentBackBufferIndex();
+    create_swapchain_rtvs();
+    dx_upscaler_post_resize(g_dx.sc_w, g_dx.sc_h);
     dx_aa_on_sc_resize();
 }
 
@@ -2505,6 +2551,8 @@ void dx_init_core(void) {
     hr = dx_upscaler_create_swapchain(hwnd, g_dx.sc_w, g_dx.sc_h, &g_dx.swapchain);
     if (FAILED(hr)) rt_fatal("CreateSwapChainForHwnd failed (hr=0x%08X)", static_cast<unsigned>(hr));
     g_dx.frame_idx = g_dx.swapchain->GetCurrentBackBufferIndex();
+    dx_hdr_query_display(true);
+    dx_hdr_set_color_space();
     create_swapchain_rtvs();
 
     hr = g_dx.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_dx.fence));
@@ -2956,6 +3004,12 @@ static void capture_swapchain_ppm(ID3D12Resource *sc_res, D3D12_RESOURCE_STATES 
     D3D12_RANGE range{0, static_cast<SIZE_T>(total)};
     if (SUCCEEDED(rb_buf->Map(0, &range, reinterpret_cast<void **>(&mapped)))) {
         FILE *f = fopen(path, "wb");
+        if (f && rd.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+            fprintf(f, "R10 %u %u\n", w, h);
+            for (uint32_t y = 0; y < h; y++) fwrite(mapped + static_cast<size_t>(y) * fp.Footprint.RowPitch, 4, w, f);
+            fclose(f);
+            f = nullptr;
+        }
         if (f) {
             fprintf(f, "P6 %u %u 255\n", w, h);
             std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3u);
@@ -2976,6 +3030,75 @@ static void capture_swapchain_ppm(ID3D12Resource *sc_res, D3D12_RESOURCE_STATES 
         rb_buf->Unmap(0, &no_write);
     }
     rb_buf.Reset();
+    rb_alloc->Release();
+}
+
+// Photo mode screenshots: the next presented frame (without the HD UI) is saved as PNG through WIC.
+static char g_shot_req_path[260] = {};
+void dx_request_screenshot(const char *path) { snprintf(g_shot_req_path, sizeof(g_shot_req_path), "%s", path ? path : ""); }
+
+static bool save_png_wic(const char *path, uint32_t w, uint32_t h, const uint8_t *rgba, uint32_t pitch) {
+    static bool com_ok = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || true;
+    (void)com_ok;
+    ComPtr<IWICImagingFactory> fac;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac)))) return false;
+    wchar_t wpath[260];
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 260);
+    ComPtr<IWICStream> st;
+    ComPtr<IWICBitmapEncoder> enc;
+    ComPtr<IWICBitmapFrameEncode> frm;
+    if (FAILED(fac->CreateStream(&st)) || FAILED(st->InitializeFromFilename(wpath, GENERIC_WRITE)) ||
+        FAILED(fac->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || FAILED(enc->Initialize(st.Get(), WICBitmapEncoderNoCache)) ||
+        FAILED(enc->CreateNewFrame(&frm, nullptr)) || FAILED(frm->Initialize(nullptr)) || FAILED(frm->SetSize(w, h)))
+        return false;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppRGB;
+    if (FAILED(frm->SetPixelFormat(&fmt))) return false;
+    std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3u);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) {
+            const uint8_t *s = rgba + static_cast<size_t>(y) * pitch + 4u * x;
+            uint8_t *d = rgb.data() + (static_cast<size_t>(y) * w + x) * 3u;
+            d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
+        }
+    if (fmt == GUID_WICPixelFormat24bppBGR)
+        for (size_t i = 0; i < rgb.size(); i += 3) std::swap(rgb[i], rgb[i + 2]);
+    return SUCCEEDED(frm->WritePixels(h, w * 3u, static_cast<UINT>(rgb.size()), rgb.data())) && SUCCEEDED(frm->Commit()) &&
+           SUCCEEDED(enc->Commit());
+}
+
+static void save_screenshot_png(ID3D12Resource *res, D3D12_RESOURCE_STATES *state, uint32_t w, uint32_t h, const char *path) {
+    D3D12_RESOURCE_DESC rd = res->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT nrows = 0;
+    UINT64 row_sz = 0, total = 0;
+    g_dx.device->GetCopyableFootprints(&rd, 0, 1, 0, &fp, &nrows, &row_sz, &total);
+    D3D12_RESOURCE_DESC rbd{};
+    rbd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rbd.Width = total; rbd.Height = 1; rbd.DepthOrArraySize = 1; rbd.MipLevels = 1;
+    rbd.SampleDesc.Count = 1;
+    rbd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> rb;
+    D3D12MA::Allocation *rb_alloc = nullptr;
+    D3D12MA::ALLOCATION_DESC ad{};
+    ad.HeapType = D3D12_HEAP_TYPE_READBACK;
+    if (FAILED(g_dx.allocator->CreateResource(&ad, &rbd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, &rb_alloc, IID_PPV_ARGS(&rb)))) return;
+    D3D12_RESOURCE_STATES prev = *state;
+    dx_transition(res, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+    src.pResource = res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = rb.Get(); dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; dst.PlacedFootprint = fp;
+    g_dx.cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    dx_transition(res, state, prev);
+    dx_flush_and_reopen_cmd();
+    uint8_t *mapped = nullptr;
+    D3D12_RANGE range{0, static_cast<SIZE_T>(total)};
+    if (SUCCEEDED(rb->Map(0, &range, reinterpret_cast<void **>(&mapped)))) {
+        bool ok = save_png_wic(path, w, h, mapped, fp.Footprint.RowPitch);
+        rt_log("Photo %s -> %s (%ux%u)", ok ? "saved" : "FAILED", path, w, h);
+        D3D12_RANGE none{0, 0};
+        rb->Unmap(0, &none);
+    }
+    rb.Reset();
     rb_alloc->Release();
 }
 
@@ -3215,7 +3338,18 @@ void dx_present_frame(void) {
         }
     }
 
+    if (g_shot_req_path[0]) {   // photo mode: the picture without the HD UI
+        save_screenshot_png(sc_res, &sc_state, g_dx.sc_w, g_dx.sc_h, g_shot_req_path);
+        g_shot_req_path[0] = '\0';
+        g_dx.cmd->OMSetRenderTargets(1, &sc_rtv, FALSE, nullptr);
+    }
+    if (dx_hdr_on()) {
+        dx_hdr_snapshot_scene(sc_res, &sc_state);   // the frame before the HD UI: tells the HDR pass what is UI
+        g_dx.cmd->OMSetRenderTargets(1, &sc_rtv, FALSE, nullptr);
+    }
     render_imgui_overlay(vp_x, vp_y, vp_w, vp_h);
+    D3D12_RESOURCE_STATES hdr_state = D3D12_RESOURCE_STATE_PRESENT;
+    ID3D12Resource *hdr_res = dx_hdr_compose(sc_res, &sc_state, &hdr_state);
     dx_upscaler_prepare_present(vp_x, vp_y, vp_w, vp_h, blit_consts);
     dx_temporal_end_frame();
     rt_update_cursor_visibility();
@@ -3246,6 +3380,10 @@ void dx_present_frame(void) {
             else
                 snprintf(path, sizeof(path), "%s\\frame_%05d.ppm", shot_dir, rt_frame);
             capture_swapchain_ppm(sc_res, &sc_state, g_dx.sc_w, g_dx.sc_h, path);
+            if (hdr_res && getenv("SH4_SHOT_HDR")) {   // dev: the HDR10 output as raw R10G10B10A2 words
+                snprintf(path, sizeof(path), "%s\\hdr_%05d.r10", shot_dir, rt_frame);
+                capture_swapchain_ppm(hdr_res, &hdr_state, g_dx.sc_w, g_dx.sc_h, path);
+            }
             D3D12_RESOURCE_STATES *hl_st = nullptr;
             if (getenv("SH4_SHOT_HUDLESS")) {
                 if (ID3D12Resource *hl = dx_upscaler_dev_hudless(&hl_st)) {
@@ -3257,6 +3395,7 @@ void dx_present_frame(void) {
     }
 
     dx_transition(sc_res, &sc_state, D3D12_RESOURCE_STATE_PRESENT);
+    if (hdr_res) dx_transition(hdr_res, &hdr_state, D3D12_RESOURCE_STATE_PRESENT);
     HRESULT hr = g_dx.cmd->Close();
     if (FAILED(hr)) rt_fatal("DX12 cmd->Close failed on Present (hr=0x%08X)", static_cast<unsigned>(hr));
     ID3D12CommandList *lists[1] = {g_dx.cmd.Get()};
@@ -3300,6 +3439,7 @@ void dx_present_frame(void) {
         resize_swapchain(nw, nh);
     }
     dx_upscaler_sync_swapchain_if_needed();
+    hdr_switch_if_needed();
     g_dx.frame_idx = g_dx.swapchain->GetCurrentBackBufferIndex();
 
     if (const char *exit_at = getenv("SH3_EXIT_AFTER_FRAMES")) {

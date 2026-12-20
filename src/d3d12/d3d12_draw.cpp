@@ -493,6 +493,48 @@ void dx_draw_primitive_up(uint32_t prim_type, uint32_t prim_count, uint32_t data
     uint32_t nverts = prim_verts(prim_type, prim_count);
     uint32_t bytes = nverts * stride;
 
+    {   // dev (SH4_LOG_GRAIN): SH4's film-grain quad list - vertices, colours, blend - every ~300 frames
+        static const bool lg = getenv("SH4_LOG_GRAIN") != nullptr;
+        static uint32_t last = 0;
+        DxRes *t0 = res_of(g_dev->tex[0]);
+        if (lg && g_dev->vs == 0x144u && t0 && t0->w == 128u && t0->h == 128u && g_dx.frame_serial - last > 300u) {
+            last = g_dx.frame_serial;
+            const uint32_t *rs = g_dev->rs;
+            rt_log("GRAIN tex0 fmt=%u dxgi=%d mem=%08X pitch=%u size=%u levels=%u pal=%u hd=%d", t0->fmt, static_cast<int>(t0->dxgi_fmt), t0->mem,
+                   t0->pitch, t0->size, t0->levels, t0->pal_idx, t0->hd_srv);
+            rt_log("GRAIN gamma opt=%08X", MEM32(0x01091AECu));
+            rt_log("GRAIN fx 120=%d 122=%d 124=%d 126=%d 128=%d", (int16_t)MEM16(0x00FCA120u), (int16_t)MEM16(0x00FCA122u),
+                   (int16_t)MEM16(0x00FCA124u), (int16_t)MEM16(0x00FCA126u), (int16_t)MEM16(0x00FCA128u));
+            rt_log("GRAIN f=%u prim=%u n=%u stride=%u ret=%08X %08X %08X %08X blend=%u sb=%u db=%u op=%u ate=%u aref=%u tf=%08X "
+                   "c0=%u/%u/%u a0=%u/%u/%u c1=%u a1=%u addr=%u/%u filt=%u/%u",
+                   g_dx.frame_serial, prim_type, nverts, stride, MEM32(g_esp), MEM32(g_esp + 4u), MEM32(g_esp + 8u), MEM32(g_esp + 12u),
+                   rs[27], rs[19], rs[20], rs[171], rs[15], rs[24], rs[60],
+                   g_dev->tss[0][1], g_dev->tss[0][2], g_dev->tss[0][3], g_dev->tss[0][4], g_dev->tss[0][5], g_dev->tss[0][6],
+                   g_dev->tss[1][1], g_dev->tss[1][4], g_dev->tss[0][13], g_dev->tss[0][14], g_dev->tss[0][16], g_dev->tss[0][17]);
+            if (DxRes *s0 = res_of(t0->surf[0][0]); s0 && s0->mem && s0->pitch) t0 = s0;   // texel data lives in the level surface
+            if (t0->mem && t0->pitch) {
+                double sum[4] = {}; uint32_t mn[4] = {255, 255, 255, 255}, mx[4] = {};
+                const uint8_t *px = static_cast<const uint8_t *>(GPTR(t0->mem));
+                uint32_t bpp = t0->pitch / t0->w;
+                for (uint32_t y = 0; y < t0->h; y++)
+                    for (uint32_t x = 0; x < t0->w; x++)
+                        for (uint32_t c = 0; c < bpp && c < 4u; c++) {
+                            uint32_t b = px[y * t0->pitch + x * bpp + c];
+                            sum[c] += b; if (b < mn[c]) mn[c] = b; if (b > mx[c]) mx[c] = b;
+                        }
+                double n = static_cast<double>(t0->w) * t0->h;
+                rt_log("GRAIN tex fmt=%u bpp=%u mem=%08X mean %.1f %.1f %.1f %.1f min %u %u %u %u max %u %u %u %u", t0->fmt, bpp, t0->mem,
+                       sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, mn[0], mn[1], mn[2], mn[3], mx[0], mx[1], mx[2], mx[3]);
+            }
+            const uint8_t *v = static_cast<const uint8_t *>(GPTR(data_va));
+            for (uint32_t i = 0; i < nverts && i < 12u; i++) {
+                const float *f = reinterpret_cast<const float *>(v + i * stride);
+                uint32_t c; memcpy(&c, v + i * stride + 16, 4);
+                rt_log("GRAIN  v%u %.1f %.1f %.3f %.3f col=%08X uv=%.4f %.4f", i, f[0], f[1], f[2], f[3], c, f[5], f[6]);
+            }
+        }
+    }
+
     D3D12_VERTEX_BUFFER_VIEW vbvs[16] = {};
     bool has_stream[16] = {};
     vbvs[0].BufferLocation = upload_ring_copy(GPTR(data_va), bytes, 16u);
@@ -502,7 +544,8 @@ void dx_draw_primitive_up(uint32_t prim_type, uint32_t prim_count, uint32_t data
 
     DrawMotionInfo mvi{data_va | 0x80000000u, 0u, 0u, stride, prim_count};
     int rhw = 0;
-    if (prepare_draw(prim_type, vbvs, has_stream, &mvi, &rhw)) {
+    bool prepared = prepare_draw(prim_type, vbvs, has_stream, &mvi, &rhw);
+    if (prepared) {
         if ((g_dx.mvec_rt_bound || dx_aa_is_msaa_bound()) && dx_rt_is_active() && dx_is_scene_3d_eligible()) {
             const uint8_t *ptrs[16] = {};
             uint32_t strides[16] = {};

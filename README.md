@@ -84,6 +84,8 @@ Building the installer yourself: `powershell -ExecutionPolicy Bypass -File scrip
 * **PC Port Fixes:** restored hauntings, proper widescreen menus, 30 FPS+ cutscenes, crash fixes.
 * **Languages:** English, French, German, Italian and Spanish from Options, plus **Arabic** (community translation, see below) — loaded from its own folder, so the game's files stay untouched.
 * **HD Texture Packs:** put PNGs in `Silent Hill 4\remaster\textures\` named after a texture's id and the game draws them instead (any resolution, originals untouched). Find ids with the dev dump (`SH4_TEX_DUMP=1` writes every texture to `remaster\texture_dump\`).
+* **HDR:** real HDR10 output on HDR displays (Options → Display → HDR). The picture keeps its original look and darkness; only lamps, fire and lit windows shine brighter. Off by default.
+* **Photo Mode:** from the pause menu — the game stands still, a free camera, no HUD, screenshots saved as PNG to `Silent Hill 4\screenshots\`.
 * **Config File:** settings save automatically to an `.ini` inside your game folder.
 
 ### Arabic / العربية

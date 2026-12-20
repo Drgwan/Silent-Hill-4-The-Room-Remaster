@@ -152,6 +152,9 @@ struct Sh3RuntimeStats {
     char upscaler_status_msg[128] = "";
     char adapter_name[128] = "Initializing DX12...";
     bool dxr_supported = false;
+    bool hdr_display = false;          // the window's monitor is in HDR mode (Windows 'Use HDR')
+    bool hdr_active = false;           // HDR10 swapchain in use right now
+    float hdr_display_peak = 0.0f;     // reported peak luminance (nits)
     bool dxr_active = false;
     uint32_t dxr_tier = 0;
     uint32_t dxr_tri_count = 0;
@@ -202,6 +205,12 @@ struct Sh3Config {
     float dx12_bloom = 1.0f;
     bool dx12_film_grain = true;    // SH4's film grain (off: nothing for frame generation to smear)        // Modern lighting: bloom / light glow strength (0 = off, 1 = default, 2 = strong)   // Modern lighting: SH4's character/object lighting per pixel instead of per vertex   // HD texture packs (.dds): largest size used (1024 / 2048 / 4096); less VRAM
     float dx12_gamma = 1.0f;
+    // HDR output (HDR10 / PQ) on HDR displays. Off by default. Dark and mid tones stay at paper white; only
+    // what stands out bright (lamps, fire, lit windows) is expanded toward the peak brightness.
+    bool hdr_output = false;
+    float hdr_peak_nits = 0.0f;       // 0 = the display's reported peak
+    float hdr_paper_white = 200.0f;   // brightness of SDR white (UI, mid tones)
+    float hdr_highlights = 1.0f;      // highlight expansion strength (0 = none, 1 = default, 2 = strong)
     bool dx12_mvec_enable = true;
     bool dx12_force_jitter = false;
     int dx12_jitter_phase = 16;

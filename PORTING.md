@@ -175,6 +175,44 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   the repo. Decoder pitfall: the code->offset table ends where the first glyph's data starts (0x1D9C codes in
   the original file, 0x1BD8 in the Arabic one); reading past it decodes glyph data as offsets (noise glyphs).
   Verified: New Game intro text pixel-identical in layout and smoother, Arabic intro joined and clean.
+- **HDR output (`src/d3d12/d3d12_hdr.cpp`, Display -> HDR, off by default).** HDR10 swapchain (R10G10B10A2, PQ,
+  BT.2020). Everything keeps drawing SDR into stand-in buffers handed out as `g_dx.sc_buffers`; after the HD UI one
+  pass converts to the real buffer: SDR picture at paper white (default 200 nits), highlight expansion only where
+  a pixel is bright (knee 0.55, max(luma, colour) blend) AND brighter than its surroundings (16-tap ring average),
+  up to the peak (display's MaxLuminance by default). A copy taken right before ImGui marks UI pixels (never
+  expanded). Frame generation: DLSS-G/FSR-FG get the swapchain format and an HDR10 HUD-less copy. Switching =
+  ResizeBuffers with the new format + SetColorSpace1 (also when the window moves to an SDR monitor). Verified
+  hidden: mapping matches SDR exactly below the knee (mean 5.3 vs 5.3 nits), lamps/tubes boosted, HD title UI
+  untouched, HUD-less == presented frame with DLSS-G on, on/off toggles live. Dev: `SH4_HDR_FORCE=1`,
+  `SH4_SHOT_HDR=1` (raw hdr_*.r10, decode with hdrdec.py), `SH4_HDR_DEBUG=1` (expansion/UI mask view),
+  `SH4_HDR_FLIP_FRAMES=a,b`. Not seen on a real HDR screen by me - user check.
+- **PS2 comparison (PCSX2, user's own disc + BIOS).** Harness: `Tools\sh4dev\work\ps2drv.py` runs a portable
+  PCSX2 2.8.2 (`Tools\pcsx2`, software renderer, muted) on an invisible Windows desktop and takes keys/screenshot
+  commands from a file (`ps2step.py` = one step + brightened preview). Save states: title, nightmare start, Room 302
+  wake-up. PAL disc: Cross = K confirm, Circle = L back. PS2 brightness option (default 5) adds +16 to the picture;
+  at default the PS2 nightmare matches the plain PC render (percentiles within a few levels).
+- **Film grain at PS2 strength (wrapper `sub_00567040`).** Screen effects per world come from table `0x00611F90`
+  (12 bytes: grain, dust, flicker, wave, blur; alt table `0x00612030`; world 10 forces all), eased into
+  `0x00FCA120..128` by `0x00432FE0` and drawn by `0x00432F60`: grain/dust `0x00567040(mode, a)` (mode 1 halves a:
+  world 1 = 0x20 -> 0x10), flicker `0x00565A00`, blur `0x00565C30` (colour 0x808080, a <= 0x80), wave `0x00568080`
+  (0x80808080 colours). The values are on the PS2 0x80 = 1.0 alpha scale and the PC port feeds them to D3D as
+  /255, so the grain (a black RGB / noise-alpha 128x128 texture, 40x30 cells) was half as strong as on the PS2.
+  Measured in the nightmare bedroom: grain-only frame-to-frame change PS2 0.64, PC 0.42, doubled 0.73. The wrapper
+  doubles `a` (`SH4_GRAIN_PC=1` = old strength). Flicker/blur/wave use the same scale but only run in scripted
+  events and world 10 - not compared against the PS2 yet, left unchanged. `SH4_LOG_GRAIN=1` logs the draw.
+- The original PC brightness option (`0x01091AEC`, per-channel gamma byte/10, applied by `0x005212E0` through
+  SetGammaRamp) does nothing in the remaster (`dev_SetGammaRamp` is a stub); brightness is the HD Gamma option.
+- **Photo mode (`src/game/sh4_photo.cpp`, pause menu item).** Wraps the per-frame step runner `0x004EF980`: in
+  photo mode it applies our camera through SH4's own view setters (`0x0055BE90` matrix at `0x00FD5AC0`,
+  `0x0055BE50` FOV, `0x0055BDF0`) and runs only the DRAW steps of the play table `0x0062BC78`: `0x004F0990,
+  0x004EF640, 0x004EF660, 0x004EF670, 0x004EF900` (Henry), `0x004EF6D0` (room + monsters), `0x004EF6F0,
+  0x0052AF60, 0x004EF760, 0x004F09E0, 0x004EF940`; skipped: camera `0x004EF7C0`, player/input `0x004EF870/880`,
+  `0x004F81B0`, menus `0x004F9110`. Two frames 1 s apart are identical (nothing moves); found with the dev
+  `SH4_PHOTO_STEPSETS` bisection. The exit key reaches SH4 as "pause": the HD pause resumes at once within 30
+  frames of leaving. PNG via WIC from the frame before the HD UI. Dev: `SH4_PHOTO_TEST`, `SH4_PHOTO_EYE`,
+  `SH4_LOG_PHOTO`.
+- **Anisotropic filtering:** already in (Graphics -> Anisotropic Filtering, 16x, on by default) - A/B in Room 302
+  differs in ~4,000 px at 1366x768 (walls at an angle).
 - **Audio mixer (`src/audio/dsound8_sdl3.cpp`).** SH4 plays its sound through a few DirectSound buffers: per-scene
   48 kHz stereo streams (`demo\*.sh4`, compressed: scene music, ambience and the DIALOGUE mixed together), 22050 Hz
   mono effect/ambience buffers (`sound\sound.pac`, plain WAVs; flags 0x2C0), 32000 / 14962 / 16374 Hz menu sounds and

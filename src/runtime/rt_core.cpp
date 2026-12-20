@@ -619,6 +619,10 @@ void sh3_save_config(void) {
     fprintf(f, "hd_font=%d\n", g_sh3_config.hd_font);
     fprintf(f, "dx12_pp_lighting=%d\n", g_sh3_config.dx12_pp_lighting ? 1 : 0);
     fprintf(f, "dx12_bloom=%.2f\n", g_sh3_config.dx12_bloom);
+    fprintf(f, "hdr_output=%d\n", g_sh3_config.hdr_output ? 1 : 0);
+    fprintf(f, "hdr_peak_nits=%.0f\n", g_sh3_config.hdr_peak_nits);
+    fprintf(f, "hdr_paper_white=%.0f\n", g_sh3_config.hdr_paper_white);
+    fprintf(f, "hdr_highlights=%.2f\n", g_sh3_config.hdr_highlights);
     fprintf(f, "dx12_film_grain=%d\n", g_sh3_config.dx12_film_grain ? 1 : 0);
     fprintf(f, "dx12_gamma=%.3f\n", g_sh3_config.dx12_gamma);
     fprintf(f, "dx12_mvec_enable=%d\n", g_sh3_config.dx12_mvec_enable ? 1 : 0);
@@ -771,6 +775,10 @@ static void read_ini(void) {
         if (sscanf(line, " dx12_pp_lighting = %u", &a) == 1) g_sh3_config.dx12_pp_lighting = a != 0;
         if (sscanf(line, " dx12_film_grain = %u", &a) == 1) g_sh3_config.dx12_film_grain = a != 0;
         if (sscanf(line, " dx12_bloom = %f", &fv) == 1 && fv >= 0.0f && fv <= 2.0f) g_sh3_config.dx12_bloom = fv;
+        if (sscanf(line, " hdr_output = %u", &a) == 1) g_sh3_config.hdr_output = (a != 0);
+        if (sscanf(line, " hdr_peak_nits = %f", &fv) == 1 && fv >= 0.0f && fv <= 10000.0f) g_sh3_config.hdr_peak_nits = fv;
+        if (sscanf(line, " hdr_paper_white = %f", &fv) == 1 && fv >= 80.0f && fv <= 500.0f) g_sh3_config.hdr_paper_white = fv;
+        if (sscanf(line, " hdr_highlights = %f", &fv) == 1 && fv >= 0.0f && fv <= 2.0f) g_sh3_config.hdr_highlights = fv;
         if (sscanf(line, " dx12_gamma = %f", &fv) == 1 && fv >= 0.5f && fv <= 2.0f) g_sh3_config.dx12_gamma = fv;
         if (sscanf(line, " dx12_mvec_enable = %u", &a) == 1) g_sh3_config.dx12_mvec_enable = (a != 0);
         if (sscanf(line, " dx12_upscaler = %u", &a) == 1 && a <= 3) g_sh3_config.dx12_upscaler = static_cast<int>(a);
