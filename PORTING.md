@@ -200,6 +200,11 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   Measured in the nightmare bedroom: grain-only frame-to-frame change PS2 0.64, PC 0.42, doubled 0.73. The wrapper
   doubles `a` (`SH4_GRAIN_PC=1` = old strength). Flicker/blur/wave use the same scale but only run in scripted
   events and world 10 - not compared against the PS2 yet, left unchanged. `SH4_LOG_GRAIN=1` logs the draw.
+- PS2 reference positions: PS2 player struct at EE `0x0045CDC0` (same layout as PC: +0x40 x, +0x48 z, +0x84 yaw;
+  Room 302 coordinates are identical to PC). `Tools\sh4dev\work\ps2nav.py pos|face|goto` reads it from a fresh
+  slot-1 save state (zip, eeMemory.bin zstd) and steers Henry. Bathroom (room 3) is a fixed look-around spot at
+  (0, -19.6, 15.5) on both versions - the cleanest A/B view. Room 302 colours at PS2 default brightness: blacks
+  lifted (5th percentile 16 vs 8) and highlights softer (99th 97 vs 117) than the plain PC render.
 - The original PC brightness option (`0x01091AEC`, per-channel gamma byte/10, applied by `0x005212E0` through
   SetGammaRamp) does nothing in the remaster (`dev_SetGammaRamp` is a stub); brightness is the HD Gamma option.
 - **Photo mode (`src/game/sh4_photo.cpp`, pause menu item).** Wraps the per-frame step runner `0x004EF980`: in
@@ -305,6 +310,13 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
     For wide presets SH4 sets zoom = (4/3)/aspect (zooms out both ways); the `0x00429DF0` wrapper scales
     +0x48 by the same factor so the vertical view matches 4:3 and only the sides widen (measured: equal
     object height at 4:3 and 16:9; 1366x768/1920x1080/2560x1440 frame identically). Dev log `SH4_LOG_PROJ=1`.
+  - Picture proportions (`aspect_fix`, Display -> Picture Proportions, default Correct): SH4's camera setup
+    `0x0041D600` returns the view ratio +0x48 = 0.78125 (4:3, same as the PS2 camera) or 0.5825 when its resolution
+    byte `0x01091AF0` >= 2. Since the preset is stored in that byte (all 16:9 presets are >= 2), the Hor+ wrapper
+    scaled the already-wide 0.5825 a second time: the whole 3D view was ~1.34x too tall (PS2 bathroom tiles
+    45x49 px vs ours 48x63; 48x48 after the fix). The wrapper now starts from 0.78125. Shoulder camera keeps its
+    on-screen height (it solves the vertical FOV from P[5]); its horizontal view is now the true slider angle.
+    Stretched = old look. PS2 camera object found in PCSX2 RAM: fov 0.9599, zoom 1, ratio 0.7812, near 50.
   - Dev logging: `SH4_LOG_STATE=1`, `SH4_LOG_STATS=N`, `SH4_LOG_XF=N` (D3D calls during frame N).
   - Not yet: MSAA, ray tracing (shaders assume standard depth), HUD-less input for DLSS (HUD is in the same buffer).
 

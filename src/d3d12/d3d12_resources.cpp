@@ -613,6 +613,63 @@ static void gpu_readback_to_mem(ID3D12Resource *src_gpu, D3D12_RESOURCE_STATES *
     rb_alloc->Release();
 }
 
+// Dev: write a GPU render target (8-bit 4-channel) to a binary PPM (RGB) + a PGM of its alpha.
+void res_dev_dump_rt(DxRes *r, const char *path) {
+    if (!r) return;
+    res_ensure_gpu(r);
+    D3D12_RESOURCE_STATES *st = nullptr;
+    ID3D12Resource *gpu = res_gpu_resource(r, &st);
+    if (!gpu || !st) return;
+    std::vector<uint8_t> buf(static_cast<size_t>(r->w) * r->h * 4u);
+    dx_begin_frame_if_needed();
+    D3D12_RESOURCE_DESC rd = gpu->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT nrows = 0;
+    UINT64 row_sz = 0, total = 0;
+    g_dx.device->GetCopyableFootprints(&rd, 0, 1, 0, &fp, &nrows, &row_sz, &total);
+    D3D12_RESOURCE_DESC rbd{};
+    rbd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rbd.Width = total; rbd.Height = 1; rbd.DepthOrArraySize = 1; rbd.MipLevels = 1;
+    rbd.SampleDesc.Count = 1; rbd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> rb;
+    D3D12MA::Allocation *rba = nullptr;
+    D3D12MA::ALLOCATION_DESC ad{};
+    ad.HeapType = D3D12_HEAP_TYPE_READBACK;
+    if (FAILED(g_dx.allocator->CreateResource(&ad, &rbd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, &rba, IID_PPV_ARGS(&rb)))) return;
+    D3D12_RESOURCE_STATES prev = *st;
+    dx_transition(gpu, st, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION s{}, d{};
+    s.pResource = gpu; s.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; s.SubresourceIndex = 0;
+    d.pResource = rb.Get(); d.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; d.PlacedFootprint = fp;
+    g_dx.cmd->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
+    dx_transition(gpu, st, prev);
+    dx_flush_and_reopen_cmd();
+    uint8_t *m = nullptr;
+    D3D12_RANGE range{0, static_cast<SIZE_T>(total)};
+    if (SUCCEEDED(rb->Map(0, &range, reinterpret_cast<void **>(&m)))) {
+        for (uint32_t y = 0; y < std::min<uint32_t>(r->h, nrows); y++)
+            memcpy(&buf[static_cast<size_t>(y) * r->w * 4u], m + y * fp.Footprint.RowPitch, r->w * 4u);
+        D3D12_RANGE nw{0, 0};
+        rb->Unmap(0, &nw);
+    }
+    rb.Reset();
+    rba->Release();
+    const bool bgra = r->dxgi_fmt == DXGI_FORMAT_B8G8R8A8_UNORM || r->dxgi_fmt == DXGI_FORMAT_B8G8R8X8_UNORM;
+    if (FILE *f = fopen(path, "wb")) {
+        fprintf(f, "P6\n%u %u\n255\n", r->w, r->h * 2u);   // top: RGB, bottom: alpha as grey
+        for (size_t i = 0; i < static_cast<size_t>(r->w) * r->h; i++) {
+            uint8_t px[3] = {buf[i * 4 + (bgra ? 2 : 0)], buf[i * 4 + 1], buf[i * 4 + (bgra ? 0 : 2)]};
+            fwrite(px, 1, 3, f);
+        }
+        for (size_t i = 0; i < static_cast<size_t>(r->w) * r->h; i++) {
+            uint8_t px[3] = {buf[i * 4 + 3], buf[i * 4 + 3], buf[i * 4 + 3]};
+            fwrite(px, 1, 3, f);
+        }
+        fclose(f);
+        rt_log("SHADOW dump %ux%u fmt=%d -> %s", r->w, r->h, static_cast<int>(r->dxgi_fmt), path);
+    }
+}
+
 void res_snapshot_front(void) {
     DxRes *bb = res_of(g_dev->backbuffer);
     if (!bb) return;

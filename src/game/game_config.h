@@ -165,6 +165,7 @@ struct Sh3RuntimeStats {
 struct Sh3Config {
     bool modern_mode = true;   // SH4: Definitive (HD pause) by default
     bool widescreen_fix = true;
+    bool aspect_fix = true;      // Hor+ starts from SH4's 4:3 view ratio (fixes the ~1.34x vertical stretch)
     bool widescreen_override = false;
     bool modern_ui_widescreen = true;
     bool show_overlay = false;

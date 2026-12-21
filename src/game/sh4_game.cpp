@@ -411,7 +411,13 @@ extern "C" void sub_00429DF0(void) {   // camera -> projection 0x00F8D510 / GPU 
         float rw = static_cast<float>(MEM32(0x005D524Cu)), rh = static_cast<float>(MEM32(0x005D5250u));   // render size
         float a = (rw > 0.0f && rh > 0.0f) ? (4.0f / 3.0f) / (rw / rh) : 1.0f;
         if (!g_sh3_config.widescreen_fix || a >= 1.0f) a = 1.0f;
-        float want = s_hp_base_k * a;
+        // SH4's camera setup 0x0041D600 already returns a widescreen ratio (0.5825 instead of the 4:3 0.78125)
+        // when its resolution option byte 0x01091AF0 is >= 2, which every 16:9 preset sets. Scaling that again
+        // squeezed the vertical view a second time: everything was drawn ~1.34x too tall compared to the PS2
+        // (measured against PCSX2: bathroom tiles 48x63 px vs the PS2's 45x49). Start from the 4:3 value.
+        float base = s_hp_base_k;
+        if (g_sh3_config.widescreen_fix && g_sh3_config.aspect_fix && fabsf(base - 0.5825f) < 0.0005f) base = 0.78125f;
+        float want = base * a;
         if (want != k) {
             MEMF(cam + 0x48u) = want;
             MEM32(cam + 0x280u) |= 1u;   // rebuild the cached projection

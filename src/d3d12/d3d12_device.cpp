@@ -3779,7 +3779,22 @@ SH3_METHOD(dev_SetRenderTarget, 3) {
         rt_log("XF f=%d SetRenderTarget(rt=0x%08X owner=0x%08X %ux%u bb=%d, ds=0x%08X)", rt_frame, ARG(1),
                o ? o->obj : 0u, r ? r->w : 0u, r ? r->h : 0u, (g_dev && ARG(1) == g_dev->backbuffer) ? 1 : 0, ARG(2));
     }
-    if (ARG(1)) { res_addref(ARG(1)); if (g_dev->rt) res_release(g_dev->rt); g_dev->rt = ARG(1); }
+    if (ARG(1)) {
+        {   // dev (SH4_DUMP_SHADOW=<dir>): dump a small off-screen render target when the game switches away from it
+            static const char *dump_dir = getenv("SH4_DUMP_SHADOW");
+            static int dumped = 0;
+            DxRes *old = g_dev->rt ? res_of(g_dev->rt) : nullptr;
+            if (dump_dir && dumped < 6 && old && old->is_rt && old->w <= 512u && g_dev->rt != g_dev->backbuffer &&
+                rt_frame >= 1800 && (rt_frame % 600) < 2) {
+                void res_dev_dump_rt(DxRes *r, const char *path);
+                char path[512];
+                snprintf(path, sizeof(path), "%s\\shadow_%05d.ppm", dump_dir, rt_frame);
+                res_dev_dump_rt(old->parent ? old->parent : old, path);
+                dumped++;
+            }
+        }
+        res_addref(ARG(1)); if (g_dev->rt) res_release(g_dev->rt); g_dev->rt = ARG(1);
+    }
     if (ARG(2)) res_addref(ARG(2));
     if (g_dev->ds) res_release(g_dev->ds);
     g_dev->ds = ARG(2);

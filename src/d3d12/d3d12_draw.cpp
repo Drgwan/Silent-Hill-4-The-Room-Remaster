@@ -200,6 +200,31 @@ static bool prepare_draw(uint32_t prim_type, const D3D12_VERTEX_BUFFER_VIEW vbvs
         }
     }
 
+    {   // dev (SH4_LOG_SHADOW): draws into / sampling SH4's small render targets (the realtime shadow map)
+        static const bool ls = getenv("SH4_LOG_SHADOW") != nullptr;
+        if (ls && (g_dx.frame_serial % 300u) == 7u) {
+            const uint32_t *rs = g_dev->rs;
+            DxRes *ro = rt->parent ? rt->parent : rt;
+            int smp = -1;
+            for (int s = 0; s < static_cast<int>(MAX_STAGES); s++) {
+                DxRes *o = bound_tex[s] ? (bound_tex[s]->parent ? bound_tex[s]->parent : bound_tex[s]) : nullptr;
+                if (o && o->is_rt && o->w <= 512u && o != ro) smp = s;
+            }
+            if ((ro->is_rt && ro->w <= 512u && rt != res_of(g_dev->backbuffer)) || smp >= 0) {
+                const int s = smp >= 0 ? smp : 0;
+                rt_log("SHADOW f=%u into=%ux%u%s vs=%X prim=%u zen=%u zw=%u blend=%u sb=%u db=%u op=%u tf=%08X ate=%u aref=%u "
+                       "stage=%d cop=%u ca1=%u ca2=%u aop=%u tci=%08X ttf=%u addr=%u/%u mag=%u t1=%ux%u cop1=%u t0=%ux%u%s srt=%ux%u",
+                       g_dx.frame_serial, rt->w, rt->h, smp >= 0 ? " SAMPLES-RT" : " DRAWS-INTO", g_dev->vs, prim_type, rs[7], rs[14],
+                       rs[27], rs[19], rs[20], rs[171], rs[60], rs[15], rs[24], smp, g_dev->tss[s][1], g_dev->tss[s][2],
+                       g_dev->tss[s][3], g_dev->tss[s][4], g_dev->tss[s][11], g_dev->tss[s][24], g_dev->tss[s][13],
+                       g_dev->tss[s][14], g_dev->tss[s][16], bound_tex[1] ? bound_tex[1]->w : 0u, bound_tex[1] ? bound_tex[1]->h : 0u,
+                       g_dev->tss[1][1], bound_tex[0] ? bound_tex[0]->w : 0u, bound_tex[0] ? bound_tex[0]->h : 0u,
+                       (bound_tex[0] && (bound_tex[0]->is_rt || (bound_tex[0]->parent && bound_tex[0]->parent->is_rt))) ? "rt" : "",
+                       smp >= 0 ? bound_tex[smp]->w : 0u, smp >= 0 ? bound_tex[smp]->h : 0u);
+            }
+        }
+    }
+
     // Film grain (Graphics -> Film Grain): SH4's grain is the first pre-transformed draw into the backbuffer
     // after the 3D world - one alpha-blended triangle list with a 128x128 noise texture. Off skips it (no
     // grain for frame generation to smear between frames).

@@ -752,6 +752,7 @@ enum OptId : int {
     OPT_HDR10_PAPER,
     OPT_HDR10_HIGHLIGHTS,
     OPT_WIDESCREEN_HOR,
+    OPT_ASPECT_FIX,
     OPT_UI_WIDESCREEN,
     OPT_UPSCALER,
     OPT_UPSCALE_QUALITY,
@@ -1105,6 +1106,7 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_FPS_CAP,        OPT_KIND_ENUM, "Frame Rate",            "30 FPS is the original. 60 FPS runs the game itself at 60 (camera, Henry, controls), with speeds kept as made: moves are scaled and the few systems built for 30 (street traffic, some monsters) keep their 30 updates. Combine it with Frame Generation for 120.");
         push(OPT_CINEMA_BARS,    OPT_KIND_ENUM, "Cutscene Borders",      "On: the original black borders in story scenes. Off: scenes fill the screen.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "On: wide resolutions show extra picture at the sides with the original vertical view. Off: Silent Hill 4's PC behaviour (the whole view is zoomed out).");
+        push(OPT_ASPECT_FIX, OPT_KIND_ENUM, "Picture Proportions",    "Correct: the picture has the proportions of the original PlayStation 2 version. Stretched: the earlier look of this remaster, where everything was drawn about a third too tall.");
         push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
         break;
 
@@ -1335,6 +1337,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         }
         break;
     case OPT_WIDESCREEN_HOR: snprintf(buf, cap, "%s", g_sh3_config.widescreen_fix ? "On" : "Off"); break;
+    case OPT_ASPECT_FIX: snprintf(buf, cap, "%s", g_sh3_config.aspect_fix ? "Correct" : "Stretched"); break;
     case OPT_UI_WIDESCREEN:  snprintf(buf, cap, "%s", g_sh3_config.modern_ui_widescreen ? "On" : "Off"); break;
 
     case OPT_UPSCALER: {
@@ -1768,6 +1771,11 @@ static void step_opt_row(OptId id, int delta) {
     }
     case OPT_WIDESCREEN_HOR:
         g_sh3_config.widescreen_fix = !g_sh3_config.widescreen_fix;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_ASPECT_FIX:
+        g_sh3_config.aspect_fix = !g_sh3_config.aspect_fix;
         play_opt_sfx(5u);
         sh3_save_config();
         break;

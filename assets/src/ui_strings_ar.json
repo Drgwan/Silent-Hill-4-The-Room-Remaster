@@ -315,5 +315,9 @@
  "Hide help: H / X button": "إخفاء المساعدة: H / زر X",
  "Back to the game: Esc / B button": "العودة إلى اللعبة: Esc / زر B",
  "Photo saved:": "تم حفظ الصورة:",
- "Silent Hill 4's film grain, at the strength of the original PlayStation 2 version (the PC port drew it at half strength). Frame Generation has to guess the grain in its in-between frames, which can look like shimmering or melting in motion - turn it off for the cleanest image with Frame Generation.": "حبيبات الفيلم في Silent Hill 4، بنفس قوتها في نسخة PlayStation 2 الأصلية (نسخة الحاسب كانت ترسمها بنصف القوة). يضطر توليد الإطارات إلى تخمين الحبيبات في الإطارات الوسيطة، وقد يبدو ذلك كوميض أو ذوبان أثناء الحركة - أوقفها للحصول على أنقى صورة مع توليد الإطارات."
+ "Silent Hill 4's film grain, at the strength of the original PlayStation 2 version (the PC port drew it at half strength). Frame Generation has to guess the grain in its in-between frames, which can look like shimmering or melting in motion - turn it off for the cleanest image with Frame Generation.": "حبيبات الفيلم في Silent Hill 4، بنفس قوتها في نسخة PlayStation 2 الأصلية (نسخة الحاسب كانت ترسمها بنصف القوة). يضطر توليد الإطارات إلى تخمين الحبيبات في الإطارات الوسيطة، وقد يبدو ذلك كوميض أو ذوبان أثناء الحركة - أوقفها للحصول على أنقى صورة مع توليد الإطارات.",
+ "Picture Proportions": "تناسب الصورة",
+ "Correct: the picture has the proportions of the original PlayStation 2 version. Stretched: the earlier look of this remaster, where everything was drawn about a third too tall.": "صحيح: الصورة بنفس تناسب نسخة PlayStation 2 الأصلية. ممطوط: الشكل السابق لهذه النسخة المحسنة، حيث كان كل شيء يُرسم أطول بنحو الثلث.",
+ "Correct": "صحيح",
+ "Stretched": "ممطوط"
 }
