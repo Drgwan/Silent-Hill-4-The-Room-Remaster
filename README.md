@@ -16,7 +16,7 @@
 
 ---
 
-**Silent Hill 4: The Room — Remaster** brings the original 2004 PC version of Silent Hill 4 over to native Windows x64 and DirectX 12 with high/uncapped FPS, modern upscaling, an over-the-shoulder camera toggle, reworked HD UI and fixes for the old PC port.
+**Silent Hill 4: The Room — Remaster** brings the original 2004 PC version of Silent Hill 4 over to native Windows x64 and DirectX 12 with true 60 FPS (120 with Frame Generation), modern upscaling, an over-the-shoulder camera toggle, reworked HD UI and fixes for the old PC port.
 
 > [!IMPORTANT]
 > **This project is in active development and is not playable yet.** There is no release to download right now. Star / watch the repo to get notified when the first build is out. See [Progress](#progress) below.
@@ -114,7 +114,7 @@ Building the installer yourself: `powershell -ExecutionPolicy Bypass -File scrip
   <img src="assets/announcement_page2.png" alt="Silent Hill 4: The Room — Remaster Features" width="820" />
 </p>
 
-* **Native x64 + DirectX 12 Engine:** high/uncapped FPS, widescreen and up to 4K, HD UI and splash screens.
+* **Native x64 + DirectX 12 Engine:** true 60 FPS (120 with Frame Generation), widescreen and up to 4K, HD UI and splash screens.
 * **Upscaling & Frame Gen:** NVIDIA DLSS, DLAA, Reflex and DLSS Frame Generation, AMD FSR and FSR Frame Generation, plus anti-aliasing options.
 * **Camera Modes:** **Classic Camera** by default, with an optional **Over-the-Shoulder (OTS) Camera** you can toggle in Options.
 * **UI Modes:** switch between a **Modern UI** and the **Classic Original UI** anytime.
@@ -144,7 +144,7 @@ Easiest: download their archive and pick it on the installer's *mod downloads* p
 | Generated C compiles to a native x64 library (MSVC) | ✅ 0 errors |
 | Boot to title screen on the DirectX 12 renderer | ✅ Logos, intro movie and main menu run natively (x64 / DX12) |
 | Main menu → New Game → gameplay | ✅ Every world playable (Room 302, subway, forest, water prison, building, home, hospital, past, last) |
-| Frame-rate decoupling (unlocked FPS without the old 60 FPS patch bugs) | ✅ 30 / 60 FPS: game logic stays on its 30 Hz tick; Henry, enemies, props, escalators and cutscenes keep their original speed (final boss: same movement and attack rate at 30 and 60) |
+| Real 60 FPS (without the old 60 FPS patch bugs) | ✅ 30 / 60 FPS: the game runs at 60 with its timing corrected; Henry, enemies, props, escalators and cutscenes keep their original speed (final boss: same movement and attack rate at 30 and 60) |
 | Controller support + button prompts | ✅ |
 | 4K / widescreen, AA / DLAA, DLSS / FSR / Frame Gen | ✅ |
 | Over-the-shoulder camera | ✅ Free aim, mouse and keyboard |
