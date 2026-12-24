@@ -145,10 +145,10 @@ def page(n, tag, title, sub, items, art, seed, freq, tiles, photo=None):
 
 PAGES = {
     "announcement_page1": page(
-        1, "IN DEVELOPMENT",
+        1, "VERSION 1.0",
         "Silent Hill 4: The Room,<br>rebuilt for modern PCs.",
         "a native x64 + DirectX 12 rebuild of the 2004 PC version,<br>with everything it was missing. "
-        "first release coming soon.",
+        "out now &mdash; free, for your own copy.",
         [("Up to 4K &amp; True 60 FPS", "the game itself runs at 60 &mdash; and Frame Generation takes it to 120."),
          ("DLSS, DLAA, Frame Gen &amp; AA", "native NVIDIA Reflex, Frame Generation, DLSS/DLAA, FSR, and anti-aliasing options."),
          ("Optional Over-the-Shoulder Camera", "toggle it anytime to experience The Room from a whole new perspective."),
