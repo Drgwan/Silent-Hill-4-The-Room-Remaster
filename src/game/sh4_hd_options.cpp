@@ -8,6 +8,7 @@
 #include "prompt_icons_gen.h"
 #include "ui_lang.h"
 #include "sh4_inventory.h"
+#include "sh4_artext.h"
 #include "game_config.h"
 #include "sh4_options.h"
 #include "sh4_photo.h"
@@ -4470,7 +4471,9 @@ void modern_render_inventory_screen(float vp_x, float vp_y, float vp_w, float vp
         dl->AddText(serif, 30.0f * scale, ImVec2(px, py + 106.0f * scale), (ccol & 0x00FFFFFFu) | (static_cast<uint32_t>(A(fade)) << 24), ui_text(cond));
         dl->AddText(sans, 17.0f * scale, ImVec2(px, py + 162.0f * scale), dim, ui_text("EQUIPPED"));
         const char *wn = g_inv.equipped ? sh4_inv_item_name(g_inv.equipped) : ui_text("Nothing");
-        inv_draw_wrapped(dl, serif, 25.0f * scale, px, py + 186.0f * scale, 270.0f * scale, txt, shd, 1.5f * scale, wn, false, 2);
+        if (!(g_inv.equipped && sh4_artext_draw_item(dl, g_inv.equipped, 0, px, py + 182.0f * scale, 25.0f * scale, 270.0f * scale, 0, txt, shd,
+                                                     1.5f * scale, 2) > 0.0f))
+            inv_draw_wrapped(dl, serif, 25.0f * scale, px, py + 186.0f * scale, 270.0f * scale, txt, shd, 1.5f * scale, wn, false, 2);
     }
     if (g_inv.mode == SH4INV_BOX) {
         const char *where = ui_text("Room 302");
@@ -4535,9 +4538,15 @@ void modern_render_inventory_screen(float vp_x, float vp_y, float vp_w, float vp
             } else {
                 const float nsz = 26.0f * s * scale;
                 ImU32 ncol = IM_COL32(static_cast<int>(214.0f + 40.0f * g), static_cast<int>(206.0f + 42.0f * g), static_cast<int>(194.0f + 45.0f * g), A(a));
-                float th = font_text_block_h(serif, nsz, w - 28.0f * s * scale, sh4_inv_item_name(it.id), 3);
-                inv_draw_wrapped(dl, serif, nsz, p0.x + 14.0f * s * scale, y - th * 0.5f - 4.0f * s * scale, w - 28.0f * s * scale, ncol,
-                                 IM_COL32(0, 0, 0, A(0.9f * a)), 1.4f * scale, sh4_inv_item_name(it.id), true, 3);
+                const int arl = std::min(3, sh4_artext_item_lines(it.id, 0));
+                if (arl > 0) {
+                    sh4_artext_draw_item(dl, it.id, 0, x, y - nsz * 1.32f * arl * 0.5f, nsz, w - 28.0f * s * scale, 1, ncol,
+                                         IM_COL32(0, 0, 0, A(0.9f * a)), 1.4f * scale, 3);
+                } else {
+                    float th = font_text_block_h(serif, nsz, w - 28.0f * s * scale, sh4_inv_item_name(it.id), 3);
+                    inv_draw_wrapped(dl, serif, nsz, p0.x + 14.0f * s * scale, y - th * 0.5f - 4.0f * s * scale, w - 28.0f * s * scale, ncol,
+                                     IM_COL32(0, 0, 0, A(0.9f * a)), 1.4f * scale, sh4_inv_item_name(it.id), true, 3);
+                }
             }
 
             // count / durability
@@ -4578,13 +4587,17 @@ void modern_render_inventory_screen(float vp_x, float vp_y, float vp_w, float vp
         const float sel_t = ease_out_cubic(clamp_f(static_cast<float>(now - g_inv.sel_ms) * 0.001f / 0.22f, 0.0f, 1.0f));
         const float da = body * sel_t;
         const float ny = vp_y + vp_h * 0.615f;
-        draw_tracked_text_centered(dl, serif, 36.0f * scale, cx, ny, 1.6f * scale, IM_COL32(244, 238, 228, A(da)),
-                                   IM_COL32(0, 0, 0, A(0.9f * da)), 2.0f * scale, sh4_inv_item_name(it.id));
+        if (sh4_artext_draw_item(dl, it.id, 0, cx, ny - 6.0f * scale, 36.0f * scale, vp_w * 0.6f, 1, IM_COL32(244, 238, 228, A(da)),
+                                 IM_COL32(0, 0, 0, A(0.9f * da)), 2.0f * scale, 1) <= 0.0f)
+            draw_tracked_text_centered(dl, serif, 36.0f * scale, cx, ny, 1.6f * scale, IM_COL32(244, 238, 228, A(da)),
+                                       IM_COL32(0, 0, 0, A(0.9f * da)), 2.0f * scale, sh4_inv_item_name(it.id));
         const float dwid = std::min(vp_w * 0.50f, 900.0f * scale);
         dl->AddLine(ImVec2(cx - dwid * 0.35f, ny + 50.0f * scale), ImVec2(cx + dwid * 0.35f, ny + 50.0f * scale),
                     IM_COL32(160, 60, 46, A(0.55f * da)), 1.0f * scale);
-        inv_draw_wrapped(dl, sans, 23.0f * scale, cx - dwid * 0.5f, ny + 64.0f * scale, dwid, IM_COL32(214, 206, 194, A(da)),
-                         IM_COL32(0, 0, 0, A(0.85f * da)), 1.2f * scale, sh4_inv_item_desc(it.id), true, 5);
+        if (sh4_artext_draw_item(dl, it.id, 1, cx, ny + 60.0f * scale, 27.0f * scale, dwid, 1, IM_COL32(214, 206, 194, A(da)),
+                                 IM_COL32(0, 0, 0, A(0.85f * da)), 1.2f * scale, 5) <= 0.0f)
+            inv_draw_wrapped(dl, sans, 23.0f * scale, cx - dwid * 0.5f, ny + 64.0f * scale, dwid, IM_COL32(214, 206, 194, A(da)),
+                             IM_COL32(0, 0, 0, A(0.85f * da)), 1.2f * scale, sh4_inv_item_desc(it.id), true, 5);
 
         // Action list (Use / Equip, Store / Take, Cancel) beside the selected card.
         if (g_inv.in_action) {

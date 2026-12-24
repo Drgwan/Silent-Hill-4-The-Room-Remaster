@@ -2390,6 +2390,7 @@ static void create_pause_glow_texture(void) {
 // ---- Item pictures for the HD inventory -------------------------------------------------------
 // The game's own item pictures (data\item_l.bin, read from the player's install; nothing is shipped):
 // five 512x512 DXT3 atlases of 96x96 cells, 5 per row. Decoded to RGBA once at start-up.
+void sh4_artext_init(void);   // game/sh4_artext.cpp
 static ID3D12Resource *g_item_atlas_tex[5] = {};
 static D3D12MA::Allocation *g_item_atlas_alloc[5] = {};
 static D3D12_GPU_DESCRIPTOR_HANDLE g_item_atlas_gpu[5] = {};
@@ -2514,6 +2515,14 @@ static void load_item_atlases(void) {
         g_item_atlas_n++;
     }
     rt_log("Item pictures: %d atlases from %s", g_item_atlas_n, path);
+}
+
+uint64_t d3d12_upload_ui_rgba(const uint8_t *rgba, unsigned w, unsigned h) {   // for UI modules (sh4_artext)
+    ID3D12Resource *tex = nullptr;
+    D3D12MA::Allocation *alloc = nullptr;
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+    if (!upload_ui_rgba(rgba, w, h, &tex, &alloc, &gpu)) return 0ull;
+    return static_cast<uint64_t>(gpu.ptr);   // kept for the lifetime of the process
 }
 
 uint64_t d3d12_get_item_atlas_tex(int k) {
@@ -2810,6 +2819,7 @@ void dx_init_core(void) {
     load_pause_logo_texture();
     create_pause_glow_texture();
     load_item_atlases();
+    sh4_artext_init();
     dx_rt_init();
     dx_aa_init();
     rt_log("DirectX 12 Milestone 2A ready (swapchain %ux%u, %u frames-in-flight)",

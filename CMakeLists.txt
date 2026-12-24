@@ -86,6 +86,7 @@ set(SH3_APP_SOURCES
     src/game/sh4_controls.cpp
     src/game/sh4_photo.cpp
     src/game/sh4_inventory.cpp
+    src/game/sh4_artext.cpp
     src/game/sh4_movie.cpp
 )
 

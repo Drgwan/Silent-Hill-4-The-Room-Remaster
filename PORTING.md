@@ -453,7 +453,12 @@ Opened with **I** in gameplay, **Pause > Inventory**, or the **Room 302 item box
 - Text: item table `0x005BFA80` {u32 id, u16 name msg, u16 desc msg} x 0x79, messages from
   `data\message_item_msg_<lang>.bin` (read from disk): header 16 bytes, u16 word offsets from word 9, 2-byte message
   header, every byte inverted (`~b + 1` = Windows-1252, `~b == 0xFF` space, `~b == 0` + code = control: 0 end, 2 new line).
-  Arabic uses a different 2-byte scheme -> English item text.
+  Arabic (the Al-Hulm Al-Mutajaddid translation): its `message_item_msg_b.bin` holds glyph codes for its own
+  `fontdata_kr.bin`, already shaped and in screen order (byte = glyph 0xE0-b, 0x00 space, 0xE0+u16 wide glyph,
+  0xE1..0xFF+byte control: 0xFFFF end, 0xFFFD new line), so `sh4_artext.cpp` draws those glyphs itself with the
+  game's widths / kerning (font +0x10 / +0xF0 nibbles, spacing 0), from the 4x HD glyphs in `hd_font.bin`
+  (area-resampled into one atlas at 0.75/1/1.5/2x at startup). Item names and descriptions are therefore the
+  team's own Arabic; nothing of theirs is shipped (read from `languages\arabic\data`).
 - Use / Equip: after the menu closes and Henry has control, `native_use()` runs SH4's item-use handler `0x00530130`
   for that slot without its button checks (heal `0x0052D1D0/0x0052D210/0x0052D290` + consume `0x00516E30`, equip
   `0x005440B0/0x005450D0` + state 0x62 + `0x00516B10`, reload `0x0053DED0`, Saint Medallion / Holy Candle / Sword /
