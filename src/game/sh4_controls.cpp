@@ -921,25 +921,19 @@ void sh4_ots_after_camera_publish(void) {
 
     // Framing (Silent Hill 2 remake; SH4 units ~5.5 mm, eye = feet - 300). Walking / melee: Henry left
     // of centre (head ~35 % across, ~38 % down), waist up. Aiming a gun: tight over the right shoulder, his
-    // head and shoulder at the left edge, the target at the centre. The rig is defined at the default FOVs
-    // (75 / 62 deg): the boom follows the FOV setting (dolly) so Henry keeps the same size on screen and the
-    // slider only widens the view around him. Looking up brings the camera in (it would sink into the
-    // floor), looking down pulls it back a little.
+    // head and shoulder at the left edge, the target at the centre. The boom length is fixed: the FOV
+    // sliders change the lens only, so a wider FOV shows more of the room (and Henry smaller) like any
+    // modern game. (Moving the camera in to keep Henry's size cancelled the slider out - it looked like it
+    // did nothing.) Looking up brings the camera in (it would sink into the floor), looking down pulls it
+    // back a little.
     const float a = g_ots.aim;
     const float want_shoulder = s_rig[1] + (s_rig[4] - s_rig[1]) * a;
     const float pivot_h = s_rig[2] + (s_rig[5] - s_rig[2]) * a;
     const float look_up = std::clamp(g_ots.pitch / 0.75f, 0.0f, 1.0f);     // +pitch = looking up
     const float look_down = std::clamp(-g_ots.pitch / 0.9f, 0.0f, 1.0f);
-    float dolly = 1.0f;
-    {
-        const float h_ref = (75.0f + (62.0f - 75.0f) * a) * 0.00872665f;   // half angles
-        const float h_ots = std::clamp(g_sh3_config.fov_ots, 55.0f, 100.0f), h_aim = std::clamp(g_sh3_config.fov_aim, 40.0f, 85.0f);
-        const float h_cur = (h_ots + (h_aim - h_ots) * a) * 0.00872665f;
-        dolly = std::clamp(tanf(h_ref) / tanf(h_cur), 0.5f, 1.6f);
-    }
     // Melee ready stance: Henry leans back toward the camera, so give him ~12 % more room.
     const float melee = (s_pose_held && a < 0.5f) ? 1.12f : 1.0f;
-    const float want_dist = (s_rig[0] + (s_rig[3] - s_rig[0]) * a) * dolly * melee * (1.0f - 0.38f * look_up + 0.12f * look_down);
+    const float want_dist = (s_rig[0] + (s_rig[3] - s_rig[0]) * a) * melee * (1.0f - 0.38f * look_up + 0.12f * look_down);
     const float pad = 30.0f;
     float ease_out = 1.0f - expf(-4.0f * dt);
     // Follow: the pivot trails Henry a little (horizontal ~0.07 s, vertical ~0.16 s) so the camera
