@@ -165,6 +165,7 @@ struct Sh3RuntimeStats {
 struct Sh3Config {
     bool modern_mode = true;   // SH4: Definitive (HD pause) by default
     bool widescreen_fix = true;
+    bool sh4_inventory_menu = true;   // Silent Hill 2-style inventory (I / Pause > Inventory / Room 302 box)
     bool aspect_fix = true;      // Hor+ starts from SH4's 4:3 view ratio (fixes the ~1.34x vertical stretch)
     bool widescreen_override = false;
     bool modern_ui_widescreen = true;
@@ -206,6 +207,8 @@ struct Sh3Config {
     float dx12_bloom = 1.0f;
     bool dx12_film_grain = true;    // SH4's film grain (off: nothing for frame generation to smear)        // Modern lighting: bloom / light glow strength (0 = off, 1 = default, 2 = strong)   // Modern lighting: SH4's character/object lighting per pixel instead of per vertex   // HD texture packs (.dds): largest size used (1024 / 2048 / 4096); less VRAM
     float dx12_gamma = 1.0f;
+    bool ps2_black_level = false;      // PS2-style raised black level (off = PC look)
+    bool sh4_game_brightness = true;   // apply SH4's own Brightness setting (relative to its default)
     // HDR output (HDR10 / PQ) on HDR displays. Off by default. Dark and mid tones stay at paper white; only
     // what stands out bright (lamps, fire, lit windows) is expanded toward the peak brightness.
     bool hdr_output = false;

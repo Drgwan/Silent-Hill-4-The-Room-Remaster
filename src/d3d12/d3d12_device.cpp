@@ -710,6 +710,7 @@ float4 ps_main(VSOut inp) : SV_Target {
         if (abs(gamma - 1.0) > 0.001) {
             col = pow(max(col, 0.0), 1.0 / gamma);
         }
+        col = p2.y + saturate(col) * (1.0 - p2.z);   // PS2 black level (0 / 1 when off)
         return float4(saturate(col), 1.0);
     }
     if (p1.x > 0.001) {
@@ -736,6 +737,7 @@ float4 ps_main(VSOut inp) : SV_Target {
     if (abs(gamma - 1.0) > 0.001) {
         col = pow(max(col, 0.0), 1.0 / gamma);
     }
+    col = p2.y + saturate(col) * (1.0 - p2.z);   // PS2 black level (0 / 1 when off)
     return float4(saturate(col), 1.0);
 }
 )";
@@ -815,6 +817,7 @@ float4 ps_main(VSOut inp) : SV_Target {
     if (abs(gamma - 1.0) > 0.001) {
         tinted = pow(max(tinted, 0.0), 1.0 / gamma);
     }
+    tinted = p1.z + saturate(tinted) * (1.0 - p1.w);   // PS2 black level
     return float4(saturate(tinted), 1.0);
 }
 )";
@@ -2383,6 +2386,140 @@ static void create_pause_glow_texture(void) {
     g_dx.device->CreateShaderResourceView(g_dx.pause_glow_tex, &srvd, g_dx.pause_glow_srv_cpu);
 }
 
+
+// ---- Item pictures for the HD inventory -------------------------------------------------------
+// The game's own item pictures (data\item_l.bin, read from the player's install; nothing is shipped):
+// five 512x512 DXT3 atlases of 96x96 cells, 5 per row. Decoded to RGBA once at start-up.
+static ID3D12Resource *g_item_atlas_tex[5] = {};
+static D3D12MA::Allocation *g_item_atlas_alloc[5] = {};
+static D3D12_GPU_DESCRIPTOR_HANDLE g_item_atlas_gpu[5] = {};
+static int g_item_atlas_n = 0;
+
+static bool upload_ui_rgba(const uint8_t *pixels, UINT w, UINT h, ID3D12Resource **out_tex, D3D12MA::Allocation **out_alloc,
+                           D3D12_GPU_DESCRIPTOR_HANDLE *out_gpu) {
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = w;
+    rd.Height = h;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rd.SampleDesc.Count = 1;
+    D3D12MA::ALLOCATION_DESC ad{};
+    ad.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+    if (FAILED(g_dx.allocator->CreateResource(&ad, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, out_alloc, IID_PPV_ARGS(out_tex))))
+        return false;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT nrows = 0;
+    UINT64 row_sz = 0, total = 0;
+    g_dx.device->GetCopyableFootprints(&rd, 0, 1, 0, &fp, &nrows, &row_sz, &total);
+    D3D12_RESOURCE_DESC up_rd{};
+    up_rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    up_rd.Width = total;
+    up_rd.Height = 1;
+    up_rd.DepthOrArraySize = 1;
+    up_rd.MipLevels = 1;
+    up_rd.SampleDesc.Count = 1;
+    up_rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12MA::ALLOCATION_DESC up_ad{};
+    up_ad.HeapType = D3D12_HEAP_TYPE_UPLOAD;
+    ID3D12Resource *up_buf = nullptr;
+    D3D12MA::Allocation *up_alloc = nullptr;
+    if (FAILED(g_dx.allocator->CreateResource(&up_ad, &up_rd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, &up_alloc, IID_PPV_ARGS(&up_buf)))) {
+        (*out_tex)->Release(); *out_tex = nullptr;
+        (*out_alloc)->Release(); *out_alloc = nullptr;
+        return false;
+    }
+    uint8_t *mapped = nullptr;
+    if (SUCCEEDED(up_buf->Map(0, nullptr, reinterpret_cast<void **>(&mapped)))) {
+        for (UINT row = 0; row < h; row++)
+            memcpy(mapped + fp.Offset + static_cast<size_t>(row) * fp.Footprint.RowPitch, pixels + static_cast<size_t>(row) * w * 4u, w * 4u);
+        up_buf->Unmap(0, nullptr);
+    }
+    dx_begin_frame_if_needed();
+    D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+    dst_loc.pResource = *out_tex;
+    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION src_loc{};
+    src_loc.pResource = up_buf;
+    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src_loc.PlacedFootprint = fp;
+    g_dx.cmd->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
+    D3D12_RESOURCE_STATES st = D3D12_RESOURCE_STATE_COPY_DEST;
+    dx_transition(*out_tex, &st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    dx_flush_and_reopen_cmd();
+    up_buf->Release();
+    up_alloc->Release();
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+    imgui_srv_alloc(nullptr, &cpu, out_gpu);
+    D3D12_SHADER_RESOURCE_VIEW_DESC srvd{};
+    srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srvd.Texture2D.MipLevels = 1;
+    g_dx.device->CreateShaderResourceView(*out_tex, &srvd, cpu);
+    return true;
+}
+
+static void decode_dxt3(const uint8_t *src, UINT w, UINT h, uint8_t *dst) {
+    for (UINT by = 0; by < h; by += 4) {
+        for (UINT bx = 0; bx < w; bx += 4, src += 16) {
+            uint64_t al = 0;
+            memcpy(&al, src, 8);
+            uint16_t c0 = static_cast<uint16_t>(src[8] | (src[9] << 8)), c1 = static_cast<uint16_t>(src[10] | (src[11] << 8));
+            uint32_t bits = static_cast<uint32_t>(src[12] | (src[13] << 8) | (src[14] << 16) | (static_cast<uint32_t>(src[15]) << 24));
+            uint8_t col[4][3];
+            auto unpack = [](uint16_t c, uint8_t *o) {
+                o[0] = static_cast<uint8_t>(((c >> 11) & 31) * 255 / 31);
+                o[1] = static_cast<uint8_t>(((c >> 5) & 63) * 255 / 63);
+                o[2] = static_cast<uint8_t>((c & 31) * 255 / 31);
+            };
+            unpack(c0, col[0]);
+            unpack(c1, col[1]);
+            for (int i = 0; i < 3; i++) {
+                col[2][i] = static_cast<uint8_t>((2 * col[0][i] + col[1][i]) / 3);
+                col[3][i] = static_cast<uint8_t>((col[0][i] + 2 * col[1][i]) / 3);
+            }
+            for (int i = 0; i < 16; i++) {
+                uint8_t *p = dst + ((static_cast<size_t>(by + i / 4) * w) + bx + i % 4) * 4u;
+                const uint8_t *c = col[(bits >> (2 * i)) & 3u];
+                p[0] = c[0]; p[1] = c[1]; p[2] = c[2];
+                p[3] = static_cast<uint8_t>(((al >> (4 * i)) & 15u) * 17u);
+            }
+        }
+    }
+}
+
+static void load_item_atlases(void) {
+    char path[700];
+    snprintf(path, sizeof(path), "%s\\data\\item_l.bin", rt_game_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) { rt_log("Item pictures: %s not found", path); return; }
+    std::vector<uint8_t> d;
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) d.insert(d.end(), buf, buf + n);
+    fclose(f);
+    std::vector<uint8_t> rgba(512u * 512u * 4u);
+    // Texture records: {u32 w, u32 h, 'DXT3', u32 mips, ...}, mip 0 offset at +0x30 counted from the record - 0x40.
+    for (size_t hh = 0x80; hh + 0x40 < std::min<size_t>(d.size(), 0x1000u) && g_item_atlas_n < 5; hh += 0x10) {
+        if (memcmp(&d[hh + 8], "DXT3", 4) != 0) continue;
+        uint32_t w = 0, h = 0, mip0 = 0;
+        memcpy(&w, &d[hh], 4); memcpy(&h, &d[hh + 4], 4); memcpy(&mip0, &d[hh + 0x30], 4);
+        size_t off = hh - 0x40 + mip0;
+        if (w != 512u || h != 512u || off + 262144u > d.size()) continue;
+        decode_dxt3(&d[off], 512, 512, rgba.data());
+        int k = g_item_atlas_n;
+        if (!upload_ui_rgba(rgba.data(), 512, 512, &g_item_atlas_tex[k], &g_item_atlas_alloc[k], &g_item_atlas_gpu[k])) break;
+        g_item_atlas_n++;
+    }
+    rt_log("Item pictures: %d atlases from %s", g_item_atlas_n, path);
+}
+
+uint64_t d3d12_get_item_atlas_tex(int k) {
+    return (k >= 0 && k < g_item_atlas_n) ? static_cast<uint64_t>(g_item_atlas_gpu[k].ptr) : 0ull;
+}
+
 static void create_dummy_textures(void) {
     dx_begin_frame_if_needed();
 
@@ -2672,6 +2809,7 @@ void dx_init_core(void) {
     create_dummy_textures();
     load_pause_logo_texture();
     create_pause_glow_texture();
+    load_item_atlases();
     dx_rt_init();
     dx_aa_init();
     rt_log("DirectX 12 Milestone 2A ready (swapchain %ux%u, %u frames-in-flight)",
@@ -3145,7 +3283,7 @@ void dx_present_frame(void) {
     float blit_consts[12] = {
         0.0f, g_sh3_config.dx12_exposure, g_sh3_config.dx12_contrast, g_sh3_config.dx12_saturation,
         g_sh3_config.dx12_sharpen, g_sh3_config.dx12_vignette, 0.0f, 0.0f,
-        g_sh3_config.dx12_gamma, 0.0f, 0.0f, 0.0f,
+        dx_final_gamma(), dx_black_lift(), dx_black_lift_scale(), 0.0f,
     };
 
     if (bb) {
@@ -3227,7 +3365,7 @@ void dx_present_frame(void) {
             float p2_consts[8] = {
                 0.0f, step_v, pause_fx, 1.0f,
                 g_sh3_config.dx12_postprocess ? g_sh3_config.dx12_vignette : 0.0f,
-                g_sh3_config.dx12_gamma, 0.0f, 0.0f,
+                dx_final_gamma(), dx_black_lift(), dx_black_lift_scale(),
             };
             g_dx.cmd->SetGraphicsRoot32BitConstants(1, 8, p2_consts, 0);
             g_dx.cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -3749,7 +3887,35 @@ SH3_METHOD(dev_Present, 5) {
 }
 SH3_METHOD(dev_GetBackBuffer, 4) { res_addref(g_dev->backbuffer); MEM32(ARG(3)) = g_dev->backbuffer; return 0; }
 SH3_METHOD(dev_GetRasterStatus, 2) { MEM32(ARG(1)) = 1; MEM32(ARG(1) + 4) = 0; return 0; }
-SH3_METHOD(dev_SetGammaRamp, 3) { return 0; }
+SH3_METHOD(dev_SetGammaRamp, 3) {
+    static const bool lg = getenv("SH4_LOG_GAMMA") != nullptr;
+    if (ARG(2)) {
+        const uint16_t *r = static_cast<const uint16_t *>(GPTR(ARG(2)));
+        // SH4's Brightness setting (0x005212E0) builds pow(i/255, 1/g) per channel, g = 1.0..4.0, default 1.5.
+        // Recover g from the mid point so the final pass can apply it (D3D8 fullscreen did; we ignored it).
+        double sum = 0.0;
+        for (int c = 0; c < 3; c++) {
+            double v = static_cast<double>(r[c * 256 + 128]) / 65535.0;
+            sum += (v > 0.0 && v < 1.0) ? log(128.0 / 255.0) / log(v) : 1.0;
+        }
+        // the setting moves in 0.1 steps; the game's pow() approximation lands a little off (1.492 for 1.5)
+        g_dx.game_gamma = std::clamp(roundf(static_cast<float>(sum / 3.0) * 10.0f) / 10.0f, 0.5f, 4.0f);
+        if (lg)
+            rt_log("GAMMA f=%d flags=%u g=%.3f r[0]=%u r[16]=%u r[64]=%u r[128]=%u r[192]=%u r[255]=%u", rt_frame, ARG(1),
+                   g_dx.game_gamma, r[0], r[16], r[64], r[128], r[192], r[255]);
+    }
+    return 0;
+}
+// Final-pass gamma: the remaster's Gamma slider times SH4's own Brightness setting, relative to its default 1.5
+// (so the default picture is unchanged and the game's slider brightens / darkens like the original).
+// PS2 black level: matched against PCSX2 at 20 views across all worlds, PS2 = 7.5 + 0.93 * PC (0..255).
+float dx_black_lift(void) { return g_sh3_config.ps2_black_level ? 7.5f / 255.0f : 0.0f; }
+float dx_black_lift_scale(void) { return g_sh3_config.ps2_black_level ? 0.07f : 0.0f; }
+float dx_final_gamma(void) {
+    float g = g_sh3_config.dx12_gamma;
+    if (g_sh3_config.sh4_game_brightness) g *= g_dx.game_gamma / 1.5f;
+    return std::clamp(g, 0.25f, 6.0f);
+}
 SH3_METHOD(dev_GetGammaRamp, 2) {
     for (int c = 0; c < 3; c++)
         for (int i = 0; i < 256; i++)

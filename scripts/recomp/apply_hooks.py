@@ -20,6 +20,8 @@ HOOKED_FUNCS = [
     "sub_0055BE50",  # projection FOV (OTS FOV kept through those cameras)
     "sub_004EF980",  # per-frame gameplay steps (photo mode: draw only, free camera)
     "sub_00567040",  # film grain / dust overlay (PS2 strength: alpha was left on the PS2 0x80 = 1.0 scale)
+    "sub_00565A00",  # screen flicker (PS2 strength)
+    "sub_00566240",  # flat screen quad (flicker draw)
     "sub_00561A20",  # room collision mesh set (OTS camera only casts against a loaded mesh)
     "sub_005415E0",  # weapon target search (free aim: the enemy under the crosshair)
     "sub_00536BA0",  # Henry's sound pan / volume (shoulder camera: from Henry, so footsteps are centred)
@@ -54,6 +56,8 @@ HOOKED_FUNCS = [
     "sub_0052A760",  # title state -> HD title screen visibility and fades
     "sub_004F8E90",  # in-game pause tick -> HD pause menu drives SH4's pause actions
     "sub_004F8A30",  # in-game pause draw -> hidden when the HD pause is shown
+    "sub_0050B6E0",  # native choice box input -> movement keys also move its cursor (sh4_controls.cpp)
+    "sub_00513840",  # Room 302 box screen task -> the Silent Hill 2-style inventory takes over browsing
     "sub_005508A0",  # street traffic: spawn a car (+ pre-run its first frames at the 30 FPS step)
     "sub_00550B10",  # street traffic manager (spawn countdown counts 30 Hz frames at any rate)
     "sub_0054E1A0",  # street pedestrians manager (spawn countdown at 30 Hz)

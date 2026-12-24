@@ -11,6 +11,7 @@
 // Modern key layout (gameplay only): A/D strafe (SH4 Q/E), Q/E turn (SH4 A/D), LMB = Action/attack
 // (Space), RMB = ready weapon (B). Classic keeps SH4's layout.
 #include "sh4_controls.h"
+#include "sh4_inventory.h"
 #include "game_config.h"
 #include "definitive_ui.h"
 #include "sh4_options.h"
@@ -334,7 +335,42 @@ static void load_sh4_targets(void) {
     fclose(f);
 }
 
+// SH4's item bar (bottom-left) is on screen: its task state 0x0108EC8C is 3 and 0x0108ECA8 non-zero
+// while it is hidden (it hides itself ~5 s after the last press).
+bool sh4_item_bar_visible(void) { return MEM32(0x0108EC8Cu) != 3u && MEM8(0x0108ECA8u) == 0u && MEM32(kStateTop) == 6u; }
+
+// SH4's native choice boxes (Yes / No, take the coin?, ...) read the menu arrow keys through 0x0050B6E0.
+// Hooked so the player's movement keys also move those cursors in every camera mode.
+static int s_choice_frame = -1000;
+static bool s_choice_e_armed = false;
+extern "C" void sub_0050B6E0_gen(void);
+extern "C" void sub_0050B6E0(void) { s_choice_frame = rt_frame; sub_0050B6E0_gen(); }
+bool sh4_choice_box_active(void) { return rt_frame - s_choice_frame <= 4; }
+
 void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
+    uint8_t raw[256];
+    memset(raw, 0, sizeof(raw));
+    memcpy(raw, k, std::min<uint32_t>(size, 256u));
+    struct ChoiceArrows {   // applied on every return path below
+        uint8_t *k; uint32_t size; const uint8_t *raw;
+        ~ChoiceArrows() {
+            if (!sh4_choice_box_active() || size <= 0xD0u) return;
+            const auto &c = g_sh3_config;
+            auto dn = [&](uint8_t code) { return code < 256u && (raw[code] & 0x80u) != 0u; };
+            if (dn(c.key_left)) k[0xCB] = 0x80u;
+            if (dn(c.key_right)) k[0xCD] = 0x80u;
+            if (dn(c.key_forward)) k[0xC8] = 0x80u;
+            if (dn(c.key_backward)) k[0xD0] = 0x80u;
+            // Interact (E) answers like SH4's Enter - armed only after E was released inside the box, so the
+            // press that opened it (e.g. "Enter the hole?") can't answer it.
+            if (s_choice_e_armed && dn(c.key_interact)) k[0x1C] = 0x80u;
+        }
+    } choice_arrows{k, size, raw};
+    {
+        const bool e_down = g_sh3_config.key_interact < 256u && (raw[g_sh3_config.key_interact] & 0x80u) != 0u;
+        if (!sh4_choice_box_active()) s_choice_e_armed = false;
+        else if (!e_down) s_choice_e_armed = true;
+    }
     if (s_tap_dik && rt_frame - s_tap_frame <= 2) {
         if (rt_frame - s_tap_frame >= 1 && s_tap_dik < size) k[s_tap_dik] = 0x80u;
     } else {
@@ -351,6 +387,14 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
                    MEM32(0x00FD5AA0u), menus_open() ? 1 : 0, g_sh3_config.key_left, g_sh3_config.key_right,
                    g_sh3_config.key_free_look);
         }
+    }
+    // Number keys 1 / 2 browse SH4's item bar (its Left / Right keys) in first and third person - the
+    // bar opens on the first press like the D-pad on PS2. Not in menus or the HD inventory.
+    if (size > 0xCDu && (sh4_player_control_active() || sh4_ots_active() || sh4_item_bar_visible()) &&
+        !menus_open() && !sh4_inventory_ui_active()) {
+        if (k[0x02] & 0x80u) k[0xCB] = 0x80u;   // 1 -> Left
+        if (k[0x03] & 0x80u) k[0xCD] = 0x80u;   // 2 -> Right
+        k[0x02] = k[0x03] = 0u;
     }
     if (!sh4_modern_mkb() || size < 0xD1u || !(sh4_player_control_active() || sh4_ots_active())) {
         s_kb_move = s_pose_held = false;
@@ -404,13 +448,16 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
         set(t.fwd, f); set(t.back, bk); set(t.sl, l); set(t.sr, r);
         set(t.tl, down(cfg.key_free_look)); set(t.tr, down(cfg.key_reload));
     }
-    set(t.action, down(cfg.key_fire) || down(cfg.key_interact));
+    // While SH4's item bar is on screen, Interact (E) picks the highlighted item (SH4's Item key, which
+    // Tab pressed before) instead of interacting; the Inventory key (Tab) only opens the bar.
+    const bool bar = sh4_item_bar_visible();
+    set(t.action, down(cfg.key_fire) || (down(cfg.key_interact) && !bar));
     // A message waiting for a button (frame mode 2) is closed with SH4's Enter key, not Action.
     if (MEM32(0x00FD5C20u) == 2u) set(t.enter, down(cfg.key_fire) || down(cfg.key_interact));
     set(t.pose, down(cfg.key_aim));
     set(t.run, down(cfg.key_run));
     set(t.evade, down(cfg.key_flashlight));
-    set(t.item, down(cfg.key_inventory));
+    set(t.item, bar ? down(cfg.key_interact) : down(cfg.key_inventory));
     set(t.map, down(cfg.key_map));
     set(t.rear, down(cfg.key_quicksave));
     s_rear_key_frame = down(cfg.key_quicksave) ? rt_frame : s_rear_key_frame;
@@ -418,6 +465,30 @@ void sh4_controls_remap_keyboard(uint8_t *k, uint32_t size) {
     s_pose_held = (k[t.pose] & 0x80u) != 0u;
 }
 
+
+// Controller -> SH4's item bar. Pad input reaches SH4 as injected keyboard keys (dinput8_sdl3.cpp), and the
+// inherited SH3 table sends the Inventory button as 'I' (SH4: camera up), so no pad button reached SH4's
+// Item key. Called after that injection: Inventory opens the bar, and while the bar is up Interact picks
+// the highlighted item (as Tab / E on the keyboard) instead of also pressing Action / Enter.
+bool dinput_pad_bind_down(uint8_t pad_btn);
+void sh4_controls_pad_item_keys(uint8_t *k, uint32_t size) {
+    if (!sh4_modern_mkb() || MEM32(kStateTop) != 6u || menus_open() || sh4_inventory_ui_active()) return;
+    load_sh4_targets();
+    const auto &cfg = g_sh3_config;
+    const uint8_t item = s_tg.item;
+    if (item >= size) return;
+    if (dinput_pad_bind_down(cfg.pad_inventory)) {
+        k[item] = 0x80u;
+        if (0x17u < size) k[0x17] = 0u;   // not SH4's camera-up
+    }
+    if (sh4_item_bar_visible() && dinput_pad_bind_down(cfg.pad_interact)) {
+        k[item] = 0x80u;
+        if (0x39u < size) k[0x39] = 0u;
+        if (0x1Cu < size) k[0x1C] = 0u;
+        if (s_tg.action < size) k[s_tg.action] = 0u;
+        if (s_tg.enter < size) k[s_tg.enter] = 0u;
+    }
+}
 
 // ---- Modern controller layout ----------------------------------------------------------------
 // SH4 reads the pad as DirectInput buttons 0..11 (our order: X/Square, A/Cross, B/Circle, Y/Triangle,

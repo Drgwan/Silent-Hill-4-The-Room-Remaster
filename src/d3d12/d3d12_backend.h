@@ -253,6 +253,7 @@ struct Dx12Core {
     DXGI_FORMAT world_snap_fmt = DXGI_FORMAT_UNKNOWN;
     D3D12_RESOURCE_STATES world_snap_state = D3D12_RESOURCE_STATE_COMMON;
     bool world_snap_valid = false;
+    float game_gamma = 1.5f;      // SH4's own Brightness setting (from SetGammaRamp), default 1.5
     uint64_t inv_bg_drawn_serial = 0;
 
     uint32_t inv_portrait_raw_surf = 0;
@@ -478,6 +479,9 @@ uint32_t res_texture(uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, ui
 uint32_t res_surface(uint32_t w, uint32_t h, uint32_t fmt, int is_rt, int is_depth);
 uint32_t res_buffer(int kind, uint32_t size, uint32_t usage, uint32_t fmt_or_fvf, uint32_t pool);
 void res_ensure_gpu(DxRes *t);
+float dx_final_gamma(void);
+float dx_black_lift(void);
+float dx_black_lift_scale(void);
 void res_upload_dirty(DxRes *t);
 D3D12_CPU_DESCRIPTOR_HANDLE res_get_rtv(DxRes *s);
 D3D12_CPU_DESCRIPTOR_HANDLE res_get_dsv(DxRes *s);

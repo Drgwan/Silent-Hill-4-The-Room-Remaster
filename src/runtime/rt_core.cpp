@@ -596,6 +596,7 @@ void sh3_save_config(void) {
     fprintf(f, "sh4_cfg_rev=2\n");
     fprintf(f, "widescreen_fix=%d\n", g_sh3_config.widescreen_fix ? 1 : 0);
     fprintf(f, "aspect_fix=%d\n", g_sh3_config.aspect_fix ? 1 : 0);
+    fprintf(f, "sh4_inventory_menu=%d\n", g_sh3_config.sh4_inventory_menu ? 1 : 0);
     fprintf(f, "modern_ui_widescreen=%d\n", g_sh3_config.modern_ui_widescreen ? 1 : 0);
     fprintf(f, "stretch_fill=%d\n", g_sh3_config.widescreen_override ? 1 : 0);
     fprintf(f, "overlay=0\n");
@@ -626,6 +627,8 @@ void sh3_save_config(void) {
     fprintf(f, "hdr_highlights=%.2f\n", g_sh3_config.hdr_highlights);
     fprintf(f, "dx12_film_grain=%d\n", g_sh3_config.dx12_film_grain ? 1 : 0);
     fprintf(f, "dx12_gamma=%.3f\n", g_sh3_config.dx12_gamma);
+    fprintf(f, "sh4_game_brightness=%d\n", g_sh3_config.sh4_game_brightness ? 1 : 0);
+    fprintf(f, "ps2_black_level=%d\n", g_sh3_config.ps2_black_level ? 1 : 0);
     fprintf(f, "dx12_mvec_enable=%d\n", g_sh3_config.dx12_mvec_enable ? 1 : 0);
     fprintf(f, "dx12_upscaler=%d\n", g_sh3_config.dx12_upscaler);
     fprintf(f, "dx12_upscale_quality=%d\n", g_sh3_config.dx12_upscale_quality);
@@ -751,6 +754,7 @@ static void read_ini(void) {
         if (sscanf(line, " game_fps = %u", &a) == 1) g_sh3_config.game_fps = (a == 60u || a == 120u || a == 144u || a == 240u) ? static_cast<int>(a) : 30;
         if (sscanf(line, " widescreen_fix = %u", &a) == 1) g_sh3_config.widescreen_fix = (a != 0);
         if (sscanf(line, " aspect_fix = %u", &a) == 1) g_sh3_config.aspect_fix = (a != 0);
+        if (sscanf(line, " sh4_inventory_menu = %u", &a) == 1) g_sh3_config.sh4_inventory_menu = (a != 0);
         if (sscanf(line, " modern_ui_widescreen = %u", &a) == 1) g_sh3_config.modern_ui_widescreen = (a != 0);
         if (sscanf(line, " stretch_fill = %u", &a) == 1) g_sh3_config.widescreen_override = (a != 0);
         if (sscanf(line, " widescreen = %u", &a) == 1) g_sh3_config.widescreen_override = (a != 0);
@@ -782,6 +786,8 @@ static void read_ini(void) {
         if (sscanf(line, " hdr_paper_white = %f", &fv) == 1 && fv >= 80.0f && fv <= 500.0f) g_sh3_config.hdr_paper_white = fv;
         if (sscanf(line, " hdr_highlights = %f", &fv) == 1 && fv >= 0.0f && fv <= 2.0f) g_sh3_config.hdr_highlights = fv;
         if (sscanf(line, " dx12_gamma = %f", &fv) == 1 && fv >= 0.5f && fv <= 2.0f) g_sh3_config.dx12_gamma = fv;
+        if (sscanf(line, " sh4_game_brightness = %u", &a) == 1) g_sh3_config.sh4_game_brightness = (a != 0);
+        if (sscanf(line, " ps2_black_level = %u", &a) == 1) g_sh3_config.ps2_black_level = (a != 0);
         if (sscanf(line, " dx12_mvec_enable = %u", &a) == 1) g_sh3_config.dx12_mvec_enable = (a != 0);
         if (sscanf(line, " dx12_upscaler = %u", &a) == 1 && a <= 3) g_sh3_config.dx12_upscaler = static_cast<int>(a);
         if (sscanf(line, " dx12_upscale_quality = %u", &a) == 1 && a <= 4) g_sh3_config.dx12_upscale_quality = static_cast<int>(a);

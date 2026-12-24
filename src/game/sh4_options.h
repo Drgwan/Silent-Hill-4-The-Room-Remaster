@@ -18,6 +18,7 @@ bool sh4_options_take_game_options_request(void);
 // HD pause menu (sh4_hd_options.cpp), driven by the wrapped SH4 pause tick in sh4_game.cpp.
 bool sh4_hd_pause_enabled(void);
 int sh4_pause_tick(bool map_enabled, int *out_sfx);
+void sh4_play_ui_sound(int id);   // SH4 UI sound (sh4_game.cpp)
 
 // HD title screen (sh4_hd_options.cpp), driven by the wrapped SH4 title state / menu tick.
 void sh4_title_state_frame(uint32_t sub, float native_black, bool attract);

@@ -413,6 +413,7 @@ void rt_window_open(void) {
     if (rt_window) return;
     SDL_SetAppMetadata("SILENT HILL 4: The Room - Remaster", "0.1.0", "com.drgwan.sh4remaster");
     SDL_RegisterApp("{F713A21D-D7F1-4514-989B-EC45F2D49698}", CS_BYTEALIGNCLIENT | CS_OWNDC, GetModuleHandleW(nullptr));
+    if (getenv("SH4_TEST_PAD")) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   // dev: hidden controller tests
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         rt_fatal("SDL_Init failed: %s", SDL_GetError());
     }

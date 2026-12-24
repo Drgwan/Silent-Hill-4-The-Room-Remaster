@@ -23,6 +23,7 @@
 #include "definitive_ui.h"
 #include "sh4_options.h"
 #include "sh4_controls.h"
+#include "sh4_inventory.h"
 bool dx_is_scene_3d_eligible(void);   // d3d12_shader.cpp
 
 #include <windows.h>
@@ -93,6 +94,7 @@ static void guest_cdecl1(void (*fn)(void), uint32_t arg) {
     fn();
     g_esp += 4u;         // caller cleans the argument
 }
+void sh4_play_ui_sound(int id) { if (id > 0) guest_cdecl1(sub_0056CC40, static_cast<uint32_t>(id)); }
 
 
 // ---- Frame rate ----------------------------------------------------------------------
@@ -1222,6 +1224,34 @@ extern "C" void sub_00567040(void) {
     sub_00567040_gen();
 }
 
+// Screen flicker 0x00565A00 (event effect: ghost damage / hauntings). Same bug as the grain: its alpha is computed
+// on the PS2 0x80 = 1.0 scale and handed to the flat-quad draw 0x00566240 as a D3D alpha. Measured in PCSX2 with
+// flicker forced to 0x80 (Room 302 bathroom): PS2 flashes reach +51 brightness, the PC's at most +32 (the flicker
+// table peaks at 0x20 -> alpha 32/255); doubled the PC reaches the PS2 range. The blur 0x00565C30 is fine - its
+// draw 0x00567A30 converts the colour with the port's PS2->D3D helper 0x005637A0 (x2, clamp).
+// SH4_GRAIN_PC=1 keeps the PC port's strength for grain and flicker.
+static int s_fx_ps2_alpha = 0;
+static bool sh4_fx_pc_strength(void) {
+    static const bool pc = getenv("SH4_GRAIN_PC") != nullptr;
+    return pc;
+}
+static void sh4_fx_double_alpha(uint32_t arg_addr) {
+    uint32_t c = MEM32(arg_addr);
+    uint32_t a = (c >> 24) * 2u;
+    MEM32(arg_addr) = (c & 0x00FFFFFFu) | ((a > 0xFFu ? 0xFFu : a) << 24);
+}
+extern "C" void sub_00565A00_gen(void);
+extern "C" void sub_00565A00(void) {
+    s_fx_ps2_alpha += sh4_fx_pc_strength() ? 0 : 1;
+    sub_00565A00_gen();
+    s_fx_ps2_alpha = 0;
+}
+extern "C" void sub_00566240_gen(void);
+extern "C" void sub_00566240(void) {   // (blend-state block *, ARGB)
+    if (s_fx_ps2_alpha) sh4_fx_double_alpha(g_esp + 8u);
+    sub_00566240_gen();
+}
+
 extern "C" void sub_004EF980(void) {
     if (sh4_photo_frame_step()) {
         g_esp += 4u;   // ret
@@ -1273,13 +1303,22 @@ extern "C" void sub_004F72B0(void);
 // Dev: SH4_KEYFILE commands that must run inside the game frame ("equip <hex id>", "warp <world> <entry>",
 // "chars" = log every character: pointer, type, state, position).
 static int s_dev_equip = -1, s_dev_warp_w = -1, s_dev_warp_e = 0;
+static int64_t s_dev_gamma = -1;
+static int s_dev_fx[5] = {-1, 0, 0, 0, 0};
 static bool s_dev_chars = false;
+static uint32_t s_dev_call_va = 0, s_dev_call_args[2] = {0, 0};
+static int s_dev_call_n = 0;
 void sh4_dev_command(const char *line) {
-    unsigned id = 0;
-    int w = 0, e = 0;
-    if (sscanf(line, "equip %x", &id) == 1) s_dev_equip = static_cast<int>(id);
+    unsigned id = 0, va = 0, a0 = 0, a1 = 0;
+    int w = 0, e = 0, na = 0;
+    if ((na = sscanf(line, "devcall %x %x %x", &va, &a0, &a1)) >= 1 && strncmp(line, "devcall", 7) == 0) {
+        s_dev_call_va = va; s_dev_call_args[0] = a0; s_dev_call_args[1] = a1; s_dev_call_n = na - 1;
+    }
+    else if (sscanf(line, "equip %x", &id) == 1) s_dev_equip = static_cast<int>(id);
     else if (sscanf(line, "warp %d %d", &w, &e) == 2) { s_dev_warp_w = w; s_dev_warp_e = e; }
     else if (strncmp(line, "chars", 5) == 0) s_dev_chars = true;
+    else if (sscanf(line, "gamma %x", &id) == 1) s_dev_gamma = id;
+    else if (sscanf(line, "fx %d %d %d %d %d", &s_dev_fx[0], &s_dev_fx[1], &s_dev_fx[2], &s_dev_fx[3], &s_dev_fx[4]) == 5) {}   // SH4 Brightness value, e.g. 0F0F0F = 1.5
     else if (sscanf(line, "fps %d", &w) == 1) s_dev_fps = w;
     else {
         float r[6];
@@ -1294,6 +1333,21 @@ static void sh4_dev_commands_tick(void) {
         rt_log("SH4DEV weapon id %02X (was %02X)", s_dev_equip, MEM32(0x010A1164u));
         MEM32(0x010A1164u) = static_cast<uint32_t>(s_dev_equip);
         s_dev_equip = -1;
+    }
+    if (s_dev_call_va) {   // dev: "devcall <va> [a0] [a1]" calls a guest function (cdecl) inside the game frame
+        uint32_t r = guest_call(s_dev_call_va, s_dev_call_n, s_dev_call_args, 0);
+        rt_log("SH4DEV devcall %08X(%08X, %08X) n=%d -> %08X", s_dev_call_va, s_dev_call_args[0], s_dev_call_args[1], s_dev_call_n, r);
+        s_dev_call_va = 0;
+    }
+    if (s_dev_fx[0] >= 0) {   // force SH4's screen-effect targets (grain, dust, flicker, wave, blur) like an event does
+        for (int i = 0; i < 5; i++) MEM16(0x00FCA114u + 2u * i) = static_cast<uint16_t>(s_dev_fx[i]);
+        rt_log("SH4DEV fx %d %d %d %d %d", s_dev_fx[0], s_dev_fx[1], s_dev_fx[2], s_dev_fx[3], s_dev_fx[4]);
+    }
+    if (s_dev_gamma >= 0) {
+        uint32_t g = static_cast<uint32_t>(s_dev_gamma);
+        rt_log("SH4DEV gamma %06X", g);
+        guest_call(0x005212E0u, 1, &g, 0);
+        s_dev_gamma = -1;
     }
     if (s_dev_warp_w >= 0) {
         rt_log("SH4DEV warp world=%d entry=%d", s_dev_warp_w, s_dev_warp_e);
@@ -1319,6 +1373,21 @@ static void sh4_dev_warp_tick(void) {
     if (world != last_world || room != last_room) {
         rt_log("SH4WORLD f=%d world=%u room=%u", rt_frame, world, room);
         last_world = world; last_room = room;
+    }
+    {   // dev (SH4_LOG_FX): SH4's screen effects 0x00432F60 - blur, flicker, dust, grain, wave strengths
+        static const bool lf = getenv("SH4_LOG_FX") != nullptr;
+        static uint64_t last_fx = ~0ull;
+        if (lf) {
+            uint64_t fx = 0;
+            for (int i = 0; i < 5; i++) fx = (fx << 12) | (MEM16(0x00FCA120u + 2u * i) & 0xFFFu);
+            if (fx != last_fx) {
+                rt_log("SH4FX f=%d w=%u r=%u grain=%d dust=%d flicker=%d wave=%d blur=%d", rt_frame, world, room,
+                       static_cast<int16_t>(MEM16(0x00FCA120u)), static_cast<int16_t>(MEM16(0x00FCA122u)),
+                       static_cast<int16_t>(MEM16(0x00FCA124u)), static_cast<int16_t>(MEM16(0x00FCA126u)),
+                       static_cast<int16_t>(MEM16(0x00FCA128u)));
+                last_fx = fx;
+            }
+        }
     }
     static int warp_world = -2, warp_entry = 0;
     if (warp_world == -2) {
@@ -1524,6 +1593,7 @@ extern "C" void sub_0055ABF0(void) {
     sh4_dev_warp_tick();
     sh4_ctrl_probe_tick();
     sh4_controls_frame();
+    sh4_inventory_game_frame();
     {   // Dev: SH4_TEST_LANG="secs,lang" switches the language like the options row does (live switch test).
         // "secs,lang[;secs,lang...]"
         static float tl_at[16];
@@ -1983,7 +2053,7 @@ void modern_render_hud(float x, float y, float w, float h) { sh4_hud_render(x, y
 // modern_options_active(): sh4_hd_options.cpp (HD options menu)
 bool classic_options_overlay_active(void) { return false; }
 bool classic_definitive_options_active(void) { return false; }
-bool modern_inventory_active(void) { return false; }
+bool modern_inventory_active(void) { return sh4_inventory_ui_active(); }
 float modern_inventory_blur_strength(void) { return 0.0f; }
 bool modern_can_snapshot_world_bg(void) { return false; }
 bool modern_saveload_active(void) { return sh4_hd_pause_enabled() && sh4_saveload_active(); }

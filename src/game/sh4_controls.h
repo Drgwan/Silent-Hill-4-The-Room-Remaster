@@ -26,6 +26,8 @@ float sh4_ots_override_fov(float fov);                 // over-the-shoulder came
 void sh4_ots_frame_end(void);              // end of frame: release the OTS camera/FOV when it stopped running
 void sh4_ots_after_camera_publish(void);   // after 0x004F7080 (camera matrix published)
 void sh4_ots_after_cam_heading(void);      // after 0x0052F260 (2D movement input / heading)
+bool sh4_item_bar_visible(void);
+void sh4_controls_pad_item_keys(uint8_t *k, uint32_t size);   // pad -> SH4 item bar keys (after injection)           // SH4's item bar is on screen
 void sh4_ui_tap_key(uint8_t dik);         // HD menus: press a DirectInput key once (next frames)
 void sh4_controls_remap_pad(uint8_t *btn, int16_t *axes);   // modern controller layout (12 DI buttons, raw LX LY RX RY)
 void sh4_controls_analog_words(int16_t *turn, int16_t *move, int16_t *cam_x, int16_t *cam_y);   // after 0x00407480

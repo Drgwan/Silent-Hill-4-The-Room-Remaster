@@ -7,6 +7,7 @@
 #include "definitive_ui.h"
 #include "prompt_icons_gen.h"
 #include "ui_lang.h"
+#include "sh4_inventory.h"
 #include "game_config.h"
 #include "sh4_options.h"
 #include "sh4_photo.h"
@@ -775,12 +776,15 @@ enum OptId : int {
     OPT_POSTPROCESS,
     OPT_FLASHLIGHT_BOOST,
     OPT_GAMMA,
+    OPT_GAME_BRIGHTNESS,
+    OPT_PS2_BLACK,
     OPT_MASTER_VOL,
     OPT_MUSIC_VOL,
     OPT_SFX_VOL,
     OPT_SOUND_OUT,
     OPT_CONTROL_SCHEME,
     OPT_SKIP_INTRO,
+    OPT_INVENTORY_MENU,
     OPT_CINEMA_BARS,
     OPT_MODERN_CONTROLS,
     OPT_BUTTON_PROMPTS,
@@ -1134,6 +1138,8 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_HDR_GFX_POST,     OPT_KIND_HEADER, "POST-PROCESSING & CALIBRATION", "");
         push(OPT_POSTPROCESS,      OPT_KIND_ENUM,   "Post-Processing",       "Toggles DirectX 12 adaptive sharpening and subtle color grading.");
         push(OPT_GAMMA,            OPT_KIND_SLIDER, "Gamma",                 "Adjusts overall display brightness and gamma curve.");
+        push(OPT_GAME_BRIGHTNESS,  OPT_KIND_ENUM,   "Game Brightness Setting", "On: the Brightness setting in Silent Hill 4's own Options menu changes the picture again, as on the original PC release (in this remaster it did nothing). At its default level the picture is unchanged. Off: the game's Brightness setting is ignored.");
+        push(OPT_PS2_BLACK,        OPT_KIND_ENUM,   "PS2 Black Level",       "On: the darkest parts of the picture are lifted slightly, like the original PlayStation 2 version (measured against it in every world). Shadows show a little more detail and the picture is a bit softer. Off: the deeper blacks of the PC version.");
         break;
     }
 
@@ -1204,6 +1210,7 @@ static void build_opt_rows_for_tab(int tab) {
 
     case OPT_TAB_GENERAL:
         push(OPT_SKIP_INTRO,     OPT_KIND_ENUM, "Skip Intro",           "On: the game starts at the title menu, skipping the logos and the boot screens.");
+        push(OPT_INVENTORY_MENU, OPT_KIND_ENUM, "Inventory Menu",       "On: a Silent Hill 2-style inventory with your carried items and the Room 302 item box together. Open it with I or Pause > Inventory; the box in Room 302 opens it too. Off: the original item box.");
         push(OPT_SUBTITLES,     OPT_KIND_ENUM, "Subtitles",            "Silent Hill 4's subtitles for dialogue and cutscenes (same as Subtitles in the original options).");
         push(OPT_LANGUAGE,      OPT_KIND_ENUM, "Language",             sh4_arabic_installed()
             ? "Text and subtitle language. English and Arabic switch at once; other languages take full effect after a restart. Arabic: community translation by the Al-Hulm Al-Mutajaddid team (etrdream.com)."
@@ -1459,6 +1466,8 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%.1f", v);
         break;
     }
+    case OPT_GAME_BRIGHTNESS: snprintf(buf, cap, "%s", g_sh3_config.sh4_game_brightness ? "On" : "Off"); break;
+    case OPT_PS2_BLACK: snprintf(buf, cap, "%s", g_sh3_config.ps2_black_level ? "On" : "Off"); break;
 
     case OPT_MASTER_VOL: {
         float v = clamp_f(g_sh3_config.master_volume, 0.0f, 1.0f);
@@ -1488,6 +1497,7 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         break;
     }
     case OPT_SKIP_INTRO:     snprintf(buf, cap, "%s", g_sh3_config.sh4_skip_intro ? "On" : "Off"); break;
+    case OPT_INVENTORY_MENU: snprintf(buf, cap, "%s", g_sh3_config.sh4_inventory_menu ? "On" : "Off"); break;
     case OPT_CINEMA_BARS:    snprintf(buf, cap, "%s", g_sh3_config.sh4_cinema_bars ? "On" : "Off"); break;
     case OPT_MODERN_CONTROLS: snprintf(buf, cap, "%s", g_sh3_config.sh4_modern_mkb ? "On" : "Off"); break;
     case OPT_CAM_MODE:       snprintf(buf, cap, "%s", g_sh3_config.camera_mode == CAM_OTS ? "Over-the-Shoulder" : "Original"); break;
@@ -1779,6 +1789,16 @@ static void step_opt_row(OptId id, int delta) {
         play_opt_sfx(5u);
         sh3_save_config();
         break;
+    case OPT_GAME_BRIGHTNESS:
+        g_sh3_config.sh4_game_brightness = !g_sh3_config.sh4_game_brightness;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
+    case OPT_PS2_BLACK:
+        g_sh3_config.ps2_black_level = !g_sh3_config.ps2_black_level;
+        play_opt_sfx(5u);
+        sh3_save_config();
+        break;
     case OPT_UI_WIDESCREEN:
         g_sh3_config.modern_ui_widescreen = !g_sh3_config.modern_ui_widescreen;
         play_opt_sfx(5u);
@@ -2029,6 +2049,10 @@ static void step_opt_row(OptId id, int delta) {
         break;
     case OPT_SKIP_INTRO:
         g_sh3_config.sh4_skip_intro = !g_sh3_config.sh4_skip_intro;
+        sh3_save_config();
+        break;
+    case OPT_INVENTORY_MENU:
+        g_sh3_config.sh4_inventory_menu = !g_sh3_config.sh4_inventory_menu;
         sh3_save_config();
         break;
     case OPT_CINEMA_BARS:
@@ -3636,10 +3660,18 @@ bool sh4_hd_options_is_open(void) { return g_opt.active; }
 namespace {
 
 // Item ids 0..4 are SH4's own pause items (executed natively); Photo Mode is ours. kSh4PauseOrder = shown order.
-enum Sh4PauseItem : int { SH4P_RESUME = 0, SH4P_OPTIONS, SH4P_MAP, SH4P_SCRAPBOOK, SH4P_QUIT, SH4P_PHOTO, SH4P_COUNT };
-const char *kSh4PauseLabels[SH4P_COUNT] = {"Resume", "Options", "Map", "Scrap Book", "Quit To Title", "Photo Mode"};
-const int kSh4PauseOrder[SH4P_COUNT] = {SH4P_RESUME, SH4P_OPTIONS, SH4P_MAP, SH4P_SCRAPBOOK, SH4P_PHOTO, SH4P_QUIT};
-int p4_pos(int item) { for (int k = 0; k < SH4P_COUNT; k++) if (kSh4PauseOrder[k] == item) return k; return 0; }
+enum Sh4PauseItem : int { SH4P_RESUME = 0, SH4P_OPTIONS, SH4P_MAP, SH4P_SCRAPBOOK, SH4P_QUIT, SH4P_PHOTO, SH4P_INVENTORY, SH4P_COUNT };
+const char *kSh4PauseLabels[SH4P_COUNT] = {"Resume", "Options", "Map", "Scrap Book", "Quit To Title", "Photo Mode", "Inventory"};
+const int kSh4PauseOrder[SH4P_COUNT] = {SH4P_RESUME, SH4P_INVENTORY, SH4P_OPTIONS, SH4P_MAP, SH4P_SCRAPBOOK, SH4P_PHOTO, SH4P_QUIT};
+bool p4_item_visible(int item) { return item != SH4P_INVENTORY || sh4_inventory_enabled(); }
+int p4_pos(int item) {   // shown row (hidden items take no row)
+    int pos = 0;
+    for (int k = 0; k < SH4P_COUNT; k++) {
+        if (kSh4PauseOrder[k] == item) return pos;
+        if (p4_item_visible(kSh4PauseOrder[k])) pos++;
+    }
+    return 0;
+}
 
 struct Sh4PauseUi {
     bool initialized = false;
@@ -3656,6 +3688,9 @@ struct Sh4PauseUi {
     bool map_enabled = true;
     bool was_in_options = false;
     bool photo_after_close = false;   // Photo Mode: close like Resume, then photo mode starts
+    bool inv_open = false;            // the inventory is showing (from this menu or the I key)
+    bool inv_direct = false;          // opened with I: closing it resumes the game
+    bool hide_list = false;           // closing after the inventory: only the blur fades out
     float item_glow[SH4P_COUNT] = {};
     float quit_glow[2] = {};
     NormRect item_rects[SH4P_COUNT] = {};
@@ -3691,7 +3726,7 @@ float p4_ui(Uint64 now) {
         f *= 1.0f - ease_out_cubic(clamp_f(static_cast<float>(now - g_p4.action_ms) * 0.001f / kP4ActionFade, 0.0f, 1.0f));
     return f;
 }
-bool p4_item_enabled(int i) { return i != SH4P_MAP || g_p4.map_enabled; }
+bool p4_item_enabled(int i) { return (i != SH4P_MAP || g_p4.map_enabled) && p4_item_visible(i); }
 void p4_begin_close(Uint64 now) {
     g_p4.close_start_blur = p4_blur(now);
     g_p4.close_start_ui = p4_ui(now);
@@ -3710,7 +3745,8 @@ bool modern_pause_menu_active(void) {
 }
 
 float modern_pause_blur_strength(void) {
-    if (!modern_pause_menu_active()) return 0.0f;
+    if (!modern_pause_menu_active()) return sh4_inventory_ui_blur();   // the inventory in the Room 302 box
+
     return p4_blur(SDL_GetTicks());
 }
 
@@ -3733,8 +3769,27 @@ int sh4_pause_tick(bool map_enabled, int *out_sfx) {
         bool l0 = false, r0 = false;
         if (rt_get_ui_mouse_norm(&mx0, &my0, &l0, &r0)) { g_p4.last_mx = mx0; g_p4.last_my = my0; }  // no hover on open
     }
+    if (rt_frame - g_p4.last_tick_frame > 4 && sh4_inv_take_direct_request()) {   // I key: straight to the inventory
+        g_p4.inv_open = g_p4.inv_direct = true;
+        sh4_inventory_ui_open(SH4INV_DIRECT);
+    }
     g_p4.last_tick_frame = rt_frame;
     g_p4.map_enabled = map_enabled;
+    if (g_p4.inv_open && !g_p4.closing) {
+        int use = -1;
+        int r = sh4_inventory_ui_tick(out_sfx, &use);
+        if (r == SH4INV_RUNNING) return -1;
+        g_p4.inv_open = false;
+        if (r == SH4INV_USE || g_p4.inv_direct) {   // back to the game (Use / Equip runs once Henry has control)
+            if (r == SH4INV_USE) sh4_inv_request_use(use);
+            g_p4.hide_list = true;
+            p4_begin_close(now);
+            return -1;
+        }
+        g_p4.sub_change_ms = now;
+        g_p4.prev_up = g_p4.prev_down = g_p4.prev_confirm = g_p4.prev_cancel = g_p4.prev_lmb = true;
+        return -1;
+    }
 
     if (sh4_options_open()) {            // HD options opened from this menu: wait for it
         g_p4.was_in_options = true;
@@ -3817,7 +3872,8 @@ int sh4_pause_tick(bool map_enabled, int *out_sfx) {
 
     if (cancel_t) { *out_sfx = 0x9C40; p4_begin_close(now); return -1; }
     if (up_t || down_t) {
-        int dir = up_t ? -1 : 1, pos = p4_pos(g_p4.selected), s = g_p4.selected;
+        int dir = up_t ? -1 : 1, pos = 0, s = g_p4.selected;
+        for (int k = 0; k < SH4P_COUNT; k++) if (kSh4PauseOrder[k] == g_p4.selected) pos = k;
         for (int k = 0; k < SH4P_COUNT; k++) {
             pos = (pos + dir + SH4P_COUNT) % SH4P_COUNT;
             s = kSh4PauseOrder[pos];
@@ -3831,6 +3887,12 @@ int sh4_pause_tick(bool map_enabled, int *out_sfx) {
         case SH4P_RESUME: *out_sfx = 0x9C48; p4_begin_close(now); break;
         case SH4P_PHOTO: *out_sfx = 0x9C48; g_p4.photo_after_close = true; p4_begin_close(now); break;
         case SH4P_OPTIONS: *out_sfx = 0x9C48; sh4_options_open_from_pause(); break;
+        case SH4P_INVENTORY:
+            *out_sfx = 0x9C48;
+            g_p4.inv_open = true;
+            g_p4.inv_direct = false;
+            sh4_inventory_ui_open(SH4INV_FROM_PAUSE);
+            break;
         case SH4P_MAP:
         case SH4P_SCRAPBOOK:
             if (!p4_item_enabled(g_p4.selected)) { *out_sfx = 0x9C44; break; }
@@ -3865,6 +3927,7 @@ void modern_render_pause_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
     float dt = g_p4.last_render_ms ? clamp_f(static_cast<float>(now - g_p4.last_render_ms) * 0.001f, 0.001f, 0.1f) : 0.016f;
     g_p4.last_render_ms = now;
     float blur_t = p4_blur(now), ui_fade = p4_ui(now);
+    if (g_p4.inv_open || g_p4.hide_list || sh4_inventory_ui_active()) ui_fade = 0.0f;   // the inventory draws instead
     float out_black = 0.0f;
     if (g_p4.pending_action >= 0)
         out_black = ease_in_out_cubic(clamp_f(static_cast<float>(now - g_p4.action_ms) * 0.001f / kP4ActionFade, 0.0f, 1.0f));
@@ -3942,6 +4005,7 @@ void modern_render_pause_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
         const float isz = 47.0f * scale, itr = 2.2f * scale;
         const float first = vp_y + vp_h * 0.395f, step = vp_h * 0.0665f;
         for (int i = 0; i < SH4P_COUNT; i++) {
+            if (!p4_item_visible(i)) { g_p4.item_rects[i] = {0.0f, 0.0f, 0.0f, 0.0f}; continue; }
             float ry = first + static_cast<float>(p4_pos(i)) * step;
             float tw = measure_tracked_text(serif, isz, itr, kSh4PauseLabels[i]);
             float hw = std::max(tw * 0.5f + 42.0f * scale, 112.0f * scale);
@@ -3975,6 +4039,604 @@ void modern_render_pause_menu(float vp_x, float vp_y, float vp_w, float vp_h) {
     }
     if (out_black > 0.004f)
         dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h), IM_COL32(0, 0, 0, static_cast<int>(out_black * 255.0f)));
+}
+
+
+// ======================================================================================
+// Silent Hill 2-style inventory (I in gameplay, Pause > Inventory, the Room 302 box).
+// Carried items and the box share one screen: a carousel of the current list, the item's
+// description from the game's own text, Henry's condition (ECG) and the equipped weapon.
+// Moves use SH4's own deposit / withdraw code (sh4_inventory.cpp); Use / Equip hands the
+// item to SH4's item bar after the menu closes.
+// ======================================================================================
+namespace {
+
+constexpr int kInvMax = 140;
+enum InvAct { INVA_USE = 0, INVA_STORE, INVA_TAKE, INVA_CANCEL };
+const char *kInvActLabels[4] = {"Use / Equip", "Store", "Take", "Cancel"};
+
+struct Sh4InvUi {
+    bool open = false;
+    int mode = SH4INV_FROM_PAUSE;
+    int last_tick_frame = -1000;
+    Uint64 open_ms = 0, last_render_ms = 0, msg_ms = 0, tab_ms = 0, sel_ms = 0, act_ms = 0;
+    bool closing = false;
+    Uint64 close_ms = 0;
+    int close_result = SH4INV_BACK, use_slot = -1;
+    int tab = 0;                       // 0 carried, 1 box
+    int sel[2] = {0, 0};
+    float pos[2] = {0.0f, 0.0f};       // animated carousel position
+    float tab_glow[2] = {};
+    bool in_action = false;
+    int act_sel = 0, act_n = 0, act_ids[3] = {};
+    float act_glow[3] = {};
+    char msg[128] = {};
+    bool msg_bad = false;
+    Sh4InvItem items[2][kInvMax];
+    int n[2] = {0, 0};
+    int equipped = 0;
+    float hp = 100.0f;
+    NormRect card_rects[9] = {};
+    int card_idx[9] = {}, card_n = 0;
+    NormRect tab_rects[2] = {};
+    NormRect act_rects[3] = {};
+    bool prev_left = true, prev_right = true, prev_up = true, prev_down = true, prev_confirm = true, prev_cancel = true;
+    bool prev_q = true, prev_e = true, prev_lmb = true, prev_i = true;
+    Uint64 repeat_next_ms = 0;
+    float last_mx = -1.0f, last_my = -1.0f;
+};
+Sh4InvUi g_inv;
+
+constexpr float kInvOpenDur = 0.34f, kInvCloseDur = 0.24f;
+
+float inv_fade(Uint64 now) {
+    if (!g_inv.open) return 0.0f;
+    if (g_inv.closing) return 1.0f - ease_out_cubic(clamp_f(static_cast<float>(now - g_inv.close_ms) * 0.001f / kInvCloseDur, 0.0f, 1.0f));
+    return ease_out_cubic(clamp_f(static_cast<float>(now - g_inv.open_ms) * 0.001f / kInvOpenDur, 0.0f, 1.0f));
+}
+
+void inv_refresh(void) {
+    Sh4InvItem tmp[10];
+    int nc = sh4_inv_carried(tmp);
+    for (int i = 0; i < nc; i++) g_inv.items[0][i] = tmp[i];
+    g_inv.n[0] = nc;
+    g_inv.n[1] = sh4_inv_storage(g_inv.items[1], kInvMax);
+    for (int t = 0; t < 2; t++) {
+        if (g_inv.sel[t] >= g_inv.n[t]) g_inv.sel[t] = std::max(0, g_inv.n[t] - 1);
+        if (g_inv.sel[t] < 0) g_inv.sel[t] = 0;
+    }
+    g_inv.equipped = sh4_inv_equipped_id();
+    g_inv.hp = sh4_inv_health();
+}
+
+void inv_msg(const char *m, bool bad) {
+    snprintf(g_inv.msg, sizeof(g_inv.msg), "%s", m);
+    g_inv.msg_ms = SDL_GetTicks();
+    g_inv.msg_bad = bad;
+}
+
+void inv_build_actions(void) {
+    g_inv.act_n = 0;
+    if (g_inv.tab == 0) {
+        if (g_inv.mode != SH4INV_BOX && g_inv.n[0] > 0) {
+            int k = sh4_inv_use_kind(g_inv.items[0][g_inv.sel[0]].index);
+            if (k == 1 || k == 3 || k == 4 || k == 5) g_inv.act_ids[g_inv.act_n++] = INVA_USE;
+        }
+        g_inv.act_ids[g_inv.act_n++] = INVA_STORE;
+    } else {
+        g_inv.act_ids[g_inv.act_n++] = INVA_TAKE;
+    }
+    g_inv.act_ids[g_inv.act_n++] = INVA_CANCEL;
+    g_inv.act_sel = 0;
+}
+
+void inv_begin_close(int result, int use_slot) {
+    if (g_inv.closing) return;
+    g_inv.closing = true;
+    g_inv.close_ms = SDL_GetTicks();
+    g_inv.close_result = result;
+    g_inv.use_slot = use_slot;
+}
+
+bool inv_wraps(int t) { return g_inv.n[t] >= 3; }
+// Signed distance a -> b on the carousel (shortest way round when it wraps).
+float inv_wrap_off(int t, float a, float b) {
+    float d = b - a;
+    if (inv_wraps(t)) {
+        float n = static_cast<float>(g_inv.n[t]);
+        while (d > n * 0.5f) d -= n;
+        while (d < -n * 0.5f) d += n;
+    }
+    return d;
+}
+
+void inv_set_tab(int t, int *sfx) {
+    if (t == g_inv.tab) return;
+    g_inv.tab = t;
+    g_inv.tab_ms = SDL_GetTicks();
+    g_inv.pos[t] = static_cast<float>(g_inv.sel[t]);
+    g_inv.in_action = false;
+    *sfx = 0x9C40;
+}
+
+void inv_do_action(int a, int *sfx) {
+    const int t = g_inv.tab;
+    g_inv.in_action = false;
+    if (a == INVA_CANCEL || g_inv.n[t] <= 0) { *sfx = 0x9C40; return; }
+    const Sh4InvItem it = g_inv.items[t][g_inv.sel[t]];
+    if (a == INVA_USE) {
+        if (!sh4_inv_can_use_here(it.index)) {   // weapons can't be readied in Room 302 (as in the original)
+            *sfx = 0x9C44;
+            inv_msg("You can't use that here.", true);
+            return;
+        }
+        *sfx = 0x9C48;
+        inv_begin_close(SH4INV_USE, it.index);
+        return;
+    }
+    int r = (a == INVA_STORE) ? sh4_inv_store(it.index) : sh4_inv_take(it.index);
+    if (r == 0) {
+        *sfx = 0x9C48;
+        inv_msg(a == INVA_STORE ? "Put in the box." : "Taken from the box.", false);
+    } else {
+        *sfx = 0x9C44;
+        if (r == 2) inv_msg("You can't put away the weapon you're holding.", true);
+        else if (a == INVA_STORE) inv_msg("The box is full.", true);
+        else inv_msg("You can't carry any more.", true);
+    }
+    inv_refresh();
+}
+
+}  // namespace
+
+void sh4_inventory_ui_open(int mode) {
+    Uint64 now = SDL_GetTicks();
+    g_inv = Sh4InvUi{};
+    g_inv.open = true;
+    g_inv.mode = mode;
+    g_inv.open_ms = g_inv.tab_ms = g_inv.sel_ms = now;
+    g_inv.last_tick_frame = rt_frame;
+    inv_refresh();
+    g_inv.tab = (mode == SH4INV_BOX && g_inv.n[1] > 0) ? 1 : 0;
+    float mx = 0.0f, my = 0.0f;
+    bool l = false, r = false;
+    if (rt_get_ui_mouse_norm(&mx, &my, &l, &r)) { g_inv.last_mx = mx; g_inv.last_my = my; }
+    rt_log("SH4INV open mode=%d carried=%d box=%d", mode, g_inv.n[0], g_inv.n[1]);
+}
+
+bool sh4_inventory_ui_active(void) {
+    return g_inv.open && (g_inv.closing || rt_frame - g_inv.last_tick_frame <= 3);
+}
+
+float sh4_inventory_ui_blur(void) {
+    if (!sh4_inventory_ui_active() || g_inv.mode != SH4INV_BOX) return 0.0f;
+    return inv_fade(SDL_GetTicks());
+}
+
+int sh4_inventory_ui_tick(int *out_sfx, int *out_use_slot) {
+    *out_sfx = 0;
+    *out_use_slot = -1;
+    if (!g_inv.open) return SH4INV_BACK;
+    Uint64 now = SDL_GetTicks();
+    g_inv.last_tick_frame = rt_frame;
+    inv_refresh();
+    if (g_inv.closing) {
+        if (now - g_inv.close_ms >= static_cast<Uint64>(kInvCloseDur * 1000.0f)) {
+            g_inv.open = false;
+            *out_use_slot = g_inv.use_slot;
+            rt_log("SH4INV close result=%d use=%d", g_inv.close_result, g_inv.use_slot);
+            return g_inv.close_result;
+        }
+        return SH4INV_RUNNING;
+    }
+
+    uint32_t pad = dinput_pad_menu_mask();
+    bool up = dinput_key_down(SDL_SCANCODE_UP) || dinput_key_down(SDL_SCANCODE_W) || (pad & 1u);
+    bool down = dinput_key_down(SDL_SCANCODE_DOWN) || dinput_key_down(SDL_SCANCODE_S) || (pad & 2u);
+    bool left = dinput_key_down(SDL_SCANCODE_LEFT) || dinput_key_down(SDL_SCANCODE_A) || (pad & 4u);
+    bool right = dinput_key_down(SDL_SCANCODE_RIGHT) || dinput_key_down(SDL_SCANCODE_D) || (pad & 8u);
+    bool confirm = dinput_key_down(SDL_SCANCODE_RETURN) || dinput_key_down(SDL_SCANCODE_KP_ENTER) ||
+                   dinput_key_down(SDL_SCANCODE_SPACE) || (pad & 16u);
+    bool cancel = dinput_key_down(SDL_SCANCODE_ESCAPE) || dinput_key_down(SDL_SCANCODE_BACKSPACE) || (pad & 32u);
+    bool q = dinput_key_down(SDL_SCANCODE_Q) || dinput_key_down(SDL_SCANCODE_PAGEUP) || (pad & 64u);
+    bool e = dinput_key_down(SDL_SCANCODE_E) || dinput_key_down(SDL_SCANCODE_PAGEDOWN) || dinput_key_down(SDL_SCANCODE_TAB) || (pad & 128u);
+    bool ikey = dinput_key_down(SDL_SCANCODE_I);
+    bool left_t = left && !g_inv.prev_left, right_t = right && !g_inv.prev_right;
+    bool up_t = up && !g_inv.prev_up, down_t = down && !g_inv.prev_down;
+    if ((left || right || up || down) && !(left_t || right_t || up_t || down_t) && now >= g_inv.repeat_next_ms) {
+        left_t = left; right_t = right; up_t = up; down_t = down;
+        g_inv.repeat_next_ms = now + 120u;
+    } else if (left_t || right_t || up_t || down_t) {
+        g_inv.repeat_next_ms = now + 330u;
+    }
+    bool confirm_t = confirm && !g_inv.prev_confirm, cancel_t = cancel && !g_inv.prev_cancel;
+    bool q_t = q && !g_inv.prev_q, e_t = e && !g_inv.prev_e, i_t = ikey && !g_inv.prev_i;
+    g_inv.prev_left = left; g_inv.prev_right = right; g_inv.prev_up = up; g_inv.prev_down = down;
+    g_inv.prev_confirm = confirm; g_inv.prev_cancel = cancel; g_inv.prev_q = q; g_inv.prev_e = e; g_inv.prev_i = ikey;
+
+    float mx = 0.0f, my = 0.0f;
+    bool lmb = false, rmb = false;
+    bool has_mouse = rt_get_ui_mouse_norm(&mx, &my, &lmb, &rmb);
+    bool click = has_mouse && lmb && !g_inv.prev_lmb;
+    g_inv.prev_lmb = has_mouse && lmb;
+    bool moved = has_mouse && (fabsf(mx - g_inv.last_mx) > 0.002f || fabsf(my - g_inv.last_my) > 0.002f);
+    if (has_mouse) { g_inv.last_mx = mx; g_inv.last_my = my; }
+
+    int &sel = g_inv.sel[g_inv.tab];
+    const int n = g_inv.n[g_inv.tab];
+
+    if (g_inv.in_action) {
+        if (has_mouse && (moved || click)) {
+            bool hit = false;
+            for (int i = 0; i < g_inv.act_n; i++)
+                if (p4_hit(g_inv.act_rects[i], mx, my)) { hit = true; if (g_inv.act_sel != i) { g_inv.act_sel = i; *out_sfx = 0x9C40; } }
+            if (click && hit) confirm_t = true;
+            else if (click) cancel_t = true;
+        }
+        if (up_t && g_inv.act_sel > 0) { g_inv.act_sel--; *out_sfx = 0x9C40; }
+        if (down_t && g_inv.act_sel < g_inv.act_n - 1) { g_inv.act_sel++; *out_sfx = 0x9C40; }
+        if (cancel_t || i_t) { g_inv.in_action = false; *out_sfx = 0x9C40; }
+        else if (confirm_t) inv_do_action(g_inv.act_ids[g_inv.act_sel], out_sfx);
+        return SH4INV_RUNNING;
+    }
+
+    if (has_mouse && click) {
+        for (int t = 0; t < 2; t++) if (p4_hit(g_inv.tab_rects[t], mx, my)) inv_set_tab(t, out_sfx);
+        for (int i = 0; i < g_inv.card_n; i++) {
+            if (!p4_hit(g_inv.card_rects[i], mx, my)) continue;
+            if (g_inv.card_idx[i] == sel) confirm_t = true;
+            else { sel = g_inv.card_idx[i]; g_inv.sel_ms = now; *out_sfx = 0x9C40; }
+            break;
+        }
+    }
+    if (cancel_t || i_t) { *out_sfx = 0x9C40; inv_begin_close(SH4INV_BACK, -1); return SH4INV_RUNNING; }
+    if (q_t) inv_set_tab(0, out_sfx);
+    if (e_t) inv_set_tab(g_inv.tab == 0 ? 1 : 0, out_sfx);
+    if (up_t) inv_set_tab(0, out_sfx);
+    if (down_t) inv_set_tab(1, out_sfx);
+    if (n > 0 && (left_t || right_t)) {
+        int s = sel + (right_t ? 1 : -1);
+        s = inv_wraps(g_inv.tab) ? (s + n) % n : std::clamp(s, 0, n - 1);
+        if (s != sel) { sel = s; g_inv.sel_ms = now; *out_sfx = 0x9C40; }
+    }
+    if (confirm_t) {
+        if (g_inv.n[g_inv.tab] > 0) {
+            inv_build_actions();
+            g_inv.in_action = true;
+            g_inv.act_ms = now;
+            for (float &gl : g_inv.act_glow) gl = 0.0f;
+            *out_sfx = 0x9C48;
+        } else {
+            *out_sfx = 0x9C44;
+        }
+    }
+    return SH4INV_RUNNING;
+}
+
+namespace {
+
+// Height of a word-wrapped block (same wrapping as inv_draw_wrapped).
+float font_text_block_h(ImFont *font, float size, float w, const char *text, int max_lines) {
+    if (!font || !text || !*text) return 0.0f;
+    const char *p = text, *end = text + strlen(text);
+    int lines = 0;
+    while (p < end && lines < max_lines) {
+        const char *brk = font->CalcWordWrapPosition(size, p, end, w);
+        if (brk == p) brk = utf8_next(p);
+        lines++;
+        p = brk;
+        while (p < end && (*p == ' ' || *p == '\n')) p++;
+    }
+    return static_cast<float>(lines) * size * 1.28f - size * 0.28f;
+}
+
+// Left-aligned word wrap inside [x, x + w]; returns the height used.
+float inv_draw_wrapped(ImDrawList *dl, ImFont *font, float size, float x, float y, float w, ImU32 col, ImU32 shd,
+                       float shd_off, const char *text, bool centered, int max_lines) {
+    if (!font || !text || !*text) return 0.0f;
+    const char *p = text, *end = text + strlen(text);
+    float line_h = size * 1.28f, yy = y;
+    int lines = 0;
+    while (p < end && lines < max_lines) {
+        const char *brk = font->CalcWordWrapPosition(size, p, end, w);
+        if (brk == p) brk = utf8_next(p);
+        float lw = font->CalcTextSizeA(size, FLT_MAX, 0.0f, p, brk).x;
+        float lx = centered ? floorf(x + (w - lw) * 0.5f) : x;
+        if ((shd >> 24) != 0u) dl->AddText(font, size, ImVec2(lx + shd_off, yy + shd_off), shd, p, brk);
+        dl->AddText(font, size, ImVec2(lx, yy), col, p, brk);
+        yy += line_h;
+        lines++;
+        p = brk;
+        while (p < end && (*p == ' ' || *p == '\n')) p++;
+    }
+    return yy - y;
+}
+
+// Henry's condition as Silent Hill 2's ECG: a scrolling heart trace, faster and redder when hurt.
+void inv_draw_ecg(ImDrawList *dl, float x, float y, float w, float h, float hp, Uint64 now, float a, ImU32 col) {
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(6, 8, 6, static_cast<int>(150.0f * a)), 3.0f);
+    for (int g = 1; g < 4; g++) {
+        float gx = x + w * static_cast<float>(g) / 4.0f;
+        dl->AddLine(ImVec2(gx, y + 2.0f), ImVec2(gx, y + h - 2.0f), IM_COL32(60, 70, 60, static_cast<int>(50.0f * a)), 1.0f);
+    }
+    dl->AddLine(ImVec2(x + 2.0f, y + h * 0.5f), ImVec2(x + w - 2.0f, y + h * 0.5f), IM_COL32(60, 70, 60, static_cast<int>(60.0f * a)), 1.0f);
+    const float bpm = hp >= 67.0f ? 66.0f : (hp >= 34.0f ? 92.0f : 124.0f);
+    const float period = 60.0f / bpm;
+    const float t_now = static_cast<float>(now % 600000u) * 0.001f;
+    const int N = 96;
+    ImVec2 pts[N];
+    for (int i = 0; i < N; i++) {
+        float u = static_cast<float>(i) / static_cast<float>(N - 1);
+        float t = t_now - (1.0f - u) * 2.2f;
+        float ph = fmodf(t, period) / period;
+        if (ph < 0.0f) ph += 1.0f;
+        float v = 0.0f;
+        if (ph > 0.10f && ph < 0.16f) v = 0.12f * sinf((ph - 0.10f) / 0.06f * 3.14159f);         // P
+        else if (ph > 0.20f && ph < 0.22f) v = -0.18f * (ph - 0.20f) / 0.02f;                       // Q
+        else if (ph >= 0.22f && ph < 0.25f) v = -0.18f + 1.18f * (ph - 0.22f) / 0.03f;              // R up
+        else if (ph >= 0.25f && ph < 0.28f) v = 1.0f - 1.35f * (ph - 0.25f) / 0.03f;                // R down
+        else if (ph >= 0.28f && ph < 0.31f) v = -0.35f + 0.35f * (ph - 0.28f) / 0.03f;              // S
+        else if (ph > 0.40f && ph < 0.52f) v = 0.22f * sinf((ph - 0.40f) / 0.12f * 3.14159f);       // T
+        pts[i] = ImVec2(x + 4.0f + u * (w - 8.0f), y + h * 0.56f - v * h * 0.40f);
+    }
+    ImU32 glow = (col & 0x00FFFFFFu) | (static_cast<uint32_t>(60.0f * a) << 24);
+    dl->AddPolyline(pts, N, glow, 0, 4.0f);
+    dl->AddPolyline(pts, N, (col & 0x00FFFFFFu) | (static_cast<uint32_t>(235.0f * a) << 24), 0, 1.8f);
+}
+
+}  // namespace
+
+void modern_render_inventory_screen(float vp_x, float vp_y, float vp_w, float vp_h) {
+    if (!sh4_inventory_ui_active() || sh4_options_open()) return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    if (!dl || vp_w < 100.0f || vp_h < 100.0f) return;
+    const ImGuiIO &io = ImGui::GetIO();
+    const float disp_w = (io.DisplaySize.x > 1.0f) ? io.DisplaySize.x : vp_w;
+    const float disp_h = (io.DisplaySize.y > 1.0f) ? io.DisplaySize.y : vp_h;
+    ImFont *serif = d3d12_get_serif_font();
+    ImFont *sans = d3d12_get_sans_font();
+    if (!serif) serif = ImGui::GetFont();
+    if (!sans) sans = ImGui::GetFont();
+
+    Uint64 now = SDL_GetTicks();
+    float dt = g_inv.last_render_ms ? clamp_f(static_cast<float>(now - g_inv.last_render_ms) * 0.001f, 0.001f, 0.1f) : 0.016f;
+    g_inv.last_render_ms = now;
+    const float fade = inv_fade(now);
+    if (fade <= 0.004f) return;
+    const float rate = 1.0f - expf(-10.0f * dt);
+    const float scale = clamp_f(vp_h / 1080.0f, 0.55f, 2.2f);
+    const float cx = vp_x + vp_w * 0.5f;
+    const float pulse = 0.94f + 0.06f * sinf(static_cast<float>(now - g_inv.open_ms) * 0.001f * 1.65f);
+    const int tab = g_inv.tab;
+    const int n = g_inv.n[tab];
+    for (int t = 0; t < 2; t++) {
+        g_inv.pos[t] += inv_wrap_off(t, g_inv.pos[t], static_cast<float>(g_inv.sel[t])) * rate;
+        if (inv_wraps(t)) {   // keep the position inside [0, n)
+            float nn = static_cast<float>(g_inv.n[t]);
+            if (g_inv.pos[t] < 0.0f) g_inv.pos[t] += nn;
+            if (g_inv.pos[t] >= nn) g_inv.pos[t] -= nn;
+        }
+        g_inv.tab_glow[t] += ((t == tab ? 1.0f : 0.0f) - g_inv.tab_glow[t]) * rate;
+    }
+    for (int i = 0; i < 3; i++) g_inv.act_glow[i] += ((g_inv.in_action && i == g_inv.act_sel ? 1.0f : 0.0f) - g_inv.act_glow[i]) * rate;
+    auto A = [&](float v) { return static_cast<int>(clamp_f(v, 0.0f, 1.0f) * 255.0f); };
+
+    // Backdrop: darker than the pause menu so the cards read clearly; a dim red glow behind the carousel.
+    dl->AddRectFilled(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h),
+                      IM_COL32(3, 2, 2, A((g_inv.mode == SH4INV_BOX ? 0.95f : 0.62f) * fade)));   // box: hide SH4's own box screen
+    draw_smooth_radial_glow(dl, cx, vp_y + vp_h * 0.44f, vp_w * 0.42f, vp_h * 0.30f, 70, 14, 10, A(0.42f * fade));
+    ImU32 bar0 = IM_COL32(0, 0, 0, 0), bar1 = IM_COL32(0, 0, 0, A(0.55f * fade));
+    dl->AddRectFilledMultiColor(ImVec2(vp_x, vp_y), ImVec2(vp_x + vp_w, vp_y + vp_h * 0.16f), bar1, bar1, bar0, bar0);
+    dl->AddRectFilledMultiColor(ImVec2(vp_x, vp_y + vp_h * 0.84f), ImVec2(vp_x + vp_w, vp_y + vp_h), bar0, bar0, bar1, bar1);
+
+    const ImU32 txt = IM_COL32(232, 224, 212, A(fade));
+    const ImU32 dim = IM_COL32(150, 140, 128, A(0.85f * fade));
+    const ImU32 shd = IM_COL32(0, 0, 0, A(0.85f * fade));
+
+    // Title
+    draw_tracked_text_centered(dl, serif, 40.0f * scale, cx, vp_y + vp_h * 0.055f, 6.0f * scale, txt, shd, 2.0f * scale, "INVENTORY");
+
+    // Tabs: Carried n/10 | Box n
+    {
+        char lbl[2][64];
+        snprintf(lbl[0], sizeof(lbl[0]), "%s  %d/10", ui_text("Carried"), g_inv.n[0]);
+        snprintf(lbl[1], sizeof(lbl[1]), "%s  %d", ui_text("Item Box"), g_inv.n[1]);
+        const float tsz = 27.0f * scale, ty = vp_y + vp_h * 0.135f;
+        const float tx[2] = {cx - vp_w * 0.11f, cx + vp_w * 0.11f};
+        for (int t = 0; t < 2; t++) {
+            float tw = measure_tracked_text(serif, tsz, 2.0f * scale, lbl[t]);
+            g_inv.tab_rects[t] = {(tx[t] - tw * 0.5f - 20.0f * scale) / disp_w, (ty - 8.0f * scale) / disp_h,
+                                  (tx[t] + tw * 0.5f + 20.0f * scale) / disp_w, (ty + tsz + 14.0f * scale) / disp_h};
+            float g = g_inv.tab_glow[t];
+            if (g > 0.01f) {
+                draw_smooth_radial_glow(dl, tx[t], ty + tsz * 0.55f, tw * 0.5f + 70.0f * scale, 30.0f * scale, 162, 34, 24, A(0.55f * g * fade * pulse));
+                dl->AddLine(ImVec2(tx[t] - tw * 0.5f * g, ty + tsz + 8.0f * scale), ImVec2(tx[t] + tw * 0.5f * g, ty + tsz + 8.0f * scale),
+                            IM_COL32(190, 60, 44, A(0.9f * g * fade)), 2.0f * scale);
+            }
+            ImU32 c = IM_COL32(static_cast<int>(150.0f + 98.0f * g), static_cast<int>(140.0f + 100.0f * g), static_cast<int>(128.0f + 104.0f * g), A(fade));
+            draw_tracked_text_centered(dl, serif, tsz, tx[t], ty, 2.0f * scale, c, shd, 1.6f * scale, lbl[t]);
+        }
+    }
+
+    // Status panel (left): condition ECG + equipped weapon.
+    {
+        const float px = vp_x + vp_w * 0.045f, py = vp_y + vp_h * 0.21f;
+        const float hp = g_inv.hp;
+        const char *cond = hp >= 67.0f ? "Fine" : (hp >= 34.0f ? "Caution" : "Danger");
+        ImU32 ccol = hp >= 67.0f ? IM_COL32(96, 206, 110, 255) : (hp >= 34.0f ? IM_COL32(232, 168, 48, 255) : IM_COL32(222, 56, 44, 255));
+        dl->AddText(sans, 17.0f * scale, ImVec2(px, py), dim, ui_text("CONDITION"));
+        inv_draw_ecg(dl, px, py + 26.0f * scale, 250.0f * scale, 74.0f * scale, hp, now, fade, ccol);
+        dl->AddText(serif, 30.0f * scale, ImVec2(px + 1.5f * scale, py + 108.0f * scale), shd, ui_text(cond));
+        dl->AddText(serif, 30.0f * scale, ImVec2(px, py + 106.0f * scale), (ccol & 0x00FFFFFFu) | (static_cast<uint32_t>(A(fade)) << 24), ui_text(cond));
+        dl->AddText(sans, 17.0f * scale, ImVec2(px, py + 162.0f * scale), dim, ui_text("EQUIPPED"));
+        const char *wn = g_inv.equipped ? sh4_inv_item_name(g_inv.equipped) : ui_text("Nothing");
+        inv_draw_wrapped(dl, serif, 25.0f * scale, px, py + 186.0f * scale, 270.0f * scale, txt, shd, 1.5f * scale, wn, false, 2);
+    }
+    if (g_inv.mode == SH4INV_BOX) {
+        const char *where = ui_text("Room 302");
+        float w = sans->CalcTextSizeA(17.0f * scale, FLT_MAX, 0.0f, where).x;
+        dl->AddText(sans, 17.0f * scale, ImVec2(vp_x + vp_w * 0.955f - w, vp_y + vp_h * 0.21f), dim, where);
+    }
+
+    // Carousel
+    const float tab_t = ease_out_cubic(clamp_f(static_cast<float>(now - g_inv.tab_ms) * 0.001f / 0.28f, 0.0f, 1.0f));
+    const float body = fade * tab_t;
+    const float cy = vp_y + vp_h * 0.44f;
+    const float card_w = 230.0f * scale, card_h = 230.0f * scale, spacing = 262.0f * scale;
+    g_inv.card_n = 0;
+    if (n <= 0) {
+        draw_tracked_text_centered(dl, serif, 30.0f * scale, cx, cy - 18.0f * scale, 2.0f * scale, dim, shd, 1.5f * scale,
+                                   tab == 0 ? "You aren't carrying anything." : "The box is empty.");
+    } else {
+        const float pos = g_inv.pos[tab];
+        const bool wraps = inv_wraps(tab);
+        int order[9], on = 0;
+        bool used[kInvMax] = {};
+        for (int d = 4; d >= 0; d--) {   // far cards first, the selected one last (on top)
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                if (d == 0 && sgn > 0) continue;
+                int i = static_cast<int>(floorf(pos + 0.5f)) + d * sgn;
+                if (wraps) i = ((i % n) + n) % n;
+                if (i >= 0 && i < n && on < 9 && !used[i]) { used[i] = true; order[on++] = i; }
+            }
+        }
+        for (int k = 0; k < on; k++) {
+            const int i = order[k];
+            const float off = inv_wrap_off(tab, pos, static_cast<float>(i));
+            const float ad = fabsf(off);
+            if (ad > 3.6f) continue;
+            const float s = 1.0f - 0.16f * std::min(ad, 3.0f);
+            const float a = body * clamp_f(1.0f - 0.27f * ad, 0.0f, 1.0f) * ((g_inv.in_action && i != g_inv.sel[tab]) ? 0.35f : 1.0f);
+            const float x = cx + off * spacing * (1.0f - 0.06f * std::min(ad, 3.0f));
+            const float y = cy + ad * ad * 6.0f * scale;
+            const float w = card_w * s, h = card_h * s;
+            const bool is_sel = (i == g_inv.sel[tab]);
+            const float g = is_sel ? clamp_f(1.0f - ad * 2.0f, 0.0f, 1.0f) : 0.0f;
+            const Sh4InvItem &it = g_inv.items[tab][i];
+            ImVec2 p0(x - w * 0.5f, y - h * 0.5f), p1(x + w * 0.5f, y + h * 0.5f);
+            if (g > 0.01f) draw_smooth_radial_glow(dl, x, y, w * 0.85f, h * 0.85f, 162, 34, 24, A(0.55f * g * a * pulse));
+            dl->AddRectFilledMultiColor(p0, p1, IM_COL32(28, 22, 20, A(0.92f * a)), IM_COL32(28, 22, 20, A(0.92f * a)),
+                                        IM_COL32(12, 9, 9, A(0.95f * a)), IM_COL32(12, 9, 9, A(0.95f * a)));
+            dl->AddRect(p0, p1, g > 0.01f ? IM_COL32(196, 72, 52, A((0.45f + 0.5f * g) * a)) : IM_COL32(120, 104, 92, A(0.38f * a)),
+                        0.0f, 0, std::max(1.0f, (1.0f + g) * scale));
+            dl->AddRect(ImVec2(p0.x + 5.0f * s * scale, p0.y + 5.0f * s * scale), ImVec2(p1.x - 5.0f * s * scale, p1.y - 5.0f * s * scale),
+                        IM_COL32(90, 78, 70, A(0.22f * a)), 0.0f, 0, 1.0f);
+            // the item's own picture (data\\item_l.bin); the name is shown only if the game has no picture for it
+            uint64_t ptex = 0;
+            float puv[4] = {};
+            if (sh4_inv_item_picture(it.id, &ptex, puv)) {
+                const float ps = std::min(w, h) * (0.86f + 0.10f * g);
+                const float py = y + 2.0f * s * scale;
+                ImVec2 q0(x - ps * 0.5f, py - ps * 0.5f), q1(x + ps * 0.5f, py + ps * 0.5f);
+                dl->AddImage(static_cast<ImTextureID>(ptex), ImVec2(q0.x + 3.0f * scale, q0.y + 4.0f * scale), ImVec2(q1.x + 3.0f * scale, q1.y + 4.0f * scale),
+                             ImVec2(puv[0], puv[1]), ImVec2(puv[2], puv[3]), IM_COL32(0, 0, 0, A(0.55f * a)));   // soft shadow
+                const int lum = static_cast<int>(190.0f + 65.0f * g);
+                dl->AddImage(static_cast<ImTextureID>(ptex), q0, q1, ImVec2(puv[0], puv[1]), ImVec2(puv[2], puv[3]), IM_COL32(lum, lum, lum, A(a)));
+            } else {
+                const float nsz = 26.0f * s * scale;
+                ImU32 ncol = IM_COL32(static_cast<int>(214.0f + 40.0f * g), static_cast<int>(206.0f + 42.0f * g), static_cast<int>(194.0f + 45.0f * g), A(a));
+                float th = font_text_block_h(serif, nsz, w - 28.0f * s * scale, sh4_inv_item_name(it.id), 3);
+                inv_draw_wrapped(dl, serif, nsz, p0.x + 14.0f * s * scale, y - th * 0.5f - 4.0f * s * scale, w - 28.0f * s * scale, ncol,
+                                 IM_COL32(0, 0, 0, A(0.9f * a)), 1.4f * scale, sh4_inv_item_name(it.id), true, 3);
+            }
+
+            // count / durability
+            if (it.count > 1 || (it.id >= 1 && it.id <= 3) || it.id == 0x10 || it.id == 0x11) {
+                char cnt[24];
+                snprintf(cnt, sizeof(cnt), "%d", it.count);
+                float csz = 22.0f * s * scale;
+                float cw = sans->CalcTextSizeA(csz, FLT_MAX, 0.0f, cnt).x;
+                dl->AddText(sans, csz, ImVec2(p1.x - cw - 12.0f * s * scale, p1.y - csz - 9.0f * s * scale), IM_COL32(236, 228, 214, A(a)), cnt);
+            }
+            if (sh4_inv_item_breakable(it.id) && it.dur > 0.0f && it.dur < 0.999f) {
+                float bx0 = p0.x + 16.0f * s * scale, bx1 = p1.x - 16.0f * s * scale, by = p1.y - 14.0f * s * scale;
+                dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + 4.0f * s * scale), IM_COL32(60, 50, 46, A(0.8f * a)));
+                ImU32 dc = it.dur > 0.5f ? IM_COL32(200, 190, 170, A(a)) : (it.dur > 0.25f ? IM_COL32(220, 160, 60, A(a)) : IM_COL32(210, 60, 44, A(a)));
+                dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + (bx1 - bx0) * it.dur, by + 4.0f * s * scale), dc);
+            }
+            if (tab == 0 && it.id == g_inv.equipped && g_inv.equipped != 0) {
+                const char *eq = ui_text("Equipped");
+                float esz = 13.0f * s * scale;
+                dl->AddText(sans, esz, ImVec2(p0.x + 12.0f * s * scale, p1.y - esz - 10.0f * s * scale), IM_COL32(120, 200, 130, A(0.95f * a)), eq);
+            }
+            if (g_inv.card_n < 9) {
+                g_inv.card_rects[g_inv.card_n] = {p0.x / disp_w, p0.y / disp_h, p1.x / disp_w, p1.y / disp_h};
+                g_inv.card_idx[g_inv.card_n++] = i;
+            }
+        }
+        // position dots
+        if (n > 1 && n <= 40) {
+            float dw = std::min(10.0f * scale, vp_w * 0.5f / static_cast<float>(n));
+            float dx0 = cx - dw * static_cast<float>(n - 1) * 0.5f, dy = cy + card_h * 0.5f + 26.0f * scale;
+            for (int i = 0; i < n; i++)
+                dl->AddCircleFilled(ImVec2(dx0 + dw * static_cast<float>(i), dy), i == g_inv.sel[tab] ? 3.0f * scale : 1.8f * scale,
+                                    i == g_inv.sel[tab] ? IM_COL32(210, 80, 60, A(body)) : IM_COL32(140, 128, 118, A(0.6f * body)));
+        }
+
+        // Selected item: name + description (the game's own text)
+        const Sh4InvItem &it = g_inv.items[tab][g_inv.sel[tab]];
+        const float sel_t = ease_out_cubic(clamp_f(static_cast<float>(now - g_inv.sel_ms) * 0.001f / 0.22f, 0.0f, 1.0f));
+        const float da = body * sel_t;
+        const float ny = vp_y + vp_h * 0.615f;
+        draw_tracked_text_centered(dl, serif, 36.0f * scale, cx, ny, 1.6f * scale, IM_COL32(244, 238, 228, A(da)),
+                                   IM_COL32(0, 0, 0, A(0.9f * da)), 2.0f * scale, sh4_inv_item_name(it.id));
+        const float dwid = std::min(vp_w * 0.50f, 900.0f * scale);
+        dl->AddLine(ImVec2(cx - dwid * 0.35f, ny + 50.0f * scale), ImVec2(cx + dwid * 0.35f, ny + 50.0f * scale),
+                    IM_COL32(160, 60, 46, A(0.55f * da)), 1.0f * scale);
+        inv_draw_wrapped(dl, sans, 23.0f * scale, cx - dwid * 0.5f, ny + 64.0f * scale, dwid, IM_COL32(214, 206, 194, A(da)),
+                         IM_COL32(0, 0, 0, A(0.85f * da)), 1.2f * scale, sh4_inv_item_desc(it.id), true, 5);
+
+        // Action list (Use / Equip, Store / Take, Cancel) beside the selected card.
+        if (g_inv.in_action) {
+            const float at = ease_out_cubic(clamp_f(static_cast<float>(now - g_inv.act_ms) * 0.001f / 0.18f, 0.0f, 1.0f));
+            const float aa = fade * at;
+            const float ax = cx + card_w * 0.5f + 34.0f * scale, ay0 = cy - card_h * 0.42f, astep = 46.0f * scale;
+            const float aw = 230.0f * scale;
+            dl->AddRectFilled(ImVec2(ax - 14.0f * scale, ay0 - 12.0f * scale),
+                              ImVec2(ax + aw, ay0 + astep * static_cast<float>(g_inv.act_n) + 4.0f * scale), IM_COL32(10, 7, 7, A(0.98f * aa)));
+            dl->AddRect(ImVec2(ax - 14.0f * scale, ay0 - 12.0f * scale),
+                        ImVec2(ax + aw, ay0 + astep * static_cast<float>(g_inv.act_n) + 4.0f * scale), IM_COL32(150, 70, 56, A(0.6f * aa)), 0.0f, 0, 1.0f);
+            for (int k = 0; k < g_inv.act_n; k++) {
+                const float ry = ay0 + astep * static_cast<float>(k);
+                g_inv.act_rects[k] = {(ax - 14.0f * scale) / disp_w, ry / disp_h, (ax + aw) / disp_w, (ry + astep) / disp_h};
+                float g = g_inv.act_glow[k];
+                if (g > 0.01f)
+                    dl->AddRectFilledMultiColor(ImVec2(ax - 14.0f * scale, ry), ImVec2(ax + aw, ry + astep - 4.0f * scale),
+                                                IM_COL32(150, 36, 26, A(0.55f * g * aa)), IM_COL32(150, 36, 26, 0),
+                                                IM_COL32(150, 36, 26, 0), IM_COL32(150, 36, 26, A(0.55f * g * aa)));
+                ImU32 c = IM_COL32(static_cast<int>(205.0f + 50.0f * g), static_cast<int>(198.0f + 50.0f * g), static_cast<int>(188.0f + 52.0f * g), A(aa));
+                const char *lab = ui_text(kInvActLabels[g_inv.act_ids[k]]);
+                dl->AddText(serif, 27.0f * scale, ImVec2(ax + 1.4f * scale, ry + 7.4f * scale), IM_COL32(0, 0, 0, A(0.9f * aa)), lab);
+                dl->AddText(serif, 27.0f * scale, ImVec2(ax, ry + 6.0f * scale), c, lab);
+            }
+        }
+    }
+
+    // Message (stored / taken / full)
+    if (g_inv.msg[0]) {
+        float mt = static_cast<float>(now - g_inv.msg_ms) * 0.001f;
+        float ma = fade * clamp_f(mt / 0.12f, 0.0f, 1.0f) * clamp_f((2.2f - mt) / 0.4f, 0.0f, 1.0f);
+        if (ma > 0.01f)
+            draw_tracked_text_centered(dl, serif, 27.0f * scale, cx, vp_y + vp_h * 0.835f, 1.4f * scale,
+                                       g_inv.msg_bad ? IM_COL32(236, 120, 100, A(ma)) : IM_COL32(236, 228, 214, A(ma)),
+                                       IM_COL32(0, 0, 0, A(0.9f * ma)), 1.6f * scale, g_inv.msg);
+    }
+
+    // Button prompts
+    {
+        const char *back = g_inv.in_action ? "Back" : "Close";
+        const char *ok = g_inv.in_action ? "Confirm" : "Select";
+        float w1 = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CANCEL, back);
+        float w2 = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_TABS, "Carried / Box");
+        float w3 = measure_arrow_keycap_prompt(sans, serif, scale, "Browse");
+        float w4 = measure_role_prompt(sans, serif, scale, PROMPT_ROLE_CONFIRM, ok);
+        float gap = 30.0f * scale;
+        float x = cx - (w1 + w2 + w3 + w4 + gap * 3.0f) * 0.5f, by = vp_y + vp_h * 0.935f;
+        draw_role_prompt(dl, sans, serif, x, by, scale, fade, PROMPT_ROLE_CANCEL, back, &x);
+        draw_role_prompt(dl, sans, serif, x + gap, by, scale, fade, PROMPT_ROLE_TABS, "Carried / Box", &x);
+        draw_arrow_keycap_prompt(dl, sans, serif, x + gap, by, scale, fade, true, "Browse", &x);
+        draw_role_prompt(dl, sans, serif, x + gap, by, scale, fade, PROMPT_ROLE_CONFIRM, ok, nullptr);
+    }
 }
 
 

@@ -25,6 +25,9 @@ enum DiDevKind { DEV_KEYBOARD = 1, DEV_MOUSE = 2, DEV_PAD = 3 };
 #define DEV_FORMAT(o) MEM32((o) + 20)
 
 static SDL_Gamepad *g_pad = nullptr;
+static SDL_Joystick *s_vpad = nullptr;   // dev: keyfile virtual pad (see poll_keyfile)
+// Pad input counts while the window has focus - or always when the dev virtual pad drives a hidden run.
+static bool pad_focus(void) { return s_vpad != nullptr || rt_window_focused(); }
 
 static SDL_Gamepad *get_pad(void) {
     if (g_pad && !SDL_GamepadConnected(g_pad)) {
@@ -123,7 +126,7 @@ static void apply_radial_deadzone(float raw_x, float raw_y, float dz, float curv
 void dinput_get_left_stick(float *out_x, float *out_y) {
     float lx = 0.0f, ly = 0.0f;
     SDL_Gamepad *c = get_pad();
-    if (c && rt_window_focused()) {
+    if (c && pad_focus()) {
         float rx = static_cast<float>(SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
         float ry = static_cast<float>(SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
         apply_radial_deadzone(rx, ry, 0.16f, 0.0f, &lx, &ly);
@@ -135,7 +138,7 @@ void dinput_get_left_stick(float *out_x, float *out_y) {
 void dinput_get_right_stick(float *out_x, float *out_y) {
     float rx = 0.0f, ry = 0.0f;
     SDL_Gamepad *c = get_pad();
-    if (c && rt_window_focused()) {
+    if (c && pad_focus()) {
         float raw_x = static_cast<float>(SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_RIGHTX)) / 32767.0f;
         float raw_y = static_cast<float>(SDL_GetGamepadAxis(c, SDL_GAMEPAD_AXIS_RIGHTY)) / 32767.0f;
         apply_radial_deadzone(raw_x, raw_y, 0.16f, 0.55f, &rx, &ry);
@@ -147,7 +150,7 @@ void dinput_get_right_stick(float *out_x, float *out_y) {
 uint32_t dinput_pad_menu_mask(void) {
     static uint32_t s_stick_dir = 0u;
     SDL_Gamepad *c = get_pad();
-    if (!c || !rt_window_focused()) {
+    if (!c || !pad_focus()) {
         s_stick_dir = 0u;
         return 0u;
     }
@@ -183,7 +186,7 @@ uint32_t dinput_pad_menu_mask(void) {
 
 bool dinput_pad_bind_down(uint8_t pad_btn) {
     SDL_Gamepad *c = get_pad();
-    if (!c || !rt_window_focused()) return false;
+    if (!c || !pad_focus()) return false;
     switch (pad_btn) {
     case PAD_SOUTH:      return SDL_GetGamepadButton(c, SDL_GAMEPAD_BUTTON_SOUTH);
     case PAD_EAST:       return SDL_GetGamepadButton(c, SDL_GAMEPAD_BUTTON_EAST);
@@ -348,7 +351,7 @@ static uint32_t read_pad_pov(SDL_Gamepad *c) {
 }
 
 static void fill_pad_state(uint32_t dev, uint32_t out, uint32_t size, bool force_neutral = false) {
-    SDL_Gamepad *c = (force_neutral || !rt_window_focused()) ? nullptr : get_pad();
+    SDL_Gamepad *c = (force_neutral || !pad_focus()) ? nullptr : get_pad();
     memset(GPTR(out), 0, size);
     uint32_t fmt = DEV_FORMAT(dev);
     uint32_t n = fmt ? MEM32(fmt + 16) : 0;
@@ -363,6 +366,12 @@ static void fill_pad_state(uint32_t dev, uint32_t out, uint32_t size, bool force
         static const SDL_GamepadAxis kAx[4] = {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY};
         for (int a = 0; a < 4; a++) axes[a] = SDL_GetGamepadAxis(c, kAx[a]);
         sh4_controls_remap_pad(btn, axes);
+    }
+    if (getenv("SH4_LOG_PAD")) {   // dev: what SH4 receives from the pad
+        static int last = -1000;
+        unsigned m = 0;
+        for (int b = 0; b < 12; b++) m |= btn[b] ? (1u << b) : 0u;
+        if (m && rt_frame - last >= 6) { last = rt_frame; rt_log("SH4PAD f=%d buttons=%03X", rt_frame, m); }
     }
     for (uint32_t i = 0; i < n; i++) {
         uint32_t o = objs + 16u * i;
@@ -398,9 +407,57 @@ void sh4_test_mouse_add_now(float dur, float dxps, float dyps);   // sh4_control
 void sh4_dev_command(const char *line);                              // sh4_game.cpp
 struct LiveKey { SDL_Scancode sc; double from, to; };
 static std::vector<LiveKey> s_live_keys;
+// "pad <button> <secs>" (SDL gamepad button names: a b x y leftshoulder rightshoulder back start dpup
+// dpdown dpleft dpright ...) presses a button on a virtual gamepad attached on first use - lets hidden
+// runs test controller paths without a real pad.
+struct VPadHold { int button; double to; };
+static std::vector<VPadHold> s_vpad_holds;
+static void vpad_attach(void) {
+    if (!s_vpad) {
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   // the hidden test window never has focus
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        desc.name = "SH4 test pad";
+        desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1u;   // gamepad mapping: button i = gamepad button i
+        desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
+        SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+        s_vpad = id ? SDL_OpenJoystick(id) : nullptr;
+        rt_log("KEYFILE virtual pad %s (id %u)", s_vpad ? "attached" : "FAILED", static_cast<unsigned>(id));
+    }
+}
+static void vpad_press(const char *name, double secs, double now) {
+    vpad_attach();
+    if (!s_vpad) return;
+    SDL_GamepadButton b = SDL_GetGamepadButtonFromString(name);
+    if (b == SDL_GAMEPAD_BUTTON_INVALID) { rt_log("KEYFILE pad: unknown button %s", name); return; }
+    SDL_SetJoystickVirtualButton(s_vpad, b, true);
+    s_vpad_holds.push_back({static_cast<int>(b), now + secs});
+    SDL_UpdateJoysticks();
+    SDL_Gamepad *gp = get_pad();
+    int ng = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&ng);
+    SDL_free(ids);
+    rt_log("KEYFILE pad: %d gamepad(s), using '%s', button %d now %d", ng, gp ? SDL_GetGamepadName(gp) : "none",
+           static_cast<int>(b), gp ? (SDL_GetGamepadButton(gp, b) ? 1 : 0) : -1);
+}
+static void vpad_release(double now) {
+    for (size_t i = 0; i < s_vpad_holds.size();) {
+        if (now >= s_vpad_holds[i].to) {
+            SDL_SetJoystickVirtualButton(s_vpad, static_cast<SDL_GamepadButton>(s_vpad_holds[i].button), false);
+            s_vpad_holds.erase(s_vpad_holds.begin() + static_cast<long>(i));
+        } else {
+            i++;
+        }
+    }
+}
+
 static void poll_keyfile(double now) {
     static const char *path = getenv("SH4_KEYFILE");
     if (!path) return;
+    if (s_vpad) vpad_release(now);
     static double next = 0.0;
     static long done = 0;
     if (now < next) return;
@@ -417,7 +474,10 @@ static void poll_keyfile(double now) {
             double hold = 0.2;
             float dur = 0, dx = 0, dy = 0;
             if (sscanf(line, "mouse %f %f %f", &dur, &dx, &dy) == 3) { sh4_test_mouse_add_now(dur, dx, dy); continue; }
-            if (!strncmp(line, "equip ", 6) || !strncmp(line, "warp ", 5) || !strncmp(line, "chars", 5) || !strncmp(line, "rig ", 4) || !strncmp(line, "fps ", 4)) {
+            char pbtn[32] = "";
+            if (sscanf(line, "pad %31s %lf", pbtn, &hold) == 2) { rt_log("KEYFILE pad %s +%.2f", pbtn, hold); vpad_press(pbtn, hold, now); continue; }
+            if (!strncmp(line, "devcall ", 8) || !strncmp(line, "equip ", 6) || !strncmp(line, "warp ", 5) || !strncmp(line, "chars", 5) || !strncmp(line, "rig ", 4) || !strncmp(line, "fps ", 4) ||
+                !strncmp(line, "gamma ", 6) || !strncmp(line, "fx ", 3)) {
                 rt_log("KEYFILE %s", line);
                 sh4_dev_command(line);
                 continue;
@@ -831,6 +891,7 @@ SH3_METHOD(di_dev_GetDeviceState, 3) {
                     }
                 }
             }
+            sh4_controls_pad_item_keys(static_cast<uint8_t *>(GPTR(out)), size);
         }
     } else if (kind == DEV_PAD) {
         fill_pad_state(THIS, out, size, true);
@@ -918,6 +979,7 @@ static const ComEntry kDiVt[] = {
 
 SH3_WINAPI(di_DirectInput8Create, "DirectInput8Create", 5) {
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (getenv("SH4_TEST_PAD")) vpad_attach();   // dev: virtual pad present from boot (hidden controller tests)
     SDL_PumpEvents();
     SDL_UpdateGamepads();
     MEM32(ARG(3)) = com_new(com_vtable(kDiVt, static_cast<int>(sizeof(kDiVt) / sizeof(kDiVt[0]))), 8);
