@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows_10_&_11_(x64)-1a1a1a?style=for-the-badge" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Graphics-DirectX_12-9e1f14?style=for-the-badge" alt="DirectX 12" />
-  <img src="https://img.shields.io/badge/Release-v1.0.0-e0673d?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/Release-v1.0.0_Beta-e0673d?style=for-the-badge" alt="Release v1.0.0 Beta" />
   <img src="https://img.shields.io/badge/License-GPL--3.0-3a3a3a?style=for-the-badge" alt="GPL-3.0" />
 </p>
 
@@ -19,7 +19,7 @@
 **Silent Hill 4: The Room — Remaster** brings the original 2004 PC version of Silent Hill 4 over to native Windows x64 and DirectX 12 with true 60 FPS (120 with Frame Generation), modern upscaling, an over-the-shoulder camera toggle, reworked HD UI and fixes for the old PC port.
 
 > [!IMPORTANT]
-> **Version 1.0.0 is out.** Download **[`SH4R_Setup.exe`](https://github.com/Drgwan/Silent-Hill-4-The-Room-Remaster/releases/latest)** and follow [How to Install](#how-to-install). Found a bug? Open an [issue](https://github.com/Drgwan/Silent-Hill-4-The-Room-Remaster/issues) with your `sh4r.log` (in the game folder).
+> **Version 1.0.0 Beta is out.** It is a beta: expect some bugs, and please report them. Download **[`SH4R_Setup.exe`](https://github.com/Drgwan/Silent-Hill-4-The-Room-Remaster/releases)** and follow [How to Install](#how-to-install). Found a bug? Open an [issue](https://github.com/Drgwan/Silent-Hill-4-The-Room-Remaster/issues) with your `sh4r.log` (in the game folder).
 
 > **Heads up!** There are **zero** copyrighted Konami files or game assets in this repository. The mod runs from your own PC copy of Silent Hill 4 and patches it locally. Your `data\` folder and save files are never touched or deleted.
 
@@ -29,11 +29,11 @@
 
 ## Download
 
-Grab **`SH4R_Setup.exe`** from the **[latest release](https://github.com/Drgwan/Silent-Hill-4-The-Room-Remaster/releases/latest)**. Check the download against the SHA-256 below (PowerShell: `Get-FileHash SH4R_Setup.exe`).
+Grab **`SH4R_Setup.exe`** from the **[latest release](https://github.com/Drgwan/Silent-Hill-4-The-Room-Remaster/releases)**. Check the download against the SHA-256 below (PowerShell: `Get-FileHash SH4R_Setup.exe`).
 
 | File | Size | SHA-256 |
 | :--- | :--- | :--- |
-| `SH4R_Setup.exe` (v1.0.0) | 128 MB | `d2800657003ce6c2c8defd3da2bd33b8a210507ca606a342b08e9af530cdfb38` |
+| `SH4R_Setup.exe` (v1.0.0 Beta) | 128 MB | `d2800657003ce6c2c8defd3da2bd33b8a210507ca606a342b08e9af530cdfb38` |
 
 ## What You Need
 
@@ -149,7 +149,7 @@ Easiest: download their archive and pick it on the installer's *mod downloads* p
 | 4K / widescreen, AA / DLAA, DLSS / FSR / Frame Gen | ✅ |
 | Over-the-shoulder camera | ✅ Free aim, mouse and keyboard |
 | Modern UI, HD title screen, smooth FMVs | ✅ Replacement movies are read from `remaster\movie\` (originals untouched) |
-| Installer | ✅ Builds the HD extras on your PC and installs your mod downloads (v1.0.0) |
+| Installer | ✅ Builds the HD extras on your PC and installs your mod downloads (v1.0.0 Beta) |
 | SH4 port bug fixes | 🔧 In progress (restored hauntings and map aspect ratio fix, credit Steam006) |
 
 Detailed technical roadmap: [PORTING.md](PORTING.md).
