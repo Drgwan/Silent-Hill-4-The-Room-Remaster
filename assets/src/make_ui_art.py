@@ -219,23 +219,6 @@ def logo_png():
     return doc(w, h, body, transparent=True)
 
 
-def installer_bg():
-    w, h = 1080, 565
-    return doc(w, h, grime(w, h, 81, freq=".012", fade="fade", tiles=True) + door_scene(w, h, 860, .62))
-
-
-def icon_html():
-    w = h = 256
-    body = f"""
-<svg width="{w}" height="{h}" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
- <rect x="8" y="8" width="240" height="240" rx="36" fill="#14100e" stroke="#3a2d26" stroke-width="6"/>
- <rect x="40" y="70" width="176" height="96" rx="8" fill="#8a7a5a"/>
- <text x="128" y="148" font-family='{FONT_SERIF}' font-size="76" text-anchor="middle" fill="#2b2117">302</text>
- {chain(26, 210, 230, 192, 9, w=24, h=13, color="#8d847c")}
-</svg>"""
-    return doc(w, h, body, transparent=True)
-
-
 def render(name, html, w, h, dest, transparent=False):
     OUT.mkdir(exist_ok=True)
     src = OUT / f"{name}.html"
@@ -254,8 +237,6 @@ def render(name, html, w, h, dest, transparent=False):
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.suffix == ".jpg":
         im.convert("RGB").save(dest, quality=90)
-    elif dest.suffix == ".ico":
-        im.save(dest, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (256, 256)])
     else:
         (im if transparent else im.convert("RGB")).save(dest)
     print(dest)
@@ -269,6 +250,5 @@ if __name__ == "__main__":
     # render("warning_bg", warning_bg(), 1920, 1080, ASSETS / "warning_bg.png")  # replaced by Draco's artwork
     render("splash_4k", splash_4k(), 3840, 2160, ASSETS / "sh4r_splash_4k.png")
     render("logo", logo_png(), 1400, 361, ASSETS / "sh4r_logo.png", transparent=True)
-    render("installer_bg", installer_bg(), 1080, 565, INSTALLER / "installer_bg.jpg")
+    # installer_bg.jpg and sh4r.ico: Draco's artwork (installer/assets/), not generated
     render("installer_logo", logo_png(), 1400, 361, INSTALLER / "sh4r_logo.png", transparent=True)
-    render("icon", icon_html(), 256, 256, INSTALLER / "sh4r.ico", transparent=True)

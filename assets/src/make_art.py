@@ -148,8 +148,8 @@ PAGES = {
         1, "IN DEVELOPMENT",
         "Silent Hill 4: The Room,<br>rebuilt for modern PCs.",
         "a native x64 + DirectX 12 rebuild of the 2004 PC version,<br>with everything it was missing. "
-        "work in progress &mdash; follow the repo for releases.",
-        [("Up to 4K &amp; Unlocked FPS", "smooth high-refresh gameplay with SH4's 30 Hz game logic properly decoupled."),
+        "first release coming soon.",
+        [("Up to 4K &amp; True 60 FPS", "the game itself runs at 60 &mdash; and Frame Generation takes it to 120."),
          ("DLSS, DLAA, Frame Gen &amp; AA", "native NVIDIA Reflex, Frame Generation, DLSS/DLAA, FSR, and anti-aliasing options."),
          ("Optional Over-the-Shoulder Camera", "toggle it anytime to experience The Room from a whole new perspective."),
          ("Reworked Graphics &amp; Lighting", "modern DirectX 12 renderer with cleaner lighting, post-processing, and sharp visuals.")],
@@ -157,7 +157,7 @@ PAGES = {
     "announcement_page2": page(
         2, "FEATURES",
         "Play it modern, or keep it classic.",
-        "built so you can jump straight in without fighting a 20-year-old PC port<br>or stacking five different mods just to get it running.",
+        "built so you can jump straight in without fighting a 20-year-old PC port.<br>one installer sets it all up &mdash; HD extras included.",
         [("Optional Modern UI &amp; Classic Mode", "redone borderless menus and HD screens, or switch back to the original 2004 UI anytime."),
          ("Native Controller Support", "plug-and-play Xbox, PlayStation, and KB/M support with live button prompts."),
          ("No More Old PC Port Bugs", "missing hauntings, dead triggers, stretched menus, and crashes &mdash; all taken care of."),

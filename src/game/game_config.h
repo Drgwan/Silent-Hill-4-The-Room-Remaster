@@ -3,8 +3,6 @@
 // Real 60 FPS game logic (SH3 DE approach): the game runs 60 frames a second with its per-frame steps
 // scaled, and systems that had no rate input (pedestrians, street traffic, some enemies) kept on a 30 Hz
 // tick (sh4_game.cpp). Frame generation then doubles it to 120. The option offers 30 / 60 only.
-// false = the old "60 FPS (Smoothed)": 30 FPS logic plus blended in-between frames (adds a frame of lag).
-constexpr bool kSh4HighFpsEnabled = true;
 #include <cstdint>
 
 enum Sh3ScreenMode : int {
@@ -168,11 +166,9 @@ struct Sh3Config {
     bool sh4_inventory_menu = true;   // Silent Hill 2-style inventory (I / Pause > Inventory / Room 302 box)
     bool aspect_fix = true;      // Hor+ starts from SH4's 4:3 view ratio (fixes the ~1.34x vertical stretch)
     bool widescreen_override = false;
-    bool modern_ui_widescreen = true;
     bool show_overlay = false;
     bool vsync = true;
     bool wireframe = false;
-    bool single_core_audio = false;
 
     int screen_mode = SCREEN_BORDERLESS;
     int fps_cap = FPS_CAP_60;
@@ -185,7 +181,6 @@ struct Sh3Config {
     int game_fps = 30;          // SH4 game logic rate: 30 (original), 60 / 120 / 144
 
     int camera_mode = CAM_OTS;
-    bool free_aim = true;
     bool modern_hud = true;
     float mouse_sensitivity = 1.0f;
     float controller_sensitivity = 1.0f;
@@ -277,25 +272,11 @@ struct Sh3Config {
     uint32_t user_render_res_w = 4096;
     uint32_t user_render_res_h = 4096;
 
-    uint32_t pending_render_w = 0;
-    uint32_t pending_render_h = 0;
 
-    int sh3_shadows = -1;
-    int sh3_lens_flare = -1;
-    int sh3_noise_effect = -1;
     int sh3_music_volume = -1;
     int sh3_sfx_volume = -1;
-    int sh3_sound_output = -1;
     int sh3_vibration = -1;
     int sh3_subtitles = -1;
-    int sh3_language = -1;
-    int sh3_blood_color = -1;
-    int sh3_blood_volume = -1;
-    int sh3_walk_run = -1;
-    int sh3_map_zoom = -1;
-    int sh3_low_health = -1;
-    int sh3_display_sharp = -1;
-    int sh3_control_type = -1;
 
     Sh3RuntimeStats stats;
 };

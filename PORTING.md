@@ -31,10 +31,8 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
 - **HD options menu (SH3:DE style):** `src/game/sh4_hd_options.cpp` is the SH3:DE options screen ported
   verbatim, with every SH3 game-memory access redirected to private storage (no SH4 memory is touched).
   Opens from the title screen's **Options** (wrapper on the title tick `0x00528A50`; cursor `0x00655198`,
-  items `0x00655138`, item state 5 = Options) and from the HD pause menu (no hotkey). Live now: screen mode,
-  VSync, FXAA/SMAA, 16x AF, post-processing, gamma, master volume, control scheme, button prompts.
-  Shown as "Coming Soon" (reason in the footer): UI style, resolution, FPS, widescreen, DLSS/DLAA/FSR/Frame
-  Gen/Reflex, ray tracing, OTS camera + sensitivity, keybinds, SH4-native volumes/subtitles.
+  items `0x00655138`, item state 5 = Options) and from the HD pause menu (no hotkey). All rows are live. Rows this PC can't use are shown "Unavailable" with the reason in the footer
+  (no DLSS/FSR/Frame Gen/Reflex/DXR support, Windows HDR off, OTS-only camera settings, keybinds in Classic).
   GENERAL → **Original Game Options** (title only) opens SH4's own options screen.
 - **FMV playback (native).** SH4 played `movie\m_00..13.pac` (MPEG-1 PS, 640x480 29.97 fps, MPEG-1 **Layer I**
   48 kHz audio) through DirectShow with a renderer writing into two 640x480 textures (`0x00ECB190/94`); the movie
@@ -51,32 +49,12 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   ring (~60 ms per frame, movies ran at ~6 FPS). Uploads convert into system memory first, and textures re-filled
   every frame skip the hash.
 - Hooks: `scripts/recomp/apply_hooks.py` renames wrapped functions to `sub_X_gen` (last step of the lift).
-- **60 FPS motion smoothing (Display -> Frame Rate "60 FPS (Smoothed)", ini `game_fps=60`).** The game logic
-  stays at its original 30 Hz (no speed / timing / boss bugs like the old 60 FPS patches). `d3d12_interp.cpp`
-  wraps the D3D8 device vtable: every call of a game frame is recorded (state, draws, buffer locks with
-  before/after copies); at SH4's end-of-frame step (`0x0055ABF0`) the recording is replayed K times spread over
-  the frame period, each draw's VS constants / world / view / projection blended between the previous game
-  frame and this one. Matching: same shaders + buffers + ranges (+ textures, then without them for animated
-  textures), and among several candidates the one with the closest transforms - pairing by draw order mixed up
-  objects when the visible set changed (things jumped / popped). An object that jumps back while it had been
-  moving the other way (escalator steps looping, scrolling textures wrapping) is drawn unblended, else it swept
-  across the screen. Pacing: each frame is replayed ahead of time and presented at exactly 1/2 and 2/2 of the
-  game period (sd ~0.01 ms). A borrowed-camera idea for unmatched draws drew whole rooms from wrong angles -
-  don't. The last replay is
-  the game frame itself; camera cuts / room changes are not blended. Deletes and releases during a recorded
-  frame wait until after the replays. In-between frames reuse the RT geometry of the real frame
-  (`g_rt_reuse_geometry`). Stacks with DLSS-G (60 x 2 = 120). Cost per in-between frame ~1.5 ms CPU at 200
-  draws, once the draw constants were built in cached memory (`shader_bind_and_get_pso` read its constants
-  back from the write-combined upload ring: ~30 us per draw - also sped up the normal game). Dev: `SH4_INTERP=K`,
-  `SH4_LOG_INTERP=1`, `SH4_INTERP_SHOTS=1` (screenshots of in-between frames as `_s1`), `SH4_INTERP_DEBUG=1`
-  (per-frame match log; a file `interp_mode` in the shot folder switches blending parts off at runtime; a file
-  `burst` holding N captures the next N presents).
 - **Shader cache keys must have no padding.** `PsKey`/`PsoKey` had implicit padding bytes; the caches hash and
   compare raw bytes, so a garbage padding byte made a pixel shader miss the cache about once a frame - a fresh
   HLSL compile (~5 ms) every frame, in the normal game too, and the main cause of uneven 60 FPS pacing with DLAA.
   Explicit `pad_` members + `static_assert(has_unique_object_representations_v)`. First-time compiles still
   hitch (~50 ms each, a few per new area): a disk shader cache would remove that.
-- **Game frame rate 30 / 60 / 120 / 144 / 240 (parked, `kSh4HighFpsEnabled`).** SH4 reads its
+- **Game frame rate: real 60 FPS logic (option 30 / 60; frame generation gives 120).** SH4 reads its
   rate from `0x005D5248` (set to 30 by device init; `0x0055AE50` rate, `0x0055AE60` frame time) and paces the
   main loop with QPC period `0x00610DDC` = freq (`0x013DC398`) / rate; both are set in the end-of-frame wrapper
   `0x0055ABF0`. Most systems (walking, cutscenes, fades) already scale with the rate; the 30-only per-frame steps
@@ -122,7 +100,7 @@ new SH4-specific code. License stays GPL-3.0; original author credited.
   the steps by 30 / rate (full step inside 30 Hz tick handlers). Props via sgAnime `0x004192A0` (subway
   escalators) likewise. Verified: walk 1.15 Hz / run 1.56 Hz and attack 1.8 s at 30 and 60, enemy speed
   equal at 30 and 60. Cutscenes (`0x00560860`, step 30 / rate) were already correct.
-  Not yet verified: bosses.
+  Bosses verified at 60 (final boss: same walk speed, attack rate and pistol hits as at 30).
 - **DLSS / DLAA size check.** NGX only accepts DLAA when render size == output size (DLSS: render <= output);
   otherwise it reports success but writes nothing (black screen). The upscaler now skips DLSS/DLAA in those
   cases (e.g. a windowed 1280x720 test window with a 2560x1440 game). Dev: `SH4_SL_VERBOSE=1` puts NGX's own
@@ -436,6 +414,43 @@ SH4-themed art at the same resolutions, generated by `assets/src/make_ui_art.py`
 | Installer | `installer/assets/installer_bg.jpg`, `sh4r_logo.png`, `sh4r.ico` | 1080x565 / 256 |
 
 `konami_4k.png` / `kcet_4k.png` boot splashes stay gitignored (local-only), as upstream.
+
+## Installer: HD extras + community mods (hdbuild/, installer/main.cpp)
+Nothing derived from Konami's files may ship, but the remaster's look depends on such files. So the installer
+ships a builder and rebuilds them on the player's PC from the player's own copy, always (not an option):
+- `SH4R_HDBuild.exe` (`hdbuild/main.cpp`, ncnn + Vulkan, CPU fallback; payload: exe + `vcomp140.dll` in the
+  game folder, `sh4r_tools\` = 7-Zip, `hd_textures.txt`, Real-ESRGAN models). Progress protocol on stdout
+  (`@STEP i n label`, `@PROG f`, `@MSG`, `@WARN`, `@DONE ok|fail`), parsed by `run_hd_build()` in the
+  installer (step 5 of 6, 40-96 % of the bar). Never fatal: warnings go to the completion page and
+  `sh4r_hdbuild.log`. Every file it creates is listed in `remaster\sh4r_hd_files.txt`; the uninstaller deletes
+  exactly those (paths under `remaster\` / `languages\arabic\` only) - files the player already had are never
+  listed.
+- HD font: port of `scripts/font/*.py` (same decoder, FNV cell hashes, 1024 px sheets with 8 px gaps,
+  `realesr-general-x4v3` 4x, PIL "L" luma, < 6 -> 0). Arabic glyphs are included when the translation is
+  installed (mods are imported first). Same 3436 glyphs as the hand-made file, 0.11/255 mean difference.
+- Maps (14) and signs (5): DXT records read straight from `data\*.bin` (record = `<w><h><fourcc>`, mip0 at
+  `+0x30`, relative to record-0x20), checked by FNV-1a of the DXT data (GOG 1.0). Maps: 255-alpha as grey ->
+  `realesrgan-x4plus-anime` 4x -> 4x -> PIL Lanczos 1/2 (= 8x) -> alpha = (255-L)*max_alpha/255 truncated
+  (rounding leaves alpha 1 haze on ~40 % of the empty paper); the one painted sheet (`9278479638c2fb45`) gets
+  its colour through the same chain. Signs: colour general 4x, alpha PIL bicubic 4x clamped to the original
+  range. 96-99 % of map pixels identical to the hand-made files.
+- `realesr-general-x4v3` has no official ncnn file: `hdbuild/models/convert_general_x4v3.py` writes the
+  official weights in the exact layout of the official `realesr-animevideov3` files (fp16 weights). Verified
+  against PyTorch (max error 0.0015). The 2022 `realesrgan-ncnn-vulkan.exe` produced garbage for any model not
+  named like its built-ins; current ncnn (20261020) is fine - don't ship that exe.
+- Mods (page "Your mod downloads"): auto-found in Downloads / Desktop / next to the game by name, or Browse;
+  archive (`.zip/.7z/.rar` via 7-Zip: `l -slt` to list, `x @list` extracts only the needed entries into
+  `.sh4r_stage\` on the game drive, then moved) or folder (any file inside it; the pack's `map\`/`menu\`
+  sub-folders resolve to the pack root). FMV: `m_NN.pac` -> `remaster\movie\`. HD menus: `*.tpf` ->
+  `remaster\textures\`. 4K pack: each `hd_textures.txt` line with a pack source is placed as `<id>.<ext>`
+  (hard link when the folder is on the same drive; one source used by several ids is linked). Arabic: the
+  folder holding `message_common_eu.bin` -> `languages\arabic\data\`.
+- Silent: `SH4R_Setup.exe /silent /dir=<game> [/fmv=..] [/menus=..] [/pack=..] [/arabic=..] [/automods]`.
+  Dev: `SH4R_SETUP_SHOT=<png> SH4R_SETUP_PAGE=setup|mods|installing|complete` renders a page without showing
+  the window and saves it.
+- Verified (clean hard-linked GOG copy): install with all four mods 853+54 textures, 14 movies, 13 Arabic
+  files, font/maps/signs (~3 min on an RTX 4070); fresh boot loads `hd_font.bin`, the tpf, 926 replacements
+  and plays `remaster\movie\m_00.pac`; uninstall leaves exactly the original GOG files + the save.
 
 
 

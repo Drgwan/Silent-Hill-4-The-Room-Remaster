@@ -144,15 +144,8 @@ static void free_res(DxRes *r) {
     delete r;
 }
 
-bool dx_interp_replaying(void);
-void dx_interp_flush_direct(void);
-bool dx_interp_defer_free(DxRes *r);
-void dx_interp_buffer_lock(DxRes *b, uint32_t off, uint32_t len);
-void dx_interp_buffer_unlock(DxRes *b);
-void res_free_deferred(DxRes *r) { if (r && r->refs == 0) free_res(r); }
 
 void res_addref(uint32_t obj) {
-    if (dx_interp_replaying()) return;   // replayed frames repeat calls; references were counted once
     DxRes *r = res_of(obj);
     if (!r) return;
     if (r->parent) r = r->parent;
@@ -160,11 +153,10 @@ void res_addref(uint32_t obj) {
 }
 
 void res_release(uint32_t obj) {
-    if (dx_interp_replaying()) return;
     DxRes *r = res_of(obj);
     if (!r) return;
     if (r->parent) r = r->parent;
-    if (--r->refs == 0 && !dx_interp_defer_free(r)) free_res(r);
+    if (--r->refs == 0) free_res(r);
 }
 
 uint32_t res_surface(uint32_t w, uint32_t h, uint32_t fmt, int is_rt, int is_depth) {
@@ -847,7 +839,6 @@ static DxRes *level_of(DxRes *t, int face, uint32_t l) {
 
 static uint32_t lock_surface(DxRes *s, uint32_t locked, uint32_t rect) {
     if (!s) return SH3_D3DERR_INVALIDCALL;
-    if (s->is_rt || s->is_depth) dx_interp_flush_direct();
     if (!s->mem) {
         s->mem = galloc(s->size);
         if (s->is_rt) {
@@ -866,13 +857,11 @@ static uint32_t lock_surface(DxRes *s, uint32_t locked, uint32_t rect) {
     }
     MEM32(locked + 0) = s->pitch;
     MEM32(locked + 4) = s->mem + off;
-    if (!s->is_rt && !s->is_depth) dx_interp_buffer_lock(s, 0, s->size);   // texture written mid-frame
     return 0;
 }
 
 static uint32_t unlock_surface(DxRes *s) {
     if (!s) return SH3_D3DERR_INVALIDCALL;
-    if (!s->is_rt && !s->is_depth) dx_interp_buffer_unlock(s);
     s->dirty = true;
     if (s->parent) {
         s->parent->dirty = true;
@@ -923,13 +912,11 @@ SH3_METHOD(s_UnlockRect, 1) { return unlock_surface(RES); }
 
 SH3_METHOD(b_Lock, 5) {
     DxRes *b = RES;
-    dx_interp_buffer_lock(b, ARG(1), ARG(2));
     MEM32(ARG(3)) = b->mem + (ARG(1) < b->size ? ARG(1) : 0u);
     return 0;
 }
 SH3_METHOD(b_Unlock, 1) {
     DxRes *b = RES;
-    dx_interp_buffer_unlock(b);
     b->dirty = true;
     b->dirty_gen++;
     return 0;

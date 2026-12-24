@@ -431,6 +431,12 @@ static void vpad_attach(void) {
 static void vpad_press(const char *name, double secs, double now) {
     vpad_attach();
     if (!s_vpad) return;
+    SDL_GamepadAxis ax = SDL_GetGamepadAxisFromString(name);   // "lefttrigger" / "righttrigger": pulled fully
+    if (ax == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || ax == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+        SDL_SetJoystickVirtualAxis(s_vpad, ax, SDL_JOYSTICK_AXIS_MAX);
+        s_vpad_holds.push_back({-1 - static_cast<int>(ax), now + secs});
+        return;
+    }
     SDL_GamepadButton b = SDL_GetGamepadButtonFromString(name);
     if (b == SDL_GAMEPAD_BUTTON_INVALID) { rt_log("KEYFILE pad: unknown button %s", name); return; }
     SDL_SetJoystickVirtualButton(s_vpad, b, true);
@@ -446,7 +452,8 @@ static void vpad_press(const char *name, double secs, double now) {
 static void vpad_release(double now) {
     for (size_t i = 0; i < s_vpad_holds.size();) {
         if (now >= s_vpad_holds[i].to) {
-            SDL_SetJoystickVirtualButton(s_vpad, static_cast<SDL_GamepadButton>(s_vpad_holds[i].button), false);
+            if (s_vpad_holds[i].button < 0) SDL_SetJoystickVirtualAxis(s_vpad, -1 - s_vpad_holds[i].button, 0);
+            else SDL_SetJoystickVirtualButton(s_vpad, static_cast<SDL_GamepadButton>(s_vpad_holds[i].button), false);
             s_vpad_holds.erase(s_vpad_holds.begin() + static_cast<long>(i));
         } else {
             i++;

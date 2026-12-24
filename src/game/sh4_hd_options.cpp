@@ -3,7 +3,7 @@
 // Ported from Silent Hill 3: Definitive Edition's options screen
 // (reference/sh3_game/definitive_ui.cpp, GPL-3.0, heather.masonn / detachedstar / nyeowie).
 // SH3-specific game-memory hooks (native SH3 settings, SH3 sound calls) are removed;
-// rows whose feature is not wired for SH4 yet are shown locked ("Coming Soon").
+// rows that this PC can't use (GPU / display / control mode) are shown locked ("Unavailable") with the reason.
 #include "definitive_ui.h"
 #include "prompt_icons_gen.h"
 #include "ui_lang.h"
@@ -755,34 +755,27 @@ enum OptId : int {
     OPT_HDR10_HIGHLIGHTS,
     OPT_WIDESCREEN_HOR,
     OPT_ASPECT_FIX,
-    OPT_UI_WIDESCREEN,
     OPT_UPSCALER,
     OPT_UPSCALE_QUALITY,
     OPT_ANTI_ALIASING,
     OPT_FRAME_GEN,
     OPT_REFLEX,
-    OPT_RENDER_TIER,
-    OPT_SHADOWS,
     OPT_RT_SHADOWS,
     OPT_RT_AO,
     OPT_RT_REFLECTIONS,
     OPT_RT_PATHTRACING,
-    OPT_LENS_FLARE,
-    OPT_NOISE_EFFECT,
     OPT_ANISO_16X,
     OPT_HDR_GFX_LIGHTING,
     OPT_PP_LIGHTING,
     OPT_BLOOM,
     OPT_FILM_GRAIN,
     OPT_POSTPROCESS,
-    OPT_FLASHLIGHT_BOOST,
     OPT_GAMMA,
     OPT_GAME_BRIGHTNESS,
     OPT_PS2_BLACK,
     OPT_MASTER_VOL,
     OPT_MUSIC_VOL,
     OPT_SFX_VOL,
-    OPT_SOUND_OUT,
     OPT_CONTROL_SCHEME,
     OPT_SKIP_INTRO,
     OPT_INVENTORY_MENU,
@@ -828,17 +821,6 @@ enum OptId : int {
     OPT_RESET_PAD_BINDS,
     OPT_SUBTITLES,
     OPT_LANGUAGE,
-    OPT_BLOOD_COLOR,
-    OPT_BLOOD_VOL,
-    OPT_WALK_RUN,
-    OPT_MAP_ZOOM,
-    OPT_LOW_HEALTH,
-    OPT_DISPLAY_SHARP,
-    OPT_CONTROL_TYPE,
-    OPT_BULLET_ADJUST,
-    OPT_LIFE_DISPLAY,
-    OPT_BEGINNER_MODE,
-    OPT_CLASSIC_BACK,
     OPT_SH4_GAME_OPTIONS,   // SH4: open the original game's own options screen
 };
 
@@ -847,20 +829,6 @@ struct OptRowDesc {
     OptRowKind kind;
     const char *label;
     const char *desc;
-};
-
-struct RenderTierDef {
-    const char *name;
-    uint32_t w;
-    uint32_t h;
-};
-
-static const RenderTierDef kRenderTiers[5] = {
-    {"Very Low",   512u,  512u},
-    {"Low",       1024u, 1024u},
-    {"Medium",    2048u, 1024u},
-    {"High",      2048u, 2048u},
-    {"Very High", 4096u, 4096u},
 };
 
 static constexpr int kOptVisibleRows = 9;
@@ -890,12 +858,8 @@ struct OptUiState {
     bool capturing_is_pad = false;
     OptId capturing_id = OPT_KEY_FWD;
     bool capture_wait_release = false;
-    bool native_sys_dirty = false;
     uint32_t last_input_seq = 0u;
 
-    uint32_t pending_rr_w = 0u;
-    uint32_t pending_rr_h = 0u;
-    Uint64 pending_rr_apply_ms = 0u;
     Uint64 last_slider_sfx_ms = 0u;
 
     bool dragging_slider = false;
@@ -1018,45 +982,6 @@ static int step_selectable_opt_row(int cur, int dir) {
     return cur;
 }
 
-static int current_render_tier(void) {
-    uint32_t w = g_sh3_config.render_res_w ? g_sh3_config.render_res_w : g_sh3_config.stats.render_res_w;
-    uint32_t h = g_sh3_config.render_res_h ? g_sh3_config.render_res_h : g_sh3_config.stats.render_res_h;
-    if (w >= 3072u) return 4;
-    if (w >= 2048u && h >= 1536u) return 3;
-    if (w >= 2048u) return 2;
-    if (w >= 1024u) return 1;
-    return 0;
-}
-
-static void apply_sh3_u32_setter(uint32_t fn_va, uint32_t arg) {
-    InvGuestGuard guard;
-    guest_call(fn_va, 1, &arg, 0);
-    if (fn_va != 0x0060B360u) {
-        g_opt.native_sys_dirty = true;
-    }
-}
-
-static void apply_sh3_ini_int(uint32_t key_va, uint32_t val) {
-    InvGuestGuard guard;
-    uint32_t a[2] = {key_va, val};
-    guest_call(0x005F04B0u, 2, a, 0);
-}
-
-static void apply_sh3_ini_float(uint32_t key_va, float val) {
-    InvGuestGuard guard;
-    uint32_t bits = 0u;
-    memcpy(&bits, &val, 4);
-    uint32_t a[2] = {key_va, bits};
-    guest_call(0x005F05B0u, 2, a, 0);
-}
-
-static void apply_sh3_volume_float(uint32_t fn_va, float vol01) {
-    InvGuestGuard guard;
-    uint32_t bits = 0u;
-    memcpy(&bits, &vol01, 4);
-    guest_call(fn_va, 1, &bits, 0);
-}
-
 static void play_opt_sfx(uint32_t sfx_id) {
     InvGuestGuard guard;
     uint32_t a[3] = {sfx_id, 0x3F800000u, 0u};
@@ -1074,18 +999,6 @@ static void play_opt_slider_sfx(uint32_t sfx_id, float vol, Uint64 cooldown_ms) 
     memcpy(&vol_bits, &vol, 4);
     uint32_t a[3] = {sfx_id, vol_bits, 0u};
     guest_call(0x0046CD50u, 3, a, 0);
-}
-
-static void flush_pending_render_res_if_ready(Uint64 now_ms, bool force) {
-    if (g_opt.pending_rr_w >= 256u && g_opt.pending_rr_h >= 256u) {
-        if (force || now_ms >= g_opt.pending_rr_apply_ms) {
-            g_sh3_config.pending_render_w = g_opt.pending_rr_w;
-            g_sh3_config.pending_render_h = g_opt.pending_rr_h;
-            g_opt.pending_rr_w = 0u;
-            g_opt.pending_rr_h = 0u;
-            g_opt.pending_rr_apply_ms = 0u;
-        }
-    }
 }
 
 static void build_opt_rows_for_tab(int tab) {
@@ -1112,7 +1025,6 @@ static void build_opt_rows_for_tab(int tab) {
         push(OPT_CINEMA_BARS,    OPT_KIND_ENUM, "Cutscene Borders",      "On: the original black borders in story scenes. Off: scenes fill the screen.");
         push(OPT_WIDESCREEN_HOR, OPT_KIND_ENUM, "Widescreen (Hor+)",     "On: wide resolutions show extra picture at the sides with the original vertical view. Off: Silent Hill 4's PC behaviour (the whole view is zoomed out).");
         push(OPT_ASPECT_FIX, OPT_KIND_ENUM, "Picture Proportions",    "Correct: the picture has the proportions of the original PlayStation 2 version. Stretched: the earlier look of this remaster, where everything was drawn about a third too tall.");
-        push(OPT_UI_WIDESCREEN,  OPT_KIND_ENUM, "Borderless 16:9 Menus", "Expands menu backdrops edge-to-edge without side black bars.");
         break;
 
     case OPT_TAB_GRAPHICS: {
@@ -1255,8 +1167,6 @@ static void ensure_opt_sel_visible(void) {
 static const char *sh4_locked_reason(OptId id) {
     const auto &st = g_sh3_config.stats;
     switch (id) {
-    case OPT_UI_WIDESCREEN:
-        return "Coming soon: the HD menus already fill 16:9; SH4's own 2D screens stay 4:3.";
     case OPT_UPSCALER:
     case OPT_UPSCALE_QUALITY:
         if (!st.dlss_supported && !st.fsr_upscale_supported) return "Your GPU supports neither DLSS nor FSR.";
@@ -1302,7 +1212,7 @@ static const char *sh4_locked_reason(OptId id) {
 static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_t = nullptr) {
     if (out_slider_t) *out_slider_t = 0.0f;
     if (sh4_locked_reason(id)) {
-        snprintf(buf, cap, "%s", (id >= OPT_HDR10_MODE && id <= OPT_HDR10_HIGHLIGHTS) ? "Unavailable" : "Coming Soon");
+        snprintf(buf, cap, "%s", "Unavailable");
         return;
     }
     if (id == OPT_SH4_GAME_OPTIONS) {
@@ -1312,9 +1222,6 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
     switch (id) {
     case OPT_UI_STYLE:
         snprintf(buf, cap, "%s", g_sh3_config.modern_mode ? "Definitive" : "Classic");
-        break;
-    case OPT_CLASSIC_BACK:
-        buf[0] = '\0';
         break;
     case OPT_SCREEN_MODE: {
         static const char *kModes[3] = {"Windowed", "Borderless", "Full Screen"};
@@ -1330,24 +1237,19 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         break;
     }
     case OPT_VSYNC:          snprintf(buf, cap, "%s", g_sh3_config.vsync ? "On" : "Off"); break;
-    case OPT_FPS_CAP:
-        if (kSh4HighFpsEnabled) {   // (parked: game logic at higher rates)
-            int f = g_sh3_config.game_fps;
-            uint32_t run = sh4_game_fps();
-            if (f == 60 || f == 120 || f == 144 || f == 240) {
-                if (run != 0u && run < static_cast<uint32_t>(f)) snprintf(buf, cap, "%d FPS (display: %u)", f, run);
-                else snprintf(buf, cap, "%d FPS", f);
-            } else {
-                snprintf(buf, cap, "%s", "30 FPS (Original)");
-            }
+    case OPT_FPS_CAP: {
+        int f = g_sh3_config.game_fps;
+        uint32_t run = sh4_game_fps();
+        if (f == 60 || f == 120 || f == 144 || f == 240) {
+            if (run != 0u && run < static_cast<uint32_t>(f)) snprintf(buf, cap, "%d FPS (display: %u)", f, run);
+            else snprintf(buf, cap, "%d FPS", f);
         } else {
-            snprintf(buf, cap, "%s", g_sh3_config.game_fps >= 60 ? "60 FPS (Smoothed)" : "30 FPS (Original)");   // (parked build)
+            snprintf(buf, cap, "%s", "30 FPS (Original)");
         }
         break;
+    }
     case OPT_WIDESCREEN_HOR: snprintf(buf, cap, "%s", g_sh3_config.widescreen_fix ? "On" : "Off"); break;
     case OPT_ASPECT_FIX: snprintf(buf, cap, "%s", g_sh3_config.aspect_fix ? "Correct" : "Stretched"); break;
-    case OPT_UI_WIDESCREEN:  snprintf(buf, cap, "%s", g_sh3_config.modern_ui_widescreen ? "On" : "Off"); break;
-
     case OPT_UPSCALER: {
         static const char *kUp[4] = {"Off", "DLSS", "DLAA", "FSR"};
         int um = std::clamp(g_sh3_config.dx12_upscaler, 0, 3);
@@ -1405,23 +1307,10 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         }
         break;
     }
-    case OPT_RENDER_TIER:
-        if (dx_upscaler_is_scaling_active()) {
-            uint32_t rw = g_sh3_config.stats.upscale_in_w ? g_sh3_config.stats.upscale_in_w : g_sh3_config.stats.render_res_w;
-            uint32_t rh = g_sh3_config.stats.upscale_in_h ? g_sh3_config.stats.upscale_in_h : g_sh3_config.stats.render_res_h;
-            if (rw > 0u && rh > 0u) snprintf(buf, cap, "Auto (%ux%u)", rw, rh);
-            else snprintf(buf, cap, "Auto (Upscaler)");
-        } else {
-            snprintf(buf, cap, "%s", kRenderTiers[current_render_tier()].name);
-        }
-        break;
-    case OPT_SHADOWS:        snprintf(buf, cap, "%s", (MEM8(0x00BCC1BAu) == 0u) ? "On" : "Off"); break;
     case OPT_RT_SHADOWS:     snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_shadows ? "On" : "Off"); break;
     case OPT_RT_AO:          snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_ao ? "On" : "Off"); break;
     case OPT_RT_REFLECTIONS: snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_reflections ? "On" : "Off"); break;
     case OPT_RT_PATHTRACING: snprintf(buf, cap, "%s", g_sh3_config.dx12_rt_pathtracing ? "On" : "Off"); break;
-    case OPT_LENS_FLARE:     snprintf(buf, cap, "%s", (MEM8(0x00BCC1B9u) == 0u) ? "High" : "Low"); break;
-    case OPT_NOISE_EFFECT:   snprintf(buf, cap, "%s", (MEM8(0x00BCC1AEu) != 0u) ? "On" : "Off"); break;
     case OPT_ANISO_16X:      snprintf(buf, cap, "%s", g_sh3_config.dx12_aniso_16x ? "16x" : "Off"); break;
     case OPT_POSTPROCESS:    snprintf(buf, cap, "%s", g_sh3_config.dx12_postprocess ? "On" : "Off"); break;
     case OPT_FILM_GRAIN:     snprintf(buf, cap, "%s", g_sh3_config.dx12_film_grain ? "On" : "Off"); break;
@@ -1455,12 +1344,6 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%s", g_sh3_config.dx12_bloom <= 0.001f ? "Off" : g_sh3_config.dx12_bloom < 0.75f ? "Low"
                                  : g_sh3_config.dx12_bloom < 1.5f ? "Medium" : "High");
         break;
-    case OPT_FLASHLIGHT_BOOST: {
-        float v = clamp_f(g_sh3_config.dx12_flashlight_boost, 0.5f, 2.2f);
-        if (out_slider_t) *out_slider_t = (v - 0.5f) / (2.2f - 0.5f);
-        snprintf(buf, cap, "%.2fx", v);
-        break;
-    }
     case OPT_GAMMA: {
         float v = clamp_f(g_sh3_config.dx12_gamma, 0.5f, 2.0f);
         if (out_slider_t) *out_slider_t = (v - 0.5f) / (2.0f - 0.5f);
@@ -1483,8 +1366,6 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         snprintf(buf, cap, "%d%%", v * 10);
         break;
     }
-    case OPT_SOUND_OUT:      snprintf(buf, cap, "%s", (MEM8(0x00BCC1A5u) == 0u) ? "Stereo" : "Monaural"); break;
-
     case OPT_CONTROL_SCHEME: {
         static const char *kSchemes[3] = {"Keyboard & Mouse", "Xbox Controller", "PlayStation Controller"};
         int cs = std::clamp(g_sh3_config.control_scheme, 0, 2);
@@ -1553,31 +1434,6 @@ static void format_opt_value(OptId id, char *buf, size_t cap, float *out_slider_
         else snprintf(buf, cap, "%s", kLang[std::clamp(v, 1, 5)]);
         break;
     }
-    case OPT_BLOOD_COLOR: {
-        static const char *kBC[4] = {"Normal", "Green", "Violet", "Black"};
-        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1AAu)), 0, 3);
-        snprintf(buf, cap, "%s", kBC[v]);
-        break;
-    }
-    case OPT_BLOOD_VOL: {
-        static const char *kBV[3] = {"Little", "Normal", "Much"};
-        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1ABu)), 0, 2);
-        snprintf(buf, cap, "%s", kBV[v]);
-        break;
-    }
-    case OPT_WALK_RUN:       snprintf(buf, cap, "%s", (MEM8(0x00BCC1ACu) == 0u) ? "Normal" : "Reverse"); break;
-    case OPT_MAP_ZOOM:       snprintf(buf, cap, "%s", (MEM8(0x00BCC1ADu) == 0u) ? "Zoom In" : "Zoom Out"); break;
-    case OPT_LOW_HEALTH:     snprintf(buf, cap, "%s", (MEM8(0x00BCC1B0u) != 0u) ? "On" : "Off"); break;
-    case OPT_DISPLAY_SHARP:  snprintf(buf, cap, "%s", (MEM8(0x00BCC1AFu) == 0u) ? "Normal" : "Sharp"); break;
-    case OPT_CONTROL_TYPE:   snprintf(buf, cap, "%s", (MEM8(0x00BCC1A8u) == 0u) ? "3D Type" : "2D Type"); break;
-    case OPT_BULLET_ADJUST: {
-        int v = std::clamp(static_cast<int>(MEM8(0x00BCC1B1u)), 1, 5);
-        snprintf(buf, cap, "x%d", v);
-        break;
-    }
-    case OPT_LIFE_DISPLAY:   snprintf(buf, cap, "%s", (MEM8(0x00BCC1B2u) != 0u) ? "On" : "Off"); break;
-    case OPT_BEGINNER_MODE:  snprintf(buf, cap, "%s", (MEM8(0x00BCC1B3u) != 0u) ? "On" : "Off"); break;
-
     default: {
         uint8_t *kp = keybind_ptr_for_id(id);
         if (kp) {
@@ -1624,23 +1480,11 @@ static void set_opt_slider_norm(OptId id, float t, bool play_tick) {
         }
         break;
     }
-    case OPT_FLASHLIGHT_BOOST: {
-        float v = 0.5f + t * (2.2f - 0.5f);
-        v = floorf(v * 20.0f + 0.5f) / 20.0f;
-        if (fabsf(v - g_sh3_config.dx12_flashlight_boost) > 0.001f) {
-            g_sh3_config.dx12_flashlight_boost = v;
-            if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
-        }
-        break;
-    }
     case OPT_GAMMA: {
         float v = 0.5f + t * (2.0f - 0.5f);
         v = floorf(v * 20.0f + 0.5f) / 20.0f;
         if (fabsf(v - g_sh3_config.dx12_gamma) > 0.001f) {
             g_sh3_config.dx12_gamma = v;
-            apply_sh3_ini_float(0x0068EEA8u, v);
-            apply_sh3_ini_float(0x0068EEA0u, v);
-            apply_sh3_ini_float(0x0068EE98u, v);
             if (play_tick) play_opt_slider_sfx(5u, 0.65f, 140u);
         }
         break;
@@ -1771,7 +1615,7 @@ static void step_opt_row(OptId id, int delta) {
         break;
     case OPT_FPS_CAP: {
         static const int kRates[5] = {30, 60, 120, 144, 240};
-        const int n = 2;   // 30 (original) / 60 (real 60 FPS logic, or in-between frames when parked); FG gives 120
+        const int n = 2;   // 30 (original) / 60 (real 60 FPS logic); frame generation gives 120
         int pos = 0;
         for (int i = 0; i < n; i++) if (kRates[i] == g_sh3_config.game_fps) pos = i;
         pos = (pos + (delta < 0 ? -1 : 1) + n) % n;
@@ -1800,12 +1644,6 @@ static void step_opt_row(OptId id, int delta) {
         play_opt_sfx(5u);
         sh3_save_config();
         break;
-    case OPT_UI_WIDESCREEN:
-        g_sh3_config.modern_ui_widescreen = !g_sh3_config.modern_ui_widescreen;
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-
     case OPT_UPSCALER: {
         int avail[4];
         int count = 0;
@@ -1898,33 +1736,6 @@ static void step_opt_row(OptId id, int delta) {
             sh3_save_config();
         }
         break;
-    case OPT_RENDER_TIER: {
-        if (dx_upscaler_is_scaling_active()) break;
-        int tier = (current_render_tier() + delta + 5) % 5;
-        uint32_t rw = kRenderTiers[tier].w;
-        uint32_t rh = kRenderTiers[tier].h;
-        g_sh3_config.render_res_w = rw;
-        g_sh3_config.render_res_h = rh;
-        g_sh3_config.user_render_res_w = rw;
-        g_sh3_config.user_render_res_h = rh;
-        g_sh3_config.stats.render_res_w = rw;
-        g_sh3_config.stats.render_res_h = rh;
-        g_opt.pending_rr_w = rw;
-        g_opt.pending_rr_h = rh;
-        g_opt.pending_rr_apply_ms = SDL_GetTicks() + 240u;
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_SHADOWS: {
-        uint8_t nv = (MEM8(0x00BCC1BAu) == 0u) ? 1u : 0u;
-        MEM8(0x00BCC1BAu) = nv;
-        g_sh3_config.sh3_shadows = static_cast<int>(nv);
-        apply_sh3_ini_int(0x006942ACu, nv);
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
     case OPT_RT_SHADOWS:
         if (dx_rt_supported()) {
             g_sh3_config.dx12_rt_shadows = !g_sh3_config.dx12_rt_shadows;
@@ -1953,24 +1764,6 @@ static void step_opt_row(OptId id, int delta) {
             sh3_save_config();
         }
         break;
-    case OPT_LENS_FLARE: {
-        uint8_t nv = (MEM8(0x00BCC1B9u) == 0u) ? 1u : 0u;
-        MEM8(0x00BCC1B9u) = nv;
-        g_sh3_config.sh3_lens_flare = static_cast<int>(nv);
-        apply_sh3_ini_int(0x00691250u, nv);
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_NOISE_EFFECT: {
-        uint8_t nv = (MEM8(0x00BCC1AEu) != 0u) ? 0u : 1u;
-        MEM8(0x00BCC1AEu) = nv;
-        g_sh3_config.sh3_noise_effect = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CCE0u, nv);
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
     case OPT_ANISO_16X:
         g_sh3_config.dx12_aniso_16x = !g_sh3_config.dx12_aniso_16x;
         play_opt_sfx(5u);
@@ -2001,12 +1794,6 @@ static void step_opt_row(OptId id, int delta) {
         sh3_save_config();
         break;
     }
-    case OPT_FLASHLIGHT_BOOST: {
-        float t = (g_sh3_config.dx12_flashlight_boost - 0.5f) / (2.2f - 0.5f) + static_cast<float>(delta) * 0.05f;
-        set_opt_slider_norm(OPT_FLASHLIGHT_BOOST, t, true);
-        sh3_save_config();
-        break;
-    }
     case OPT_GAMMA: {
         float v = clamp_f(g_sh3_config.dx12_gamma + static_cast<float>(delta) * 0.1f, 0.5f, 2.0f);
         set_opt_slider_norm(OPT_GAMMA, (v - 0.5f) / (2.0f - 0.5f), true);
@@ -2024,16 +1811,6 @@ static void step_opt_row(OptId id, int delta) {
     case OPT_SFX_VOL: {
         int nv = std::clamp(sh4_audio_volume(id == OPT_SFX_VOL ? 1 : 0) + delta, 0, 10);
         set_opt_slider_norm(id, static_cast<float>(nv) / 10.0f, true);
-        sh3_save_config();
-        break;
-    }
-    case OPT_SOUND_OUT: {
-        uint8_t nv = (MEM8(0x00BCC1A5u) == 0u) ? 2u : 0u;
-        MEM8(0x00BCC1A5u) = nv;
-        g_sh3_config.sh3_sound_output = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CBD0u, nv);
-        apply_sh3_u32_setter(0x0046BAA0u, (nv == 2u) ? 1u : 0u);
-        play_opt_sfx(5u);
         sh3_save_config();
         break;
     }
@@ -2125,95 +1902,6 @@ static void step_opt_row(OptId id, int delta) {
         sh4_set_language(kOrder[pos]);
         play_opt_sfx(5u);
         sh3_save_config();
-        break;
-    }
-    case OPT_BLOOD_COLOR: {
-        int nv = (static_cast<int>(MEM8(0x00BCC1AAu)) + delta + 4) % 4;
-        MEM8(0x00BCC1AAu) = static_cast<uint8_t>(nv);
-        g_sh3_config.sh3_blood_color = nv;
-        apply_sh3_u32_setter(0x0060CC20u, static_cast<uint32_t>(nv));
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_BLOOD_VOL: {
-        int nv = (static_cast<int>(MEM8(0x00BCC1ABu)) + delta + 3) % 3;
-        MEM8(0x00BCC1ABu) = static_cast<uint8_t>(nv);
-        g_sh3_config.sh3_blood_volume = nv;
-        apply_sh3_u32_setter(0x0060CC40u, static_cast<uint32_t>(nv));
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_WALK_RUN: {
-        uint8_t nv = (MEM8(0x00BCC1ACu) == 0u) ? 1u : 0u;
-        MEM8(0x00BCC1ACu) = nv;
-        g_sh3_config.sh3_walk_run = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CC60u, nv);
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_MAP_ZOOM: {
-        uint8_t nv = (MEM8(0x00BCC1ADu) == 0u) ? 1u : 0u;
-        MEM8(0x00BCC1ADu) = nv;
-        g_sh3_config.sh3_map_zoom = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CCC0u, nv);
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_LOW_HEALTH: {
-        uint8_t nv = (MEM8(0x00BCC1B0u) != 0u) ? 0u : 1u;
-        MEM8(0x00BCC1B0u) = nv;
-        g_sh3_config.sh3_low_health = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CB90u, nv);
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_DISPLAY_SHARP: {
-        uint8_t nv = (MEM8(0x00BCC1AFu) == 0u) ? 1u : 0u;
-        MEM8(0x00BCC1AFu) = nv;
-        g_sh3_config.sh3_display_sharp = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CF20u, nv);
-        {
-            InvGuestGuard guard;
-            guest_call(nv ? 0x00426D30u : 0x00426D50u, 0, nullptr, 0);
-        }
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_CONTROL_TYPE: {
-        uint8_t nv = (MEM8(0x00BCC1A8u) == 0u) ? 1u : 0u;
-        MEM8(0x00BCC1A8u) = nv;
-        g_sh3_config.sh3_control_type = static_cast<int>(nv);
-        apply_sh3_u32_setter(0x0060CC80u, nv);
-        play_opt_sfx(5u);
-        sh3_save_config();
-        break;
-    }
-    case OPT_BULLET_ADJUST: {
-        int cur = std::clamp(static_cast<int>(MEM8(0x00BCC1B1u)), 1, 5);
-        int nv = ((cur - 1 + delta + 5) % 5) + 1;
-        MEM8(0x00BCC1B1u) = static_cast<uint8_t>(nv);
-        apply_sh3_u32_setter(0x0060CCA0u, static_cast<uint32_t>(nv));
-        play_opt_sfx(5u);
-        break;
-    }
-    case OPT_LIFE_DISPLAY: {
-        uint8_t nv = (MEM8(0x00BCC1B2u) != 0u) ? 0u : 1u;
-        MEM8(0x00BCC1B2u) = nv;
-        apply_sh3_u32_setter(0x0060CE50u, nv);
-        play_opt_sfx(5u);
-        break;
-    }
-    case OPT_BEGINNER_MODE: {
-        uint8_t nv = (MEM8(0x00BCC1B3u) != 0u) ? 0u : 1u;
-        MEM8(0x00BCC1B3u) = nv;
-        apply_sh3_u32_setter(0x0060CEB0u, nv);
-        play_opt_sfx(5u);
         break;
     }
     default:
@@ -2566,7 +2254,6 @@ bool modern_options_active(void) {
 }
 
 void modern_options_on_close_cleanup(void) {
-    flush_pending_render_res_if_ready(SDL_GetTicks(), true);
     g_opt.active = false;
     g_opt.closing = false;
     g_opt.in_keybinds_screen = false;
@@ -2586,7 +2273,6 @@ static void apply_saved_native_options_once(void) {
 uint32_t modern_options_menu_tick(void) {
     apply_saved_native_options_once();
     Uint64 now_ms = SDL_GetTicks();
-    flush_pending_render_res_if_ready(now_ms, false);
     bool fresh_open = !g_opt.active || (rt_frame - g_opt.last_tick_frame > 4);
     g_opt.last_tick_frame = rt_frame;
 
@@ -2608,7 +2294,6 @@ uint32_t modern_options_menu_tick(void) {
         g_opt.capturing_key = false;
         g_opt.capturing_is_pad = false;
         g_opt.capture_wait_release = false;
-        g_opt.native_sys_dirty = false;
         g_opt.dragging_slider = false;
         g_opt.drag_row_idx = -1;
         g_opt.pointer_mode = false;
@@ -2653,10 +2338,6 @@ uint32_t modern_options_menu_tick(void) {
 
     if (g_opt.closing) {
         if (now_ms >= g_opt.close_ms + 220u) {
-            if (g_opt.native_sys_dirty) {
-                apply_sh3_u32_setter(0x0060B360u, 0xEu);
-            }
-            flush_pending_render_res_if_ready(now_ms, true);
             sh3_save_config();
             g_opt.active = false;
             g_opt.closing = false;
@@ -3447,8 +3128,7 @@ void modern_render_options_menu(float vp_x, float vp_y, float vp_w, float vp_h) 
                 draw_tracked_text_left(dl, serif, row_sz * 0.94f, rail_x1 + 16.0f * scale, cy - row_sz * 0.49f,
                                        row_track, col, shd, 1.6f * scale, val_str);
             } else if (row.kind == OPT_KIND_ENUM || sh4_lock) {
-                bool is_locked_enum = sh4_lock || (row.id == OPT_RENDER_TIER && dx_upscaler_is_scaling_active()) ||
-                                      (row.id == OPT_ANTI_ALIASING &&
+                bool is_locked_enum = sh4_lock || (row.id == OPT_ANTI_ALIASING &&
                                        (g_sh3_config.dx12_upscaler == UPSCALER_DLSS || g_sh3_config.dx12_upscaler == UPSCALER_FSR));
                 ImU32 vcol = is_locked_enum
                     ? IM_COL32(168, 158, 148, static_cast<int>((150.0f + 50.0f * g) * body_alpha))

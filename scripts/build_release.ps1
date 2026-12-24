@@ -163,7 +163,7 @@ Write-Host "`n=== [5/7] Writing default sh4_remaster.ini ===" -ForegroundColor C
 # (= auto / -1). sh4_cfg_rev=2 stops the runtime from forcing the OTS camera on first launch.
 $DefaultIni = @"
 screen_mode=borderless
-game_fps=30
+game_fps=60
 modern_mkb=1
 skip_intro=0
 camera_mode=0
@@ -180,6 +180,14 @@ $IniPath = Join-Path $StageDir "sh4_remaster.ini"
 [System.IO.File]::WriteAllText($IniPath, (($DefaultIni -replace "`r`n", "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "`n=== [6/7] Packing payload.zip (zero Konami files) ===" -ForegroundColor Cyan
+# SH4R_HDBuild.exe: builds the HD font / maps / signs on the player's PC and imports their mod downloads.
+$HdBuildDir = Join-Path $Root "build\hdbuild"
+& cmake -S (Join-Path $Root "hdbuild") -B $HdBuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release
+if ($LASTEXITCODE -ne 0) { throw "hdbuild CMake configure failed (run scripts/fetch_deps.sh for ncnn)" }
+& cmake --build $HdBuildDir
+if ($LASTEXITCODE -ne 0) { throw "SH4R_HDBuild build failed" }
+$SevenZipDir = Join-Path $env:ProgramFiles "7-Zip"
+if (-not (Test-Path (Join-Path $SevenZipDir "7z.dll"))) { throw "7-Zip (x64) must be installed to package 7z.exe/7z.dll" }
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -218,6 +226,17 @@ try {
     $crtDir = Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.CRT"
     foreach ($d in @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) {
         Add-ZipEntry (Join-Path $crtDir $d) $d
+    }
+    # HD extras builder (+ the OpenMP runtime the prebuilt ncnn uses), 7-Zip for the mod archives, the
+    # Real-ESRGAN models and the 4K-pack matching list.
+    Add-ZipEntry (Join-Path $HdBuildDir "SH4R_HDBuild.exe") "SH4R_HDBuild.exe"
+    Add-ZipEntry (Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.OpenMP\vcomp140.dll") "vcomp140.dll"
+    Add-ZipEntry (Join-Path $SevenZipDir "7z.exe") "sh4r_tools/7z.exe"
+    Add-ZipEntry (Join-Path $SevenZipDir "7z.dll") "sh4r_tools/7z.dll"
+    Add-ZipEntry (Join-Path $SevenZipDir "License.txt") "sh4r_tools/7-Zip_License.txt"
+    Add-ZipEntry (Join-Path $Root "hdbuild\hd_textures.txt") "sh4r_tools/hd_textures.txt"
+    foreach ($m in @("realesr-general-x4v3.param", "realesr-general-x4v3.bin", "realesrgan-x4plus-anime.param", "realesrgan-x4plus-anime.bin")) {
+        Add-ZipEntry (Join-Path $Root "hdbuild\models\$m") ("sh4r_tools/models/" + $m)
     }
 } finally {
     $zip.Dispose()

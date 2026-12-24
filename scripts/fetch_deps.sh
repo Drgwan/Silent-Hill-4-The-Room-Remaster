@@ -19,6 +19,13 @@ echo "ok streamline"
 mkdir -p tools/deps/miniz
 [ -f tools/deps/miniz/miniz.h ] || curl -sL -o tools/deps/miniz/miniz.h https://raw.githubusercontent.com/richgel999/miniz/v114/miniz.c
 echo "ok miniz"
+# ncnn prebuilt (Vulkan) for hdbuild/ (SH4R_HDBuild.exe)
+if [ ! -f tools/deps/ncnn-20261020-windows-vs2022/x64/lib/ncnn.lib ]; then
+  curl -sL -o tools/ncnn.zip https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-windows-vs2022.zip
+  (cd tools/deps && unzip -q ../ncnn.zip)
+  rm -f tools/ncnn.zip
+fi
+echo "ok ncnn"
 # Local fixes to xboxrecomp (idempotent).
 for p in scripts/patches/xboxrecomp-*.patch; do
   git -C tools/sh3-nx apply --check "../../$p" 2>/dev/null && git -C tools/sh3-nx apply "../../$p" && echo "applied $p" || echo "skip $p (already applied?)"

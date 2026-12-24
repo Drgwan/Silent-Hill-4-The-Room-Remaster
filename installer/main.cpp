@@ -33,6 +33,8 @@
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #include "stb_image.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 #ifndef SH4R_UNINSTALLER_ONLY
 #define MINIZ_HEADER_FILE_ONLY
@@ -73,6 +75,32 @@ enum AppState {
     STATE_COMPLETE = 2,
     STATE_UNINSTALL = 3,
     STATE_UNINSTALL_DONE = 4,
+    STATE_MODS = 5,
+};
+
+// Community mods the player downloaded themselves (they can't be shipped). SH4R_HDBuild.exe imports them.
+enum ModKind { MOD_FMV = 0, MOD_MENUS = 1, MOD_PACK = 2, MOD_ARABIC = 3, MOD_COUNT = 4 };
+struct ModSlot {
+    const char *title;
+    const char *credit;
+    const char *url;
+    const wchar_t *arg;
+    std::wstring path;        // chosen archive / folder ("" = none)
+    bool auto_found = false;
+    bool installed = false;   // already in the game folder from an earlier install
+    float hover_browse = 0.0f;
+    float hover_get = 0.0f;
+    float hover_clear = 0.0f;
+};
+static ModSlot g_mods[MOD_COUNT] = {
+    {"FMV cutscenes", "Restored movies by Perfect End Strange",
+     "https://www.nexusmods.com/silenthill4theroom/mods/19", L"--fmv"},
+    {"HD menus, inventory icons, memos, HUD", "By An4rchy",
+     "https://www.nexusmods.com/silenthill4theroom/mods/17", L"--menus"},
+    {"PS2 4K texture pack", "By ewgeha (the 4K pack, extracted folder or archive)",
+     "https://gbatemp.net/threads/silent-hill-4-the-room-remastered-project-pcsx2-4k-texture-pack.672647/", L"--pack"},
+    {"Arabic translation", "By the Al-Hulm Al-Mutajaddid team (Eternal Dream)",
+     "https://etrdream.com/game/silent-hill-4/", L"--arabic"},
 };
 
 enum ValidationKind {
@@ -182,6 +210,8 @@ struct AppContext {
     float hover_min_win = 0.0f;
     float hover_close_win = 0.0f;
     float hover_cb_shortcut = 0.0f;
+    float hover_back = 0.0f;
+    std::string hd_warning;   // HD extras / mod import problems, shown on the completion page
 };
 
 static AppContext g_app;
@@ -720,13 +750,57 @@ static const wchar_t *kKnownRemasterFiles[] = {
     L"assets\\sh4r_splash_4k.png",
     L"assets\\title_bg.png",
     L"assets\\warning_bg.png",
+    L"SH4R_HDBuild.exe",
+    L"vcomp140.dll",
+    L"sh4r_tools\\7z.exe",
+    L"sh4r_tools\\7z.dll",
+    L"sh4r_tools\\7-Zip_License.txt",
+    L"sh4r_tools\\hd_textures.txt",
+    L"sh4r_tools\\models\\realesr-general-x4v3.param",
+    L"sh4r_tools\\models\\realesr-general-x4v3.bin",
+    L"sh4r_tools\\models\\realesrgan-x4plus-anime.param",
+    L"sh4r_tools\\models\\realesrgan-x4plus-anime.bin",
 };
 
 // Logs written by the remaster at runtime (never by the original game).
 static const wchar_t *kRuntimeGeneratedFiles[] = {
     L"sh4r.log",
     L"sl.log",
+    L"sh4r_hdbuild.log",
 };
+
+// Files SH4R_HDBuild.exe created (HD font/maps/signs, imported mods): listed one per line, relative to the game
+// folder, in remaster\sh4r_hd_files.txt. Only paths under remaster\ or languages\arabic\ are accepted.
+static int remove_hd_files(const std::wstring &dir, int &failed) {
+    int removed = 0;
+    std::wstring list = dir + L"\\remaster\\sh4r_hd_files.txt";
+    std::ifstream f(std::filesystem::path(list), std::ios::binary);
+    if (!f.is_open()) return 0;
+    std::string line;
+    while (std::getline(f, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.empty()) continue;
+        std::wstring rel = utf8_to_wide(line);
+        std::wstring low = to_lower_w(rel);
+        for (wchar_t &c : low) if (c == L'/') c = L'\\';
+        if (low.find(L"..") != std::wstring::npos || low.find(L':') != std::wstring::npos) continue;
+        if (low.rfind(L"remaster\\", 0) != 0 && low.rfind(L"languages\\arabic\\", 0) != 0) continue;
+        std::wstring full = dir + L"\\" + rel;
+        if (file_exists_w(full)) {
+            if (DeleteFileW(full.c_str())) removed++;
+            else failed++;
+        }
+    }
+    f.close();
+    DeleteFileW(list.c_str());
+    // folders it may have created, deepest first (removed only when empty)
+    static const wchar_t *kDirs[] = {
+        L"remaster\\font", L"remaster\\movie", L"remaster\\textures", L"remaster",
+        L"languages\\arabic\\data", L"languages\\arabic", L"languages",
+    };
+    for (const wchar_t *d : kDirs) RemoveDirectoryW((dir + L"\\" + d).c_str());
+    return removed;
+}
 
 static bool perform_uninstall(const std::wstring &raw_dir, std::string &out_summary, bool &out_self_delete) {
     out_summary.clear();
@@ -758,6 +832,10 @@ static bool perform_uninstall(const std::wstring &raw_dir, std::string &out_summ
 
     int removed_count = 0;
     int failed_count = 0;
+    removed_count += remove_hd_files(dir, failed_count);
+    // the renderer's shader cache (regenerated on the next launch); then drop remaster\ if nothing else is in it
+    if (DeleteFileW((dir + L"\\remaster\\shader_cache.bin").c_str())) removed_count++;
+    RemoveDirectoryW((dir + L"\\remaster").c_str());
     for (const auto &rel : files_to_remove) {
         if (is_protected_rel_path(rel)) continue;
         std::wstring full = dir + L"\\" + rel;
@@ -789,6 +867,12 @@ static bool perform_uninstall(const std::wstring &raw_dir, std::string &out_summ
 
     std::wstring assets_dir = dir + L"\\assets";
     if (dir_exists_w(assets_dir)) RemoveDirectoryW(assets_dir.c_str());   // only if now empty
+    RemoveDirectoryW((dir + L"\\sh4r_tools\\models").c_str());
+    RemoveDirectoryW((dir + L"\\sh4r_tools").c_str());
+    {
+        std::error_code ec;   // staging folder of an interrupted mod import
+        std::filesystem::remove_all(std::filesystem::path(dir + L"\\.sh4r_stage"), ec);
+    }
 
     std::wstring tmp_dir = dir + L"\\" + kTmpDirName;
     if (dir_exists_w(tmp_dir)) {
@@ -964,6 +1048,86 @@ static bool run_xdelta3_patch(const std::wstring &xdelta_exe,
 }
 
 static bool execute_install_pipeline(const std::wstring &target_dir_raw,
+                                     bool create_desktop_lnk);
+
+// Runs SH4R_HDBuild.exe (HD font, maps, signs from the player's game + the mods they downloaded) and maps its
+// "@STEP i n label" / "@PROG f" / "@WARN text" lines onto the install progress. Never fatal: the remaster runs
+// without the extras; problems are collected for the completion page. Full output -> sh4r_hdbuild.log.
+static bool run_hd_build(const std::wstring &dir, float p0, float p1, std::string &warnings) {
+    std::wstring exe = dir + L"\\SH4R_HDBuild.exe";
+    if (!file_exists_w(exe)) { warnings = "SH4R_HDBuild.exe is missing; HD extras were not built."; return false; }
+    std::wstring cmd = L"\"" + exe + L"\" --game \"" + dir + L"\"";
+    for (const ModSlot &m : g_mods) {
+        if (!m.path.empty()) cmd += std::wstring(L" ") + m.arg + L" \"" + m.path + L"\"";
+    }
+
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) { warnings = "Could not start the HD extras builder."; return false; }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = nullptr;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmd_mut(cmd.begin(), cmd.end());
+    cmd_mut.push_back(L'\0');
+    BOOL ok = CreateProcessW(exe.c_str(), cmd_mut.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                             nullptr, dir.c_str(), &si, &pi);
+    CloseHandle(wr);
+    if (!ok) { CloseHandle(rd); warnings = "Could not start the HD extras builder."; return false; }
+    {
+        std::lock_guard<std::mutex> lk(g_app.proc_mtx);
+        g_app.active_child_proc = pi.hProcess;
+    }
+
+    std::string log, line, label = "Building HD extras...", detail;
+    int st = 0, nst = 1;
+    bool done_ok = false;
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n) {
+        log.append(buf, n);
+        for (DWORD i = 0; i < n; i++) {
+            if (buf[i] == '\r') continue;
+            if (buf[i] != '\n') { line += buf[i]; continue; }
+            if (line.rfind("@STEP ", 0) == 0) {
+                int a = 0, b = 1, off = 0;
+                if (sscanf(line.c_str() + 6, "%d %d %n", &a, &b, &off) >= 2) { st = a; nst = std::max(1, b); label = line.substr(6 + off); detail.clear(); }
+            } else if (line.rfind("@PROG ", 0) == 0) {
+                float f = (float)atof(line.c_str() + 6);
+                float frac = ((float)(st - 1) + clamp_f(f, 0.0f, 1.0f)) / (float)nst;
+                char pct[32];
+                snprintf(pct, sizeof(pct), "Step %d of %d", st, nst);
+                set_live_status(4, p0 + (p1 - p0) * clamp_f(frac, 0.0f, 1.0f), label, detail.empty() ? pct : detail);
+            } else if (line.rfind("@MSG ", 0) == 0) {
+                detail = line.substr(5);
+                set_live_status(4, g_app.worker_progress.load(), label, detail);
+            } else if (line.rfind("@WARN ", 0) == 0) {
+                if (!warnings.empty()) warnings += "\n";
+                warnings += line.substr(6);
+            } else if (line.rfind("@DONE ", 0) == 0) {
+                done_ok = line.substr(6) == "ok";
+            }
+            line.clear();
+        }
+    }
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    {
+        std::lock_guard<std::mutex> lk(g_app.proc_mtx);
+        g_app.active_child_proc = nullptr;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    write_file_bytes(dir + L"\\sh4r_hdbuild.log", log.data(), log.size());
+    if (!done_ok && warnings.empty() && !g_app.cancel_requested.load()) warnings = "The HD extras builder stopped early (see sh4r_hdbuild.log).";
+    return done_ok;
+}
+
+static bool execute_install_pipeline(const std::wstring &target_dir_raw,
                                      bool create_desktop_lnk) {
     std::wstring dir = trim_path(target_dir_raw);
     std::wstring tmp_dir = dir + L"\\" + kTmpDirName;
@@ -1023,7 +1187,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
 
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
-    set_live_status(1, 0.12f, "Building SH4_Remaster.exe...", "Preparing xdelta3 patcher");
+    set_live_status(1, 0.10f, "Building SH4_Remaster.exe...", "Preparing xdelta3 patcher");
     int idx_xdelta = mz_zip_reader_locate_file(&zip, kXdeltaEntry, nullptr, 0);
     int idx_patch  = mz_zip_reader_locate_file(&zip, kPatchEntry, nullptr, 0);
     if (idx_xdelta < 0 || idx_patch < 0) {
@@ -1043,14 +1207,14 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
     }
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
-    set_live_status(1, 0.19f, "Building SH4_Remaster.exe...", "Reading your SILENT HILL 4.exe (read-only)");
+    set_live_status(1, 0.14f, "Building SH4_Remaster.exe...", "Reading your SILENT HILL 4.exe (read-only)");
     if (!write_canonical_slice(val.source_exe, tmp_canon)) {
         close_zip();
         return fail_with("Failed to read SILENT HILL 4.exe.");
     }
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
-    set_live_status(1, 0.24f, "Building SH4_Remaster.exe...", "Applying xdelta3 binary patch");
+    set_live_status(1, 0.18f, "Building SH4_Remaster.exe...", "Applying xdelta3 binary patch");
     std::string xd_err;
     if (!run_xdelta3_patch(tmp_xdelta, tmp_canon, tmp_patch, tmp_outexe, tmp_dir, xd_err)) {
         close_zip();
@@ -1074,7 +1238,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
     created_files_rel.push_back(kRemasterExe);
 
     std::filesystem::remove_all(std::filesystem::path(tmp_dir), ec);
-    set_live_status(1, 0.34f, "Building SH4_Remaster.exe...", "Built SH4_Remaster.exe");
+    set_live_status(1, 0.26f, "Building SH4_Remaster.exe...", "Built SH4_Remaster.exe");
 
     if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
 
@@ -1095,7 +1259,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         }
     }
 
-    set_live_status(2, 0.36f, "Extracting HD UI assets...", "Installing title, options and save screen art");
+    set_live_status(2, 0.28f, "Extracting HD UI assets...", "Installing title, options and save screen art");
     for (size_t k = 0; k < asset_indices.size(); k++) {
         if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
         mz_zip_archive_file_stat st{};
@@ -1106,7 +1270,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         if (is_protected_rel_path(rel_w)) continue;
         std::wstring dst = dir + L"\\" + rel_w;
         float frac = asset_indices.empty() ? 1.0f : static_cast<float>(k + 1) / static_cast<float>(asset_indices.size());
-        set_live_status(2, 0.36f + frac * 0.20f, "Extracting HD UI assets...", "Extracting " + rel_u8);
+        set_live_status(2, 0.28f + frac * 0.04f, "Extracting HD UI assets...", "Extracting " + rel_u8);
         bool existed = file_exists_w(dst);
         if (!extract_zip_entry_to_file(&zip, asset_indices[k], dst)) {
             close_zip();
@@ -1116,7 +1280,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         created_files_rel.push_back(rel_w);
     }
 
-    set_live_status(3, 0.58f, "Installing DirectX 12 & upscaling libraries...", "Extracting Streamline, FidelityFX and VC++ runtime");
+    set_live_status(3, 0.32f, "Installing DirectX 12 & upscaling libraries...", "Extracting Streamline, FidelityFX and VC++ runtime");
     for (size_t k = 0; k < runtime_indices.size(); k++) {
         if (g_app.cancel_requested.load()) { close_zip(); return fail_with("Cancelled"); }
         mz_zip_archive_file_stat st{};
@@ -1127,7 +1291,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         if (is_protected_rel_path(rel_w)) continue;   // never overwrite an original game file
         std::wstring dst = dir + L"\\" + rel_w;
         float frac = runtime_indices.empty() ? 1.0f : static_cast<float>(k + 1) / static_cast<float>(runtime_indices.size());
-        set_live_status(3, 0.58f + frac * 0.32f, "Installing DirectX 12 & upscaling libraries...", "Installing " + rel_u8);
+        set_live_status(3, 0.32f + frac * 0.08f, "Installing DirectX 12 & upscaling libraries...", "Installing " + rel_u8);
         bool existed = file_exists_w(dst);
         if (to_lower_w(rel_w) == to_lower_w(kIniName) && existed) {
             created_files_rel.push_back(rel_w);   // keep the player's settings on reinstall
@@ -1145,7 +1309,18 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
 
     if (g_app.cancel_requested.load()) return fail_with("Cancelled");
 
-    set_live_status(4, 0.92f, "Creating shortcuts...", "Writing shortcuts and uninstall manifest");
+    // HD extras are part of the remaster, not an option: always rebuilt from the player's own game files.
+    set_live_status(4, 0.40f, "Building HD extras...", "HD font, maps and signs from your game, plus your mod downloads");
+    {
+        std::string hd_warn;
+        run_hd_build(dir, 0.40f, 0.96f, hd_warn);
+        if (g_app.cancel_requested.load()) return fail_with("Cancelled");
+        std::lock_guard<std::mutex> lk(g_app.status_mtx);
+        g_app.hd_warning = hd_warn;
+    }
+    created_files_rel.push_back(L"sh4r_hdbuild.log");
+
+    set_live_status(5, 0.97f, "Creating shortcuts...", "Writing shortcuts and uninstall manifest");
 
     std::wstring uninst_exe = dir + L"\\" + kUninstallExe;
     std::wstring icon_target = file_exists_w(uninst_exe) ? uninst_exe : final_exe;
@@ -1192,7 +1367,7 @@ static bool execute_install_pipeline(const std::wstring &target_dir_raw,
         g_app.installed_dir = dir;
         g_app.installed_desktop_lnk = !desktop_lnk_path.empty();
     }
-    set_live_status(5, 1.0f, "Installation complete.", "Silent Hill 4: The Room - Remaster is ready");
+    set_live_status(6, 1.0f, "Installation complete.", "Silent Hill 4: The Room - Remaster is ready");
     g_app.worker_outcome.store(1);
     return true;
 }
@@ -1768,6 +1943,169 @@ static void refresh_validation_if_needed() {
     }
 }
 
+// ---- community mod downloads -----------------------------------------------------------------------------------
+
+static bool browse_for_mod(HWND owner, const ModSlot &m, std::wstring &out_path) {
+    IFileOpenDialog *dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return false;
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+    std::wstring title = L"Select the " + utf8_to_wide(m.title) + L" download (the archive, or any file in the extracted folder)";
+    dlg->SetTitle(title.c_str());
+    COMDLG_FILTERSPEC filters[] = {
+        {L"Mod downloads (*.zip; *.7z; *.rar)", L"*.zip;*.7z;*.rar"},
+        {L"Any file in the extracted folder", L"*.*"},
+    };
+    dlg->SetFileTypes(2, filters);
+    PWSTR dl = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &dl)) && dl) {
+        IShellItem *it = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(dl, nullptr, IID_PPV_ARGS(&it))) && it) { dlg->SetFolder(it); it->Release(); }
+        CoTaskMemFree(dl);
+    }
+    bool chosen = false;
+    if (SUCCEEDED(dlg->Show(owner))) {
+        IShellItem *item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+            PWSTR psz = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                out_path = psz;
+                CoTaskMemFree(psz);
+                chosen = true;
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return chosen;
+}
+
+static bool name_has(const std::wstring &low, const wchar_t *a) { return low.find(a) != std::wstring::npos; }
+
+// Does a download's file/folder name look like mod `k`? (Names as published: "Silent Hill 4 The Room - All FMV
+// cutscenes-19-...", "Silent Hill 4 HD Menus And HUD-17-...", "replacements_4K", "Silent Hill 4 Eternal Dream v2".)
+static bool looks_like_mod(int k, const std::wstring &low, bool is_dir) {
+    std::wstring ext = low.size() > 4 ? low.substr(low.find_last_of(L'.') == std::wstring::npos ? low.size() : low.find_last_of(L'.')) : L"";
+    bool arch = ext == L".zip" || ext == L".7z" || ext == L".rar";
+    if (!is_dir && !arch && !(k == MOD_MENUS && ext == L".tpf")) return false;
+    switch (k) {
+        case MOD_FMV: return name_has(low, L"fmv") && (name_has(low, L"silent hill 4") || name_has(low, L"cutscene"));
+        case MOD_MENUS: return ext == L".tpf" ? name_has(low, L"sh4tr") : (name_has(low, L"hd menus") || name_has(low, L"sh4tr"));
+        case MOD_PACK: return name_has(low, L"replacements") || (name_has(low, L"4k") && name_has(low, L"texture"));
+        case MOD_ARABIC: return name_has(low, L"eternal dream") || name_has(low, L"etrdream") ||
+                                (name_has(low, L"arabic") && name_has(low, L"silent hill 4"));
+    }
+    return false;
+}
+
+static void detect_mods(const std::wstring &game_dir) {
+    std::wstring g = trim_path(game_dir);
+    std::error_code ec;
+    auto exists = [&](const std::wstring &rel) { return std::filesystem::exists(std::filesystem::path(g + L"\\" + rel), ec); };
+    g_mods[MOD_FMV].installed = exists(L"remaster\\movie\\m_00.pac");
+    g_mods[MOD_ARABIC].installed = exists(L"languages\\arabic\\data\\message_common_eu.bin");
+    g_mods[MOD_MENUS].installed = false;
+    g_mods[MOD_PACK].installed = false;
+    {
+        int dds = 0;
+        std::filesystem::path tex(g + L"\\remaster\\textures");
+        if (std::filesystem::is_directory(tex, ec)) {
+            for (auto &e : std::filesystem::directory_iterator(tex, ec)) {
+                std::wstring x = to_lower_w(e.path().extension().wstring());
+                if (x == L".tpf") g_mods[MOD_MENUS].installed = true;
+                if (x == L".dds" && ++dds > 100) { g_mods[MOD_PACK].installed = true; break; }
+            }
+        }
+    }
+    // newest matching download in Downloads / Desktop / next to the game folder
+    std::vector<std::wstring> roots;
+    for (REFKNOWNFOLDERID id : {FOLDERID_Downloads, FOLDERID_Desktop}) {
+        PWSTR p = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) { roots.push_back(p); CoTaskMemFree(p); }
+    }
+    std::filesystem::path parent = std::filesystem::path(g).parent_path();
+    if (!parent.empty()) roots.push_back(parent.wstring());
+    for (int k = 0; k < MOD_COUNT; k++) {
+        if (!g_mods[k].path.empty() && !g_mods[k].auto_found) continue;   // the player's own choice wins
+        std::wstring best;
+        std::filesystem::file_time_type best_t{};
+        for (auto &r : roots) {
+            for (auto it = std::filesystem::directory_iterator(r, std::filesystem::directory_options::skip_permission_denied, ec);
+                 it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                if (ec) break;
+                bool is_dir = it->is_directory(ec);
+                if (!looks_like_mod(k, to_lower_w(it->path().filename().wstring()), is_dir)) continue;
+                if (to_lower_w(it->path().wstring()) == to_lower_w(g)) continue;
+                auto t = it->last_write_time(ec);
+                if (best.empty() || t > best_t) { best = it->path().wstring(); best_t = t; }
+            }
+        }
+        g_mods[k].path = best;
+        g_mods[k].auto_found = !best.empty();
+    }
+}
+
+static void render_state_mods(ImDrawList *dl, float alpha, float dt) {
+    float s = g_app.dpi_scale;
+    draw_tracked_text(dl, g_app.font_sans_sm, 11.0f * s, ImVec2(48.0f * s, 160.0f * s),
+                      rgba_u32(158, 138, 126, 0.84f * alpha), "YOUR MOD DOWNLOADS (OPTIONAL)", 1.25f * s);
+    dl->AddText(g_app.font_sans, 12.5f * s, ImVec2(48.0f * s, 178.0f * s), rgba_u32(150, 132, 120, 0.86f * alpha),
+                "These are other people's work, so you download them yourself. Pick the downloaded file;");
+    dl->AddText(g_app.font_sans, 12.5f * s, ImVec2(48.0f * s, 194.0f * s), rgba_u32(150, 132, 120, 0.86f * alpha),
+                "Setup unpacks and installs it. The HD font, maps and signs are always built from your game.");
+
+    for (int k = 0; k < MOD_COUNT; k++) {
+        ModSlot &m = g_mods[k];
+        float y = 220.0f + 50.0f * k;
+        bool have = !m.path.empty();
+        ImU32 dot = have ? rgba_u32(82, 206, 116, alpha) : (m.installed ? rgba_u32(120, 170, 210, alpha) : rgba_u32(146, 128, 118, 0.45f * alpha));
+        dl->AddCircleFilled(ImVec2(53.0f * s, (y + 9.0f) * s), 3.6f * s, dot, 14);
+        dl->AddText(g_app.font_sans_bold, 14.5f * s, ImVec2(66.0f * s, y * s), rgba_u32(236, 224, 212, 0.96f * alpha), m.title);
+        std::string sub;
+        if (have) {
+            std::wstring name = std::filesystem::path(m.path).filename().wstring();
+            sub = (m.auto_found ? "Found: " : "Selected: ") + wide_to_utf8(name);
+        } else if (m.installed) {
+            sub = "Already installed - kept as it is";
+        } else {
+            sub = m.credit;
+        }
+        if (sub.size() > 58) sub = sub.substr(0, 55) + "...";
+        dl->AddText(g_app.font_sans, 12.5f * s, ImVec2(66.0f * s, (y + 19.0f) * s),
+                    have ? rgba_u32(158, 214, 168, 0.92f * alpha) : rgba_u32(150, 134, 124, 0.80f * alpha), sub.c_str());
+
+        char id[32];
+        snprintf(id, sizeof(id), "##mod_browse%d", k);
+        if (draw_text_button(dl, id, have ? "Change" : "Browse...", g_app.font_sans_bold, 13.5f, 430.0f, y + 1.0f,
+                             ImVec4(0.86f, 0.45f, 0.25f, 0.94f), ImVec4(1.00f, 0.65f, 0.36f, 1.00f), true, m.hover_browse, alpha, dt)) {
+            std::wstring chosen;
+            if (browse_for_mod(g_app.hwnd, m, chosen)) { m.path = chosen; m.auto_found = false; }
+        }
+        snprintf(id, sizeof(id), "##mod_get%d", k);
+        if (have) {
+            if (draw_text_button(dl, id, "Skip", g_app.font_sans, 13.0f, 430.0f, y + 21.0f,
+                                 ImVec4(0.62f, 0.56f, 0.52f, 0.80f), ImVec4(0.96f, 0.90f, 0.84f, 1.00f), true, m.hover_clear, alpha, dt)) {
+                m.path.clear();
+                m.auto_found = false;
+            }
+        } else if (draw_text_button(dl, id, "Get it", g_app.font_sans, 13.0f, 430.0f, y + 21.0f,
+                                    ImVec4(0.62f, 0.56f, 0.52f, 0.80f), ImVec4(0.96f, 0.90f, 0.84f, 1.00f), true, m.hover_get, alpha, dt)) {
+            ShellExecuteA(nullptr, "open", m.url, nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+
+#ifndef SH4R_UNINSTALLER_ONLY
+    if (draw_primary_button(dl, "##install_btn2", "INSTALL", 48.0f, 434.0f, 154.0f, 40.0f, true, g_app.hover_install, alpha, dt)) {
+        start_install_worker();
+    }
+#endif
+    if (draw_text_button(dl, "##mods_back", "Back", g_app.font_serif_btn, 17.5f, 230.0f, 443.0f,
+                         ImVec4(0.66f, 0.59f, 0.54f, 0.85f), ImVec4(0.96f, 0.90f, 0.84f, 1.00f), true, g_app.hover_back, alpha, dt)) {
+        g_app.state = STATE_SETUP;
+        g_app.state_fade = 0.0f;
+    }
+}
+
 static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
     float s = g_app.dpi_scale;
     refresh_validation_if_needed();
@@ -1836,7 +2174,7 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
 
     dl->AddText(g_app.font_sans, 13.5f * s, ImVec2(48.0f * s, 330.0f * s),
                 rgba_u32(142, 124, 114, 0.86f * alpha),
-                "Builds SH4_Remaster.exe from your own SILENT HILL 4.exe (DX12 + HD UI).");
+                "Builds SH4_Remaster.exe and the HD extras from your own copy of the game.");
     dl->AddText(g_app.font_sans, 13.5f * s, ImVec2(48.0f * s, 352.0f * s),
                 rgba_u32(142, 124, 114, 0.86f * alpha),
                 "SILENT HILL 4.exe, data and save are never modified.");
@@ -1849,7 +2187,7 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
     }
 
 #ifndef SH4R_UNINSTALLER_ONLY
-    if (draw_primary_button(dl, "##install_btn", "INSTALL", 48.0f, 434.0f, 154.0f, 40.0f,
+    if (draw_primary_button(dl, "##install_btn", "NEXT", 48.0f, 434.0f, 154.0f, 40.0f,
                             g_app.validation.valid, g_app.hover_install, alpha, dt)) {
         std::wstring target = trim_path(utf8_to_wide(g_app.path_utf8));
         if (!dir_is_writable(target) && !process_is_elevated()) {
@@ -1860,7 +2198,9 @@ static void render_state_setup(ImDrawList *dl, float alpha, float dt) {
                 g_app.setup_notice_error = true;
             }
         } else {
-            start_install_worker();
+            detect_mods(target);
+            g_app.state = STATE_MODS;
+            g_app.state_fade = 0.0f;
         }
     }
 #endif
@@ -1942,24 +2282,26 @@ static void render_state_installing(ImDrawList *dl, float alpha, float dt, doubl
     dl->AddText(g_app.font_sans, 13.0f * s, ImVec2(48.0f * s, 270.0f * s),
                 rgba_u32(150, 132, 120, 0.88f * alpha), elap_buf);
 
-    static const char *kStepsActive[5] = {
+    static const char *kStepsActive[6] = {
         "Verifying Silent Hill 4 installation...",
         "Building SH4_Remaster.exe...",
         "Extracting HD UI assets...",
         "Installing DirectX 12 & upscaling libraries...",
+        "Building HD extras & installing your mods...",
         "Creating shortcuts...",
     };
-    static const char *kStepsDone[5] = {
+    static const char *kStepsDone[6] = {
         "Verified Silent Hill 4 PC files",
         "Built SH4_Remaster.exe via xdelta3",
         "Extracted HD UI assets",
         "Installed DirectX 12 & upscaling libraries",
+        "Built HD extras & installed your mods",
         "Created shortcuts & uninstall manifest",
     };
 
-    float y0 = 304.0f;
-    for (int i = 0; i < 5; i++) {
-        float row_y = y0 + static_cast<float>(i) * 24.0f;
+    float y0 = 298.0f;
+    for (int i = 0; i < 6; i++) {
+        float row_y = y0 + static_cast<float>(i) * 22.0f;
         float icon_x = 54.0f * s;
         float icon_y = (row_y + 7.5f) * s;
         if (i < cur_step) {
@@ -2026,6 +2368,20 @@ static void render_state_complete(ImDrawList *dl, float alpha, float dt, double 
         : "\"Uninstall SH4 Remaster\" shortcut has been created in your game folder.";
     dl->AddText(g_app.font_sans, 13.8f * s, ImVec2(48.0f * s, 350.0f * s),
                 rgba_u32(152, 136, 126, 0.82f * alpha), note2);
+
+    std::string hd_warn;
+    {
+        std::lock_guard<std::mutex> lk(g_app.status_mtx);
+        hd_warn = g_app.hd_warning;
+    }
+    if (!hd_warn.empty()) {
+        // first problem only (all of them are in sh4r_hdbuild.log)
+        std::string first = hd_warn.substr(0, hd_warn.find('\n'));
+        if (first.size() > 86) first = first.substr(0, 83) + "...";
+        dl->AddText(g_app.font_sans, 13.0f * s, ImVec2(48.0f * s, 378.0f * s), rgba_u32(236, 168, 96, 0.95f * alpha), first.c_str());
+        dl->AddText(g_app.font_sans, 12.5f * s, ImVec2(48.0f * s, 396.0f * s), rgba_u32(170, 150, 136, 0.85f * alpha),
+                    "The game works without it. Details: sh4r_hdbuild.log in the game folder; run Setup again to retry.");
+    }
 
     if (draw_primary_button(dl, "##launch_btn", "LAUNCH GAME", 48.0f, 434.0f, 198.0f, 40.0f,
                             true, g_app.hover_launch, alpha, dt)) {
@@ -2261,6 +2617,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     bool cli_auto_install = false;
     bool cli_no_shortcut = false;
     bool cli_skip_intro = false;
+    bool cli_auto_mods = false;
     std::wstring cli_target_dir;
     std::wstring cli_log_path;
 
@@ -2310,6 +2667,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             cli_no_shortcut = true;
         } else if (a == L"skip-intro" || a == L"skipintro") {
             cli_skip_intro = true;
+        } else if (a == L"fmv") {
+            take_value(g_mods[MOD_FMV].path);
+        } else if (a == L"menus") {
+            take_value(g_mods[MOD_MENUS].path);
+        } else if (a == L"pack") {
+            take_value(g_mods[MOD_PACK].path);
+        } else if (a == L"arabic") {
+            take_value(g_mods[MOD_ARABIC].path);
+        } else if (a == L"automods") {
+            cli_auto_mods = true;
         }
     }
     if (argv) LocalFree(argv);
@@ -2344,13 +2711,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
 #ifndef SH4R_UNINSTALLER_ONLY
     // Silent install: SH4R_Setup.exe /silent /dir=<game folder> [/noshortcut] [/log=<file>]
+    //   mod downloads: [/fmv=<archive|folder>] [/menus=..] [/pack=..] [/arabic=..] or /automods (Downloads, Desktop)
     if (cli_auto_install || cli_silent) {
         if (cli_target_dir.empty()) cli_target_dir = detect_default_sh4_dir();
+        if (cli_auto_mods) detect_mods(cli_target_dir);
         bool ok = execute_install_pipeline(cli_target_dir, !cli_no_shortcut);
         std::string msg;
         {
             std::lock_guard<std::mutex> lk(g_app.status_mtx);
             msg = ok ? ("Installed to " + wide_to_utf8(trim_path(cli_target_dir))) : g_app.worker_error;
+            if (ok && !g_app.hd_warning.empty()) msg += "\nHD extras: " + g_app.hd_warning;
         }
         write_cli_log(ok, msg);
         CoUninitialize();
@@ -2475,6 +2845,36 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     g_app.last_frame_sec = g_app.app_start_sec;
     bool window_shown = false;
 
+    // Dev: SH4R_SETUP_SHOT=<file.png> renders one page without ever showing the window, saves it and exits
+    // (SH4R_SETUP_PAGE=setup|mods|installing|complete, SH4R_SETUP_WARN=<text> for the completion warning).
+    std::wstring shot_path;
+    int shot_frames = 0;
+    {
+        wchar_t buf[1024];
+        if (GetEnvironmentVariableW(L"SH4R_SETUP_SHOT", buf, 1024)) {
+            shot_path = buf;
+            window_shown = true;   // never shown
+            char page[32] = {};
+            GetEnvironmentVariableA("SH4R_SETUP_PAGE", page, sizeof(page));
+            std::string pg = page;
+            if (pg == "mods") { detect_mods(utf8_to_wide(g_app.path_utf8)); g_app.state = STATE_MODS; }
+            else if (pg == "installing") {
+                g_app.state = STATE_INSTALLING;
+                g_app.worker_step.store(4);
+                g_app.worker_progress.store(0.62f);
+                g_app.smooth_progress = 0.62f;
+                g_app.live_step_label = "Building the HD maps from your game";
+                g_app.live_detail = "Step 7 of 7";
+                g_app.install_start_sec = now_seconds() - 151.0;
+            } else if (pg == "complete") {
+                g_app.state = STATE_COMPLETE;
+                g_app.installed_dir = utf8_to_wide(g_app.path_utf8);
+                char warn[512] = {};
+                if (GetEnvironmentVariableA("SH4R_SETUP_WARN", warn, sizeof(warn))) g_app.hd_warning = warn;
+            }
+        }
+    }
+
     MSG msg{};
     while (!g_app.should_close) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -2512,6 +2912,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             case STATE_SETUP:
                 render_state_setup(dl, ui_alpha, dt);
                 break;
+            case STATE_MODS:
+                render_state_mods(dl, ui_alpha, dt);
+                break;
             case STATE_INSTALLING:
                 render_state_installing(dl, ui_alpha, dt, now_sec);
                 break;
@@ -2537,6 +2940,30 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         g_app.ctx->OMSetRenderTargets(1, &g_app.rtv, nullptr);
         g_app.ctx->ClearRenderTargetView(g_app.rtv, clear_col);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        if (!shot_path.empty() && ++shot_frames == 45) {
+            ID3D11Texture2D *bb = nullptr;
+            if (SUCCEEDED(g_app.swapchain->GetBuffer(0, IID_PPV_ARGS(&bb))) && bb) {
+                D3D11_TEXTURE2D_DESC d{};
+                bb->GetDesc(&d);
+                d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+                ID3D11Texture2D *st = nullptr;
+                if (SUCCEEDED(g_app.device->CreateTexture2D(&d, nullptr, &st)) && st) {
+                    g_app.ctx->CopyResource(st, bb);
+                    D3D11_MAPPED_SUBRESOURCE m{};
+                    if (SUCCEEDED(g_app.ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+                        std::vector<uint8_t> px((size_t)d.Width * d.Height * 4);
+                        for (UINT y = 0; y < d.Height; y++) memcpy(&px[(size_t)y * d.Width * 4], (uint8_t *)m.pData + (size_t)y * m.RowPitch, d.Width * 4);
+                        g_app.ctx->Unmap(st, 0);
+                        bool bgra = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+                        for (size_t i = 0; i < px.size(); i += 4) { if (bgra) std::swap(px[i], px[i + 2]); px[i + 3] = 255; }
+                        stbi_write_png(wide_to_utf8(shot_path).c_str(), d.Width, d.Height, 4, px.data(), d.Width * 4);
+                    }
+                    st->Release();
+                }
+                bb->Release();
+            }
+            g_app.should_close = true;
+        }
         g_app.swapchain->Present(1, 0);
         if (!window_shown) {
             ShowWindow(g_app.hwnd, SW_SHOW);

@@ -597,12 +597,10 @@ void sh3_save_config(void) {
     fprintf(f, "widescreen_fix=%d\n", g_sh3_config.widescreen_fix ? 1 : 0);
     fprintf(f, "aspect_fix=%d\n", g_sh3_config.aspect_fix ? 1 : 0);
     fprintf(f, "sh4_inventory_menu=%d\n", g_sh3_config.sh4_inventory_menu ? 1 : 0);
-    fprintf(f, "modern_ui_widescreen=%d\n", g_sh3_config.modern_ui_widescreen ? 1 : 0);
     fprintf(f, "stretch_fill=%d\n", g_sh3_config.widescreen_override ? 1 : 0);
     fprintf(f, "overlay=0\n");
     fprintf(f, "modern_mode=%d\n", g_sh3_config.modern_mode ? 1 : 0);
     fprintf(f, "camera_mode=%d\n", g_sh3_config.camera_mode);
-    fprintf(f, "free_aim=%d\n", g_sh3_config.free_aim ? 1 : 0);
     fprintf(f, "modern_hud=%d\n", g_sh3_config.modern_hud ? 1 : 0);
     fprintf(f, "mouse_sensitivity=%.3f\n", g_sh3_config.mouse_sensitivity);
     fprintf(f, "controller_sensitivity=%.3f\n", g_sh3_config.controller_sensitivity);
@@ -673,22 +671,10 @@ void sh3_save_config(void) {
     fprintf(f, "pad_pause=%u\n", static_cast<unsigned>(g_sh3_config.pad_pause));
     fprintf(f, "pad_free_look=%u\n", static_cast<unsigned>(g_sh3_config.pad_free_look));
     fprintf(f, "pad_cancel=%u\n", static_cast<unsigned>(g_sh3_config.pad_cancel));
-    if (g_sh3_config.sh3_shadows >= 0)       fprintf(f, "shadows=%d\n", g_sh3_config.sh3_shadows);
-    if (g_sh3_config.sh3_lens_flare >= 0)    fprintf(f, "lens_flare=%d\n", g_sh3_config.sh3_lens_flare);
-    if (g_sh3_config.sh3_noise_effect >= 0)  fprintf(f, "noise_effect=%d\n", g_sh3_config.sh3_noise_effect);
     if (g_sh3_config.sh3_music_volume >= 0)  fprintf(f, "music_volume=%d\n", g_sh3_config.sh3_music_volume);
     if (g_sh3_config.sh3_sfx_volume >= 0)    fprintf(f, "sfx_volume=%d\n", g_sh3_config.sh3_sfx_volume);
-    if (g_sh3_config.sh3_sound_output >= 0)  fprintf(f, "sound_output=%d\n", g_sh3_config.sh3_sound_output);
     if (g_sh3_config.sh3_vibration >= 0)     fprintf(f, "vibration=%d\n", g_sh3_config.sh3_vibration);
     if (g_sh3_config.sh3_subtitles >= 0)     fprintf(f, "subtitles=%d\n", g_sh3_config.sh3_subtitles);
-    if (g_sh3_config.sh3_blood_color >= 0)   fprintf(f, "blood_color=%d\n", g_sh3_config.sh3_blood_color);
-    if (g_sh3_config.sh3_blood_volume >= 0)  fprintf(f, "blood_volume=%d\n", g_sh3_config.sh3_blood_volume);
-    if (g_sh3_config.sh3_walk_run >= 0)      fprintf(f, "walk_run=%d\n", g_sh3_config.sh3_walk_run);
-    if (g_sh3_config.sh3_map_zoom >= 0)      fprintf(f, "map_zoom=%d\n", g_sh3_config.sh3_map_zoom);
-    if (g_sh3_config.sh3_low_health >= 0)    fprintf(f, "low_health=%d\n", g_sh3_config.sh3_low_health);
-    if (g_sh3_config.sh3_display_sharp >= 0) fprintf(f, "display_sharpness=%d\n", g_sh3_config.sh3_display_sharp);
-    if (g_sh3_config.sh3_control_type >= 0)  fprintf(f, "control_type=%d\n", g_sh3_config.sh3_control_type);
-    if (g_sh3_config.single_core_audio) fprintf(f, "cores=1\n");
     fflush(f);
     _commit(_fileno(f));   // write through to disk: a crash right after changing a setting must not lose it
     fclose(f);
@@ -755,12 +741,10 @@ static void read_ini(void) {
         if (sscanf(line, " widescreen_fix = %u", &a) == 1) g_sh3_config.widescreen_fix = (a != 0);
         if (sscanf(line, " aspect_fix = %u", &a) == 1) g_sh3_config.aspect_fix = (a != 0);
         if (sscanf(line, " sh4_inventory_menu = %u", &a) == 1) g_sh3_config.sh4_inventory_menu = (a != 0);
-        if (sscanf(line, " modern_ui_widescreen = %u", &a) == 1) g_sh3_config.modern_ui_widescreen = (a != 0);
         if (sscanf(line, " stretch_fill = %u", &a) == 1) g_sh3_config.widescreen_override = (a != 0);
         if (sscanf(line, " widescreen = %u", &a) == 1) g_sh3_config.widescreen_override = (a != 0);
         if (sscanf(line, " modern_mode = %u", &a) == 1) g_sh3_config.modern_mode = (a != 0);
         if (sscanf(line, " camera_mode = %u", &a) == 1) g_sh3_config.camera_mode = (a != 0) ? CAM_OTS : CAM_ORIGINAL;
-        if (sscanf(line, " free_aim = %u", &a) == 1) g_sh3_config.free_aim = (a != 0);
         if (sscanf(line, " modern_hud = %u", &a) == 1) g_sh3_config.modern_hud = (a != 0);
         float fv = 0.0f;
         if (sscanf(line, " mouse_sensitivity = %f", &fv) == 1 && fv >= 0.1f && fv <= 5.0f) g_sh3_config.mouse_sensitivity = fv;
@@ -834,24 +818,12 @@ static void read_ini(void) {
         if (sscanf(line, " pad_pause = %u", &a) == 1 && a < PAD_BTN_COUNT) g_sh3_config.pad_pause = static_cast<uint8_t>(a);
         if (sscanf(line, " pad_free_look = %u", &a) == 1 && a < PAD_BTN_COUNT) g_sh3_config.pad_free_look = static_cast<uint8_t>(a);
         if (sscanf(line, " pad_cancel = %u", &a) == 1 && a < PAD_BTN_COUNT) g_sh3_config.pad_cancel = static_cast<uint8_t>(a);
-        if (sscanf(line, " shadows = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_shadows = static_cast<int>(a);
-        if (sscanf(line, " lens_flare = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_lens_flare = static_cast<int>(a);
-        if (sscanf(line, " noise_effect = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_noise_effect = static_cast<int>(a);
         if (sscanf(line, " music_volume = %u", &a) == 1 && a <= 15u) g_sh3_config.sh3_music_volume = static_cast<int>(a);
         if (sscanf(line, " sfx_volume = %u", &a) == 1 && a <= 15u) g_sh3_config.sh3_sfx_volume = static_cast<int>(a);
-        if (sscanf(line, " sound_output = %u", &a) == 1 && (a == 0u || a == 2u)) g_sh3_config.sh3_sound_output = static_cast<int>(a);
         if (sscanf(line, " vibration = %u", &a) == 1 && a <= 3u) g_sh3_config.sh3_vibration = static_cast<int>(a);
         if (sscanf(line, " subtitles = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_subtitles = static_cast<int>(a);
-        if (sscanf(line, " blood_color = %u", &a) == 1 && a <= 3u) g_sh3_config.sh3_blood_color = static_cast<int>(a);
-        if (sscanf(line, " blood_volume = %u", &a) == 1 && a <= 2u) g_sh3_config.sh3_blood_volume = static_cast<int>(a);
-        if (sscanf(line, " walk_run = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_walk_run = static_cast<int>(a);
-        if (sscanf(line, " map_zoom = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_map_zoom = static_cast<int>(a);
-        if (sscanf(line, " low_health = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_low_health = static_cast<int>(a);
-        if (sscanf(line, " display_sharpness = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_display_sharp = static_cast<int>(a);
-        if (sscanf(line, " control_type = %u", &a) == 1 && a <= 1u) g_sh3_config.sh3_control_type = static_cast<int>(a);
         if (sscanf(line, " trace = %u", &a) == 1) rt_trace = static_cast<int>(a);
         if (sscanf(line, " cores = %u", &a) == 1 && a == 1) {
-            g_sh3_config.single_core_audio = true;
             host_use_single_core(0);
         }
     }
@@ -877,7 +849,6 @@ static void read_ini(void) {
     }
     if (const char *eh = getenv("SH3_HUD")) g_sh3_config.modern_hud = (atoi(eh) != 0);
     if (const char *ep = getenv("SH3_DX12_POST")) g_sh3_config.dx12_postprocess = (atoi(ep) != 0);
-    if (const char *eu = getenv("SH3_UI_WS")) g_sh3_config.modern_ui_widescreen = (atoi(eu) != 0);
     g_sh3_config.stats.render_res_w = g_sh3_config.render_res_w;
     g_sh3_config.stats.render_res_h = g_sh3_config.render_res_h;
 }

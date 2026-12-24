@@ -49,20 +49,58 @@
 
 1. Download **`SH4R_Setup.exe`** from **Releases** and (optionally) check its SHA-256.
 2. Double-click it. Because this is an unsigned community project, Windows may show *"Windows protected your PC"* — click **More info → Run anyway**.
-3. Pick your **Silent Hill 4** folder (GOG installs are found automatically). The installer checks `SILENT HILL 4.exe` (size + SHA-1 of the GOG build) and the `data\` folder. Folders under *Program Files* ask for administrator rights.
-4. Hit **INSTALL**, then **LAUNCH GAME** (or use the *Silent Hill 4 - The Room Remaster* Desktop shortcut).
+3. Pick your **Silent Hill 4** folder (GOG installs are found automatically). The installer checks `SILENT HILL 4.exe` (size + SHA-1 of the GOG build) and the `data\` folder. Folders under *Program Files* ask for administrator rights. Hit **NEXT**.
+4. **Your mod downloads (optional, recommended).** Pick the community mods you downloaded (see [Installing the community mods, step by step](#installing-the-community-mods-step-by-step) below). The installer finds them in your Downloads / Desktop on its own, or pick each one with **Browse**. Hit **INSTALL**.
+5. Wait while it builds the HD extras from your game (a few minutes), then hit **LAUNCH GAME** (or use the *Silent Hill 4 - The Room Remaster* Desktop shortcut).
+
+### Installing the community mods, step by step
+
+These four mods are other people's work, so they are not included in the installer — you download them yourself and the installer puts them in the right place. All of them are optional, but the remaster is made to look its best with all four. **Download first, then run `SH4R_Setup.exe`.** Don't extract anything: the installer reads `.zip` / `.7z` / `.rar` archives directly (an already-extracted folder works too).
+
+| # | Mod | Author | Page |
+| :--- | :--- | :--- | :--- |
+| 1 | All FMV cutscenes (restored, upscaled movies) | Perfect End Strange | [nexusmods.com/silenthill4theroom/mods/19](https://www.nexusmods.com/silenthill4theroom/mods/19) |
+| 2 | HD Menus And HUD (menus, inventory icons, memos, HUD) | An4rchy | [nexusmods.com/silenthill4theroom/mods/17](https://www.nexusmods.com/silenthill4theroom/mods/17) |
+| 3 | Remastered Project — PS2 4K texture pack | ewgeha | [gbatemp.net/threads/…672647](https://gbatemp.net/threads/silent-hill-4-the-room-remastered-project-pcsx2-4k-texture-pack.672647/) |
+| 4 | Arabic translation (Eternal Dream) | الحلم المتجدد / Al-Hulm Al-Mutajaddid | [etrdream.com/game/silent-hill-4](https://etrdream.com/game/silent-hill-4/) |
+
+**1. FMV cutscenes** — [nexusmods.com/silenthill4theroom/mods/19](https://www.nexusmods.com/silenthill4theroom/mods/19)
+1. Log in to Nexus Mods (a free account is enough).
+2. Open the **Files** tab and click **Manual download** under *Silent Hill 4 The Room - All FMV cutscenes* (about 840 MB), then **Slow download** if you don't have Premium.
+3. Leave the archive in your **Downloads** folder.
+
+**2. HD Menus And HUD** — [nexusmods.com/silenthill4theroom/mods/17](https://www.nexusmods.com/silenthill4theroom/mods/17)
+1. On the mod page open **Files** and click **Manual download** on the main file.
+2. Leave the archive in **Downloads** (it contains `SH4TR_v01.tpf`; the remaster loads it natively, no TexMod needed).
+
+**3. PS2 4K texture pack** — [gbatemp.net/threads/silent-hill-4-the-room-remastered-project-pcsx2-4k-texture-pack.672647](https://gbatemp.net/threads/silent-hill-4-the-room-remastered-project-pcsx2-4k-texture-pack.672647/)
+1. In the first post, click the **4K Texture Pack** link (Yandex Disk) and download it — the archive is **18.5 GB**, so make sure you have about **30 GB free** on the game's drive while installing.
+2. Leave the archive in **Downloads**, or extract it if you prefer (pick the extracted `replacements` folder or any file inside it). The installer picks out the ~850 textures the PC game uses and renames them to match — you don't need PCSX2.
+3. If Yandex is slow or blocked in your country, try a VPN; the thread asks the author for mirrors. (The 2K pack on the same page is not tested yet.)
+
+**4. Arabic translation** — [etrdream.com/game/silent-hill-4](https://etrdream.com/game/silent-hill-4/)
+1. Open the page and download the translation archive (*Silent Hill 4 Eternal Dream v2*). It's also on [Nexus Mods](https://www.nexusmods.com/silenthill4theroom/mods/24).
+2. Leave it in **Downloads**. The installer copies only its `data` files to `Silent Hill 4\languages\arabic\data\` — their patched exe is not used and your game files are not touched.
+3. After installing, start the game and choose **Options → General → Language → Arabic**.
+
+**Then run the installer:** on the *Your mod downloads* page each mod you downloaded shows **Found: …** in green. If a row shows only the author's name, it wasn't found: click **Browse…** and pick the archive (or any file in the extracted folder). **Get it** opens the mod's page. **Skip** leaves a mod out. Already installed from an earlier run? It shows *Already installed* and is kept.
+
+Want to add a mod later? Run `SH4R_Setup.exe` again on the same folder and pick it — your settings and saves are kept.
 
 What the installer does:
 
 * Builds **`SH4_Remaster.exe`** next to your game from your own `SILENT HILL 4.exe` (an xdelta3 patch — no game code is distributed in the clear).
 * Adds the HD art (`assets\`), the DirectX 12 / DLSS / FSR libraries, the x64 VC++ runtime and a default `sh4_remaster.ini`.
+* **Builds the HD extras on your PC** (always; a few minutes on a modern GPU): the HD font, the 8x map sheets and the sharpened signs/notes are rebuilt from *your* game files with Real-ESRGAN (`SH4R_HDBuild.exe`, Vulkan, falls back to the CPU). Nothing made from the game's files is downloaded or shipped.
+* Unpacks the mods you picked into `remaster\` (movies, texture packs; the 4K pack is matched to the PC game's textures automatically) and `languages\arabic\`.
 * **Never modifies or replaces** `SILENT HILL 4.exe`, `data\`, `save\`, `movie\`, `sound\` or any other original file — the original game still launches as before.
-* Writes `sh4r_manifest.txt`, `SH4R_Uninstall.exe` and an *Uninstall SH4 Remaster* shortcut in the game folder. Uninstalling removes only the files listed in the manifest (plus the remaster's own logs and shortcuts).
+* Writes `sh4r_manifest.txt`, `SH4R_Uninstall.exe` and an *Uninstall SH4 Remaster* shortcut in the game folder. Uninstalling removes only the files listed in the manifest and the files the HD builder created (`remaster\sh4r_hd_files.txt`), plus the remaster's own logs and shortcuts. Your mod downloads themselves are never touched.
 
 Unattended install / uninstall:
 
 ```
 SH4R_Setup.exe /silent /dir="C:\GOG Games\Silent Hill 4" [/noshortcut] [/log=C:\path\install.log]
+               [/fmv=<download>] [/menus=<download>] [/pack=<download>] [/arabic=<download>] [/automods]
 SH4R_Uninstall.exe /silent /dir="C:\GOG Games\Silent Hill 4" [/log=C:\path\uninstall.log]
 ```
 
@@ -96,7 +134,7 @@ The Arabic translation is the work of the **الحلم المتجدد (Al-Hulm A
 powershell -ExecutionPolicy Bypass -File scripts\install_arabic.ps1 -GameDir "C:\Path\To\Silent Hill 4"
 ```
 
-The script downloads the team's official archive and copies only its `data` files to `Silent Hill 4\languages\arabic\data\` (their patched exe is not needed). Then pick **Options → General → Language → Arabic** and restart the game.
+Easiest: download their archive and pick it on the installer's *mod downloads* page. Or run the script above, which downloads the team's official archive. Either way only its `data` files are copied to `Silent Hill 4\languages\arabic\data\` (their patched exe is not needed). Then pick **Options → General → Language → Arabic** and restart the game.
 
 ## Progress
 
@@ -106,12 +144,12 @@ The script downloads the team's official archive and copies only its `data` file
 | Generated C compiles to a native x64 library (MSVC) | ✅ 0 errors |
 | Boot to title screen on the DirectX 12 renderer | ✅ Logos, intro movie and main menu run natively (x64 / DX12) |
 | Main menu → New Game → gameplay | ✅ Every world playable (Room 302, subway, forest, water prison, building, home, hospital, past, last) |
-| Frame-rate decoupling (unlocked FPS without the old 60 FPS patch bugs) | ✅ 30 / 60 FPS: game logic stays on its 30 Hz tick; Henry, enemies, props, escalators and cutscenes keep their original speed (bosses not yet verified) |
+| Frame-rate decoupling (unlocked FPS without the old 60 FPS patch bugs) | ✅ 30 / 60 FPS: game logic stays on its 30 Hz tick; Henry, enemies, props, escalators and cutscenes keep their original speed (final boss: same movement and attack rate at 30 and 60) |
 | Controller support + button prompts | ✅ |
 | 4K / widescreen, AA / DLAA, DLSS / FSR / Frame Gen | ✅ |
 | Over-the-shoulder camera | ✅ Free aim, mouse and keyboard |
 | Modern UI, HD title screen, smooth FMVs | ✅ Replacement movies are read from `remaster\movie\` (originals untouched) |
-| Installer | ⏳ Planned |
+| Installer | ✅ Builds the HD extras on your PC and installs your mod downloads (first release pending) |
 | SH4 port bug fixes | 🔧 In progress (restored hauntings and map aspect ratio fix, credit Steam006) |
 
 Detailed technical roadmap: [PORTING.md](PORTING.md).
